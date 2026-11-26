@@ -1,0 +1,1287 @@
+import { ItemView, WorkspaceLeaf, MarkdownRenderer } from "obsidian";
+import { setPluginIcon } from "../icons";
+import { BookMeta, DEFAULT_SETTINGS, TYPO_DEFAULTS, TocEntry, TypographyField } from "../types";
+import { prepare, Prepared, VERSE_RE } from "../markdown";
+import { dlog, describeEl } from "../debug";
+import { parseTerms } from "../search";
+import type LivingStonePlugin from "../main";
+import type { OpenOptions } from "../main";
+
+export const VIEW_TYPE_READER = "living-stone-reader";
+
+/** 单篇内最多高亮多少处，防止常见字把 DOM 撑爆 */
+const MAX_MARKS = 500;
+
+/** 排查期开关：在视图右下角留一个角标，用于确认「视图是否真的挂到了标签页上」 */
+/** 排查用角标；正式使用关掉，需要时改成 true（版本号自动取 manifest） */
+const DEBUG_BADGE = false;
+
+export class ReaderView extends ItemView {
+  plugin: LivingStonePlugin;
+
+  /** 供外部识别自己（不能用 instanceof / 方法存在性判断，见 main.ts 的说明） */
+  readonly isLivingStoneReader = true;
+
+  private currentBook: BookMeta | null = null;
+  private prepared: Prepared | null = null;
+  private loading = false;
+  private loadToken = 0;
+
+  private tocVisible: boolean;
+  private activeTocId = "";
+  private scrollMemo = new Map<string, number>();
+  /** 有检索/跳标题目标时不还原上次位置，否则两处跳转会互相打架 */
+  private skipRestore = false;
+  private lastProgressAt = 0;
+  private railDims = "";
+
+  private readerEl: HTMLElement | null = null;
+  private bodyEl: HTMLElement | null = null;
+  private tocEl: HTMLElement | null = null;
+  private railEl: HTMLElement | null = null;
+  /** 底部状态栏：总字数 + 全文进度 + 当前章节进度 */
+  private statusEl: HTMLElement | null = null;
+  private statusCharsEl: HTMLElement | null = null;
+  private statusPctEl: HTMLElement | null = null;
+  private statusChapterEl: HTMLElement | null = null;
+
+  // 本文检索
+  private inQuery = "";
+  private marks: HTMLElement[] = [];
+  private markIndex = -1;
+  private jumpQuery = "";
+  private jumpContext = "";
+
+  // 注意：不能靠 onOpen 的 Promise 来等视图就绪。Obsidian 可能把新标签页的视图
+  // 延迟加载（deferred view），onOpen 迟迟不触发，await 在这里就会变成永远挂起，
+  // 表现就是「点开一篇，标签页一片空白」。contentEl 在构造时就已存在，直接渲染即可。
+  private pendingState: { path?: string; query?: string; context?: string } | null = null;
+
+  constructor(leaf: WorkspaceLeaf, plugin: LivingStonePlugin) {
+    super(leaf);
+    this.plugin = plugin;
+    this.tocVisible = plugin.settings?.tocVisible ?? true;
+    // 视图实例一建出来就画骨架：不依赖 onLoad / onOpen 的时机，
+    // 只要 Obsidian 真的用了这个实例，屏幕上就一定有东西。
+    try {
+      this.contentEl.addClass("lsr");
+      this.render();
+      dlog(`ReaderView 构造并渲染 ${describeEl(this.contentEl)}`);
+    } catch (e) {
+      dlog(`ReaderView 构造期渲染失败 ${(e as Error)?.stack ?? e}`);
+    }
+  }
+
+  getViewType(): string {
+    return VIEW_TYPE_READER;
+  }
+
+  getDisplayText(): string {
+    return this.currentBook ? this.currentBook.title : "阅读";
+  }
+
+  getIcon(): string {
+    return "book-open";
+  }
+
+  /** 注意是小写 onload：Obsidian 的 Component.load() 调的是 this.onload() */
+  async onload() {
+    dlog(`onload ${describeEl(this.contentEl)}`);
+    this.contentEl.addClass("lsr");
+    if (!this.contentEl.querySelector(".lsr-main")) this.render();
+  }
+
+  async onOpen() {
+    dlog(`onOpen ${describeEl(this.contentEl)} 已渲染=${!!this.contentEl.querySelector(".lsr-main")}`);
+    this.contentEl.addClass("lsr");
+    // open() 可能已经先渲染过（视图晚于取数就绪），此时不要重刷一遍
+    if (!this.contentEl.querySelector(".lsr-main")) this.render();
+    const s = this.pendingState;
+    this.pendingState = null;
+    if (s?.path) {
+      void this.applyState(s);
+      return;
+    }
+    // 兜底：state 是在 setViewState 时给的，但视图延迟加载导致 setState 没跑
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const st = ((this.leaf?.getViewState?.()?.state ?? {}) as any) as { path?: string };
+    if (st.path && st.path !== this.currentBook?.path) void this.applyState(st);
+  }
+
+  async onClose() {
+    this.flushProgress();
+    this.readerEl?.removeEventListener("scroll", this.onScroll);
+    this.contentEl.empty();
+  }
+
+  // ---------------------------------------------------------------- 状态
+
+  getState() {
+    return { path: this.currentBook?.path ?? "" };
+  }
+
+  async setState(state: unknown, result: unknown) {
+    const s = (state ?? {}) as { path?: string; query?: string; context?: string };
+    if (s.path) {
+      // 视图还没 onOpen 也照样能渲染，所以这里不再等待任何信号
+      const book = this.resolveBook(s.path);
+      if (book) await this.openBook(book, { query: s.query, context: s.context });
+      else {
+        // 索引还没建好（插件刚启动）时先记下来，onOpen / 索引就绪后再补
+        this.pendingState = s;
+        window.setTimeout(() => {
+          if (this.currentBook || this.pendingState !== s) return;
+          void this.applyState(s);
+        }, 300);
+      }
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await super.setState(state as any, result as any);
+  }
+
+  /** 按路径取书；索引为空时顺手重建一次（重启后索引尚未就绪的兜底） */
+  private resolveBook(path: string): BookMeta | null {
+    const hit = this.plugin.library.byPath.get(path);
+    if (hit) return hit;
+    if (this.plugin.library.books.length === 0) {
+      this.plugin.library.build(this.plugin.settings.dataRoots);
+      return this.plugin.library.byPath.get(path) ?? null;
+    }
+    return null;
+  }
+
+  private async applyState(s: { path?: string; query?: string; context?: string }) {
+    if (!s.path) return;
+    const book = this.resolveBook(s.path);
+    if (!book) return;
+    await this.openBook(book, { query: s.query, context: s.context });
+  }
+
+  // ---------------------------------------------------------------- 打开
+
+  /**
+   * 千万不能叫 open()。
+   * Obsidian 的 View.open(parentEl) 正是「把视图挂进标签页 + load() + onOpen()」的那一步：
+   *   leaf.open(view) { ...; await view.open(this.containerEl); }
+   * 一旦被同名方法覆盖，Obsidian 拿到的是 HTMLElement，挂载那一行永远不会跑，
+   * 结果就是 onLoad/onOpen 一次都不触发、视图建出来了却始终 connected=false，
+   * 标签页标题有了、内容一片空白。
+   */
+  async openBook(book: BookMeta, opts: OpenOptions = {}) {
+    if (!book || !book.path) {
+      dlog(`openBook 收到无效书籍 ${String((book as BookMeta | undefined)?.path)}`);
+      return;
+    }
+    if (this.currentBook?.path === book.path && this.prepared && !opts.query && !this.loading) {
+      dlog(`openBook 跳过重复打开 ${book.path}`);
+      return;
+    }
+    dlog(
+      `openBook 开始 path=${book.path} contentEl=${describeEl(this.contentEl)} connected=${this.contentEl?.isConnected}`
+    );
+    if (this.currentBook && this.readerEl) {
+      this.scrollMemo.set(this.currentBook.path, this.readerEl.scrollTop);
+      this.flushProgress();
+    }
+    const token = ++this.loadToken;
+    this.currentBook = book;
+    this.prepared = null;
+    this.loading = true;
+    this.inQuery = "";
+    this.marks = [];
+    this.markIndex = -1;
+    this.jumpQuery = opts.query ?? "";
+    this.jumpContext = opts.context ?? "";
+    this.skipRestore = !!(opts.query || opts.heading);
+    this.activeTocId = "";
+    this.render();
+    dlog(`openBook 首帧渲染后 ${describeEl(this.contentEl)}`);
+
+    // 自愈：视图重新挂载/延迟加载可能把 contentEl 清掉，短时间内补渲染
+    for (const delay of [0, 120, 500]) {
+      window.setTimeout(() => {
+        if (token !== this.loadToken) return;
+        const n = this.contentEl.childElementCount;
+        const main = !!this.contentEl.querySelector(".lsr-main");
+        dlog(`探针 ${delay}ms childElementCount=${n} 有main=${main} 挂载=${this.contentEl.isConnected}`);
+        if (!main) {
+          dlog(`自愈触发(${delay}ms) 重新渲染`);
+          this.render();
+        }
+        this.updateBadge(`${n}子节点`);
+      }, delay);
+    }
+
+    let raw = "";
+    try {
+      raw = await this.plugin.library.read(book);
+    } catch (e) {
+      dlog(`读取失败 ${(e as Error)?.message ?? e}`);
+      console.error("[Living Stone] 读取失败", e);
+      if (token !== this.loadToken) return;
+      this.loading = false;
+      this.render();
+      return;
+    }
+    if (token !== this.loadToken) return;
+    this.loading = false;
+    dlog(`读取到 ${raw.length} 字符`);
+    try {
+      this.prepared = prepare(raw, {
+        exists: (target) => !!this.app.metadataCache.getFirstLinkpathDest(target, book.path),
+      });
+    } catch (e) {
+      dlog(`prepare 失败 ${(e as Error)?.stack ?? e}`);
+      throw e;
+    }
+    dlog(`prepare 完成 正文 ${this.prepared.text.length} 字 / 目录 ${this.prepared.toc.length} 节`);
+    this.plugin.rememberRecent(book.path);
+    this.render();
+    dlog(`openBook 完成渲染 ${describeEl(this.contentEl)}`);
+  }
+
+  // ---------------------------------------------------------------- 渲染
+
+  private render() {
+    try {
+      this.renderInner();
+    } catch (e) {
+      // 渲染里任何异常都不能变成「一片空白」，至少把错误摊在屏幕上
+      dlog(`render 异常 ${(e as Error)?.stack ?? e}`);
+      const root = this.contentEl;
+      root.empty();
+      const box = root.createDiv({ cls: "lsr-crash" });
+      box.createDiv({ cls: "lsr-crash-title", text: "渲染出错了" });
+      box.createDiv({
+        cls: "lsr-crash-msg",
+        text: String((e as Error)?.message ?? e),
+      });
+      box.createDiv({ cls: "lsr-crash-hint", text: "详情见库根的「Living Stone-调试.log」。" });
+    }
+    this.updateBadge();
+  }
+
+  private badgeEl: HTMLElement | null = null;
+  private badgeTimer = 0;
+
+  /** 排查角标：只要视图挂在标签页上就一定看得见，用来区分「没渲染」和「根本没挂上」。
+   *  确认挂载正常后 12 秒自动消失，不长期挡正文。 */
+  private updateBadge(extra = "") {
+    if (!DEBUG_BADGE) return;
+    try {
+      const host = this.containerEl ?? this.contentEl;
+      if (!this.badgeEl || !this.badgeEl.isConnected) {
+        this.badgeEl = host.createDiv({ cls: "lsr-badge" });
+      }
+      const mounted = this.contentEl?.isConnected ? "已挂载" : "未挂载";
+      this.badgeEl.setText(
+        `v${this.plugin.manifest?.version ?? "?"} ${mounted} · 子节点${this.contentEl?.childElementCount ?? -1} · ` +
+          `${(this.currentBook?.title ?? "无书").slice(0, 10)}` +
+          (extra ? ` · ${extra}` : "")
+      );
+      window.clearTimeout(this.badgeTimer);
+      this.badgeTimer = window.setTimeout(() => {
+        this.badgeEl?.remove();
+        this.badgeEl = null;
+      }, 12000);
+    } catch {
+      /* 角标本身不能影响主流程 */
+    }
+  }
+
+  private renderInner() {
+    const root = this.contentEl;
+    root.empty();
+    root.addClass("lsr");
+    root.toggleClass("lsr-no-rail", !this.plugin.settings.railDots);
+    this.renderTopBar(root);
+
+    const main = root.createDiv({ cls: "lsr-main" });
+
+    // 状态栏是 .lsr 的 flex 项，排在 main 后面，正文滚动时它固定不动
+    const status = root.createDiv({ cls: "lsr-status" });
+    this.statusEl = status;
+    this.statusCharsEl = status.createSpan({ cls: "lsr-status-item lsr-status-chars", text: "" });
+    this.statusPctEl = status.createSpan({ cls: "lsr-status-item lsr-status-pct", text: "" });
+    this.statusChapterEl = status.createSpan({ cls: "lsr-status-item lsr-status-chapter", text: "" });
+    this.renderStatus();
+
+    if (!this.currentBook) {
+      const empty = main.createDiv({ cls: "lsr-empty" });
+      empty.createDiv({ cls: "lsr-empty-title", text: "从左侧书库选一本书" });
+      empty.createDiv({ cls: "lsr-empty-hint", text: "也可以切到左侧栏的「搜索」页，全文检索后直接跳到某篇的命中处。" });
+      return;
+    }
+
+    // 目录在左、正文在右：DOM 顺序决定左右（.lsr-main 是 flex row）
+    const toc = main.createDiv({ cls: "lsr-toc" + (this.tocVisible ? "" : " lsr-hidden") });
+    this.tocEl = toc;
+
+    const wrap = main.createDiv({ cls: "lsr-reader" });
+    this.readerEl = wrap;
+    // rail 是 reader 的兄弟、贴在 main 右侧：放进 reader 会跟着内容一起滚，
+    // 圆点就没法固定在滑轨上了。
+    this.railEl = main.createDiv({ cls: "lsr-rail" });
+
+    if (this.loading || !this.prepared) {
+      this.renderTocPlaceholder(toc);
+      wrap.createDiv({ cls: "lsr-loading", text: "载入中…" });
+      return;
+    }
+
+    const article = wrap.createDiv({ cls: "lsr-article" });
+    this.applyTypographyTo(article);
+
+    const head = article.createDiv({ cls: "lsr-head" });
+    head.createDiv({ cls: "lsr-title", text: this.currentBook.title });
+    const meta = head.createDiv({ cls: "lsr-meta" });
+    meta.createSpan({ text: this.currentBook.cat });
+    if (this.currentBook.group) {
+      meta.createSpan({ cls: "lsr-dot", text: "·" });
+      meta.createSpan({ text: this.currentBook.group });
+    }
+    meta.createSpan({ cls: "lsr-dot", text: "·" });
+    meta.createSpan({ text: `${this.prepared.chars.toLocaleString()} 字` });
+    if (this.prepared.toc.length) {
+      meta.createSpan({ cls: "lsr-dot", text: "·" });
+      meta.createSpan({ text: `${this.prepared.toc.length} 节` });
+    }
+
+    const body = article.createDiv({ cls: "lsr-body markdown-rendered" });
+    this.bodyEl = body;
+    const prepared = this.prepared;
+    const token = this.loadToken;
+
+    MarkdownRenderer.render(this.app, prepared.text, body, this.currentBook.path, this)
+      .then(() => {
+        // 期间用户可能已经切到别的书，旧渲染结果不能再去动当前 DOM
+        if (token !== this.loadToken) return;
+        this.decorateBody(body);
+        this.renderToc(toc);
+        this.restoreProgress();
+        this.updateStatus();
+        if (this.jumpQuery) {
+          this.doSearch(this.jumpQuery, this.jumpContext);
+          this.jumpQuery = "";
+          this.jumpContext = "";
+        }
+      })
+      .catch((e) => {
+        if (token !== this.loadToken) return;
+        console.error("[Living Stone] 渲染失败", e);
+        body.createEl("pre", { cls: "lsr-fallback", text: prepared.text });
+        this.renderToc(toc);
+        this.updateStatus();
+      });
+  }
+
+  private renderTopBar(root: HTMLElement) {
+    const bar = root.createDiv({ cls: "lsr-top" });
+
+    const tocBtn = this.makeBtn(
+      bar,
+      "panel-left",
+      this.tocVisible ? "收起目录" : "展开目录",
+      () => {
+      // 目录占 228px，开合会让正文栏变窄、整篇重排：不补偿的话，
+      // 视口里正读着的那一段会被顶走（行数变多，内容整体下移）。
+      this.reflowKeepingAnchor(() => {
+        this.tocVisible = !this.tocVisible;
+        this.plugin.settings.tocVisible = this.tocVisible;
+        void this.plugin.saveSettings();
+        this.contentEl.toggleClass("lsr-no-toc", !this.tocVisible);
+        this.tocEl?.toggleClass("lsr-hidden", !this.tocVisible);
+        // 滑轨圆点独立于目录面板：目录收起后圆点仍在，由「滑轨圆点」开关单独控制
+        this.layoutRail();
+      });
+        tocBtn.setAttr("aria-label", this.tocVisible ? "收起目录" : "展开目录");
+        tocBtn.setAttr("title", this.tocVisible ? "收起目录" : "展开目录");
+      },
+      "目录"
+    );
+    tocBtn.toggleClass("is-on", this.tocVisible);
+
+    const titleWrap = bar.createDiv({ cls: "lsr-crumb" });
+    titleWrap.setText(this.currentBook?.title ?? "阅读");
+    if (this.currentBook) titleWrap.setAttr("title", this.currentBook.path);
+
+    // 检索框与右侧按钮打包成一个整体（.lsr-actions）：窄屏时整块换到第二行，
+    // 按钮始终跟在检索框后面，不会出现「按钮自己掉到一行」的碎块
+    const actions = bar.createDiv({ cls: "lsr-actions" });
+
+    // 本文检索
+    const findWrap = actions.createDiv({ cls: "lsr-find" });
+    const findIcon = findWrap.createSpan({ cls: "lsr-find-icon" });
+    setPluginIcon(findIcon, "search", "⌕");
+    // 用 type=text 而不是 search：Obsidian 对 input[type=search] 自带描边与背景，
+    // 叠在 .lsr-find 的圆角框里就成了「两个框套在一起」。清除按钮我们不需要。
+    const findInput = findWrap.createEl("input", {
+      cls: "lsr-find-input",
+      attr: { type: "text", placeholder: "本文检索（空格分词）", spellcheck: "false" },
+    });
+    findInput.value = this.inQuery;
+    const counter = findWrap.createSpan({ cls: "lsr-find-n", text: "" });
+
+    findInput.addEventListener("input", () => {
+      this.doSearch(findInput.value, "");
+    });
+    findInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (e.shiftKey) this.stepMark(-1);
+        else this.stepMark(1);
+      }
+    });
+    const prev = this.makeBtn(findWrap, "chevron-up", "上一处", () => this.stepMark(-1), "上");
+    const next = this.makeBtn(findWrap, "chevron-down", "下一处", () => this.stepMark(1), "下");
+    prev.addClass("lsr-mini");
+    next.addClass("lsr-mini");
+    this.finderCounter = counter;
+
+    // 字号 ±、限宽、行号、历史本数、滑轨圆点都收进「阅读设置」面板：工具栏只留入口
+    const tools = actions.createDiv({ cls: "lsr-tools" });
+
+    this.makeBtn(
+      tools,
+      "settings-2",
+      "阅读设置",
+      (ev) => this.openLayoutPanel(ev.currentTarget as HTMLElement),
+      "设置"
+    );
+
+    this.makeBtn(tools, "history", "阅读历史", () => this.showHistory(), "历史");
+
+    this.makeBtn(
+      tools,
+      "file-text",
+      "在 Obsidian 中打开原文",
+      () => {
+        if (this.currentBook) this.app.workspace.openLinkText(this.currentBook.path, "", false);
+      },
+      "原文"
+    );
+  }
+
+  private finderCounter: HTMLElement | null = null;
+
+  /**
+   * 执行一次会改变正文宽度的操作，并把「视口顶部那一段」拉回原来的位置。
+   * 目录开合、行宽切换都会让整篇重新排版，不补偿的话阅读位置会漂一屏。
+   */
+  private reflowKeepingAnchor(mutate: () => void) {
+    const scroller = this.contentEl.querySelector<HTMLElement>(".lsr-reader");
+    const body = this.contentEl.querySelector<HTMLElement>(".lsr-body");
+    if (!scroller || !body) {
+      mutate();
+      return;
+    }
+    const topOf = () => scroller.getBoundingClientRect().top;
+    const anchor = this.topVisibleBlock(body, topOf());
+    const scrollBefore = scroller.scrollTop;
+    const before = anchor ? anchor.getBoundingClientRect().top - topOf() : 0;
+
+    mutate();
+
+    if (!anchor) {
+      this.updateStatus();
+      return;
+    }
+    // 读一次 rect 会强制同步 layout，拿到的就是重排后的位置
+    const dy = anchor.getBoundingClientRect().top - topOf() - before;
+    if (Math.abs(dy) < 1) return;
+    // 这一下要瞬间到位，不能被 scroll-behavior: smooth 拖成动画
+    const smooth = scroller.style.scrollBehavior;
+    scroller.style.scrollBehavior = "auto";
+    scroller.scrollTop = Math.max(0, scrollBefore + dy);
+    scroller.style.scrollBehavior = smooth;
+    this.layoutRail();
+    this.updateStatus();
+  }
+
+  /** 视口里第一个还露着的块（标题、段落…），用它当滚动锚点 */
+  private topVisibleBlock(body: HTMLElement, top: number): HTMLElement | null {
+    for (const el of Array.from(body.children) as HTMLElement[]) {
+      if (el.getBoundingClientRect().bottom > top + 1) return el;
+    }
+    return null;
+  }
+
+  private makeBtn(
+    parent: HTMLElement,
+    icon: string,
+    label: string,
+    onClick: (ev: MouseEvent) => void,
+    short = label
+  ): HTMLElement {
+    const btn = parent.createEl("button", {
+      cls: "lsr-btn clickable-icon",
+      attr: { "aria-label": label, title: label },
+    });
+    setPluginIcon(btn, icon, short);
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClick(ev);
+    });
+    return btn;
+  }
+
+  // ---------------------------------------------------------------- 排版
+
+  applyTypography() {
+    const article = this.contentEl.querySelector<HTMLElement>(".lsr-article");
+    if (article) this.applyTypographyTo(article);
+    this.paintLineNumbers();
+    this.layoutRail();
+    this.updateStatus();
+  }
+
+  private applyTypographyTo(el: HTMLElement) {
+    const s = this.plugin.settings;
+    el.style.setProperty("--lsr-font", s.fontSize + "px");
+    el.style.setProperty("--lsr-lh", String(s.lineHeight));
+    el.style.setProperty("--lsr-gap", s.paragraphGap + "em");
+    el.style.setProperty("--lsr-width", s.contentWidth + "px");
+    el.toggleClass("lsr-indent", s.indent);
+    // 限宽 / 不限宽、行号开关都只是容器上的类，切换不用重排版面
+    el.toggleClass("lsr-wide", !!s.fullWidth);
+    el.toggleClass("lsr-linenums", !!s.lineNumbers);
+  }
+
+  /**
+   * 给正文里的自然段编号（段落、标题、列表项、代码块），写成 data-ln 交给 CSS 显示。
+   * 这样做的好处：号码不在文本节点里，选中复制不会带上它，也不会影响本文检索与高亮。
+   */
+  private paintLineNumbers() {
+    const body = this.bodyEl;
+    if (!body) return;
+
+    if (!this.plugin.settings.lineNumbers) {
+      for (const el of Array.from(body.querySelectorAll("[data-ln]"))) el.removeAttribute("data-ln");
+      return;
+    }
+
+    // 只给「块」编号：引用块、列表整体各算一段。
+    // 不碰 li —— 主题常用 li::before 画项目符号，这里再抢 ::before 会把符号顶掉，
+    // 而且号码落在引用块/列表左侧的装订线里，比压在竖线上好看。
+    const sel = "p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, pre";
+    const handled = new Set<Element>();
+    let n = 0;
+    for (const el of Array.from(body.querySelectorAll<HTMLElement>(sel))) {
+      // 外层已经是编号块（如 <li> 里包着的 <p>）就不再单独占号，避免一个段落两个号
+      let nested = false;
+      for (let p = el.parentElement; p && p !== body; p = p.parentElement) {
+        if (handled.has(p)) {
+          nested = true;
+          break;
+        }
+      }
+      if (nested) continue;
+      handled.add(el);
+      // 空块（只有图片或分隔线）不占号
+      if (!(el.textContent ?? "").trim()) continue;
+      el.setAttribute("data-ln", String(++n));
+    }
+  }
+
+  /** 切换行号 / 行宽后立刻生效，不必重开文章 */
+  private toggleLineNumbers() {
+    this.plugin.settings.lineNumbers = !this.plugin.settings.lineNumbers;
+    void this.plugin.saveSettings();
+    const article = this.contentEl.querySelector<HTMLElement>(".lsr-article");
+    if (article) article.toggleClass("lsr-linenums", this.plugin.settings.lineNumbers);
+    this.paintLineNumbers();
+  }
+
+  private toggleFullWidth() {
+    this.plugin.settings.fullWidth = !this.plugin.settings.fullWidth;
+    void this.plugin.saveSettings();
+    const article = this.contentEl.querySelector<HTMLElement>(".lsr-article");
+    if (article) article.toggleClass("lsr-wide", this.plugin.settings.fullWidth);
+  }
+
+  private openLayoutPanel(anchor: HTMLElement) {
+    const exist = this.contentEl.querySelector(".lsr-pop");
+    if (exist) {
+      exist.remove();
+      return;
+    }
+    const pop = this.contentEl.createDiv({ cls: "lsr-pop" });
+    const rect = anchor.getBoundingClientRect();
+    const base = this.contentEl.getBoundingClientRect();
+    pop.style.top = rect.bottom - base.top + 6 + "px";
+    // 右对齐到按钮，但不许顶出视图左边界（窄屏时按钮可能已经贴边）
+    pop.style.right = Math.min(Math.max(8, base.right - rect.right), Math.max(8, base.width - 248)) + "px";
+
+    /** 一行数值：标签 + ↺ + − + 当前值 + +，↺ 只恢复这一项 */
+    const row = (
+      label: string,
+      value: () => string,
+      field: TypographyField | "historyLimit",
+      onMinus: () => void,
+      onPlus: () => void
+    ) => {
+      const def = field === "historyLimit" ? DEFAULT_SETTINGS.historyLimit : TYPO_DEFAULTS[field];
+      const r = pop.createDiv({ cls: "lsr-pop-row" });
+      r.createSpan({ cls: "lsr-pop-label", text: label });
+      const minus = r.createEl("button", {
+        cls: "lsr-pop-btn",
+        text: "−",
+        attr: { "aria-label": `减小${label}` },
+      });
+      const v = r.createSpan({ cls: "lsr-pop-val", text: value() });
+      const plus = r.createEl("button", {
+        cls: "lsr-pop-btn",
+        text: "+",
+        attr: { "aria-label": `增大${label}` },
+      });
+      const reset = r.createEl("button", {
+        cls: "lsr-pop-btn lsr-pop-reset",
+        text: "↺",
+        attr: { "aria-label": `恢复默认${label}`, title: `恢复默认${label}（${def}）` },
+      });
+      const sync = () => v.setText(value());
+      minus.addEventListener("click", () => {
+        onMinus();
+        sync();
+      });
+      plus.addEventListener("click", () => {
+        onPlus();
+        sync();
+      });
+      reset.addEventListener("click", () => {
+        if (field === "historyLimit") this.plugin.resetHistoryLimit?.();
+        else this.plugin.resetTypographyValue(field);
+        sync();
+      });
+    };
+
+    row(
+      "字号",
+      () => this.plugin.settings.fontSize + " px",
+      "fontSize",
+      () => this.plugin.bumpFont(-1),
+      () => this.plugin.bumpFont(1)
+    );
+    row(
+      "行距",
+      () => this.plugin.settings.lineHeight.toFixed(1),
+      "lineHeight",
+      () => this.plugin.bumpLineHeight(-0.1),
+      () => this.plugin.bumpLineHeight(0.1)
+    );
+    row(
+      "段距",
+      () => this.plugin.settings.paragraphGap.toFixed(2) + " em",
+      "paragraphGap",
+      () => this.plugin.bumpParagraphGap(-0.05),
+      () => this.plugin.bumpParagraphGap(0.05)
+    );
+
+    row(
+      "历史",
+      () => `${this.plugin.settings.historyLimit ?? DEFAULT_SETTINGS.historyLimit} 本`,
+      "historyLimit",
+      () => this.plugin.bumpHistoryLimit?.(-1),
+      () => this.plugin.bumpHistoryLimit?.(1)
+    );
+
+    pop.createDiv({ cls: "lsr-pop-sep" });
+
+    const toggleRow = (label: string, value: () => boolean, onToggle: () => void) => {
+      const r = pop.createDiv({ cls: "lsr-pop-row" });
+      r.createSpan({ cls: "lsr-pop-label", text: label });
+      const b = r.createEl("button", {
+        cls: "lsr-pop-toggle" + (value() ? " is-on" : ""),
+        text: value() ? "开" : "关",
+      });
+      const sync = () => {
+        b.setText(value() ? "开" : "关");
+        b.toggleClass("is-on", value());
+      };
+      b.addEventListener("click", () => {
+        onToggle();
+        sync();
+      });
+    };
+
+    toggleRow("首行缩进", () => this.plugin.settings.indent, () => this.plugin.toggleIndent());
+    // 反向表述更好懂：开关「限制行宽」= 关掉「不限行宽」
+    toggleRow("限制行宽", () => !this.plugin.settings.fullWidth, () => this.toggleFullWidth());
+    toggleRow("显示行号", () => this.plugin.settings.lineNumbers, () => this.toggleLineNumbers());
+    toggleRow("滑轨圆点", () => !!this.plugin.settings.railDots, () => this.plugin.toggleRailDots?.());
+
+    pop.createDiv({ cls: "lsr-pop-sep" });
+    toggleRow("状态栏·字数", () => this.plugin.settings.statusChars !== false, () => this.plugin.toggleStatusField?.("statusChars"));
+    toggleRow("状态栏·全文进度", () => this.plugin.settings.statusOverall !== false, () => this.plugin.toggleStatusField?.("statusOverall"));
+    toggleRow("状态栏·章节进度", () => this.plugin.settings.statusChapter !== false, () => this.plugin.toggleStatusField?.("statusChapter"));
+
+    const close = (ev: MouseEvent) => {
+      if (!pop.contains(ev.target as Node) && !anchor.contains(ev.target as Node)) {
+        pop.remove();
+        document.removeEventListener("mousedown", close);
+      }
+    };
+    window.setTimeout(() => document.addEventListener("mousedown", close), 0);
+  }
+
+  // ---------------------------------------------------------------- 目录
+
+  private get tocEntries(): TocEntry[] {
+    return this.prepared?.toc ?? [];
+  }
+
+  private decorateBody(body: HTMLElement) {
+    const toc = this.tocEntries;
+    const domHeadings = Array.from(body.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6"));
+    const tocHeadings = toc.filter((t) => t.kind === "heading");
+
+    if (domHeadings.length === tocHeadings.length) {
+      domHeadings.forEach((el, i) => {
+        el.id = tocHeadings[i].id;
+        el.addClass("lsr-h");
+        el.dataset.lsrToc = tocHeadings[i].id;
+      });
+    } else {
+      const used = new Set<HTMLElement>();
+      for (const t of tocHeadings) {
+        const el = domHeadings.find((h) => !used.has(h) && (h.textContent ?? "").trim() === t.text);
+        if (el) {
+          used.add(el);
+          el.id = t.id;
+          el.dataset.lsrToc = t.id;
+        }
+      }
+      domHeadings.forEach((h) => h.addClass("lsr-h"));
+    }
+
+    const paras = Array.from(body.querySelectorAll<HTMLElement>("p"));
+    for (const p of paras) {
+      if (VERSE_RE.test((p.textContent ?? "").trim())) p.addClass("lsr-verse");
+    }
+
+    // 卷 / 章 伪标题都是普通段落：按「同一文字第几次出现」对齐，
+    // 否则书前目录页里那行会被当成章节起点，点目录只会滚回目录页。
+    const byText = new Map<string, HTMLElement[]>();
+    for (const p of paras) {
+      const key = (p.textContent ?? "").trim();
+      if (!key) continue;
+      const list = byText.get(key);
+      if (list) list.push(p);
+      else byText.set(key, [p]);
+    }
+    const used = new Set<HTMLElement>();
+    for (const v of toc.filter((t) => t.kind === "volume" || t.kind === "chapter")) {
+      const list = byText.get(v.text);
+      if (!list) continue;
+      let el: HTMLElement | undefined = list[v.occ ?? 0];
+      if (!el || used.has(el)) el = list.find((p) => !used.has(p));
+      if (!el) continue;
+      used.add(el);
+      el.id = v.id;
+      el.addClass(v.kind === "chapter" ? "lsr-chapter" : "lsr-volume");
+      el.dataset.lsrToc = v.id;
+    }
+
+    this.readerEl?.addEventListener("scroll", this.onScroll, { passive: true });
+    // 渲染完再编号：MarkdownRenderer 生成的结构这时才稳定
+    this.paintLineNumbers();
+  }
+
+  private renderTocPlaceholder(parent: HTMLElement) {
+    parent.empty();
+    const head = parent.createDiv({ cls: "lsr-toc-head" });
+    head.createSpan({ text: "目录" });
+    parent.createDiv({ cls: "lsr-toc-empty", text: this.loading ? "载入中…" : "—" });
+  }
+
+  private renderToc(parent: HTMLElement) {
+    this.renderRail();
+    parent.empty();
+    const toc = this.tocEntries;
+    const head = parent.createDiv({ cls: "lsr-toc-head" });
+    head.createSpan({ text: "目录" });
+    head.createSpan({ cls: "lsr-toc-n", text: String(toc.length) });
+
+    if (!toc.length) {
+      parent.createDiv({ cls: "lsr-toc-empty", text: "这篇没有标题层级。" });
+      return;
+    }
+
+    const list = parent.createDiv({ cls: "lsr-toc-list" });
+    for (const t of toc) {
+      const level = t.kind === "volume" ? 0 : t.level;
+      const item = list.createDiv({
+        cls:
+          "lsr-toc-item" +
+          (t.kind === "volume" ? " lsr-toc-vol" : "") +
+          (t.kind === "chapter" ? " lsr-toc-chapter" : ""),
+      });
+      item.style.paddingLeft = 10 + (t.kind === "volume" ? 0 : Math.min(4, level - 1) * 12) + "px";
+      item.dataset.id = t.id;
+      item.setText(t.text);
+      item.setAttr("title", t.text);
+      item.addEventListener("click", () => this.jumpTo(t.id));
+    }
+  }
+
+  private jumpTo(id: string) {
+    const el = id ? this.readerEl?.querySelector<HTMLElement>("#" + id) : null;
+    if (!el || !this.readerEl) return;
+    const reader = this.readerEl;
+    const y = el.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop - 12;
+    reader.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+    this.activeTocId = id;
+    this.renderTocActive();
+    this.updateStatus();
+    if (window.innerWidth < 760) {
+      this.tocVisible = false;
+      this.tocEl?.addClass("lsr-hidden");
+    }
+  }
+
+  private renderTocActive() {
+    if (this.tocEl) {
+      for (const item of Array.from(this.tocEl.querySelectorAll<HTMLElement>(".lsr-toc-item"))) {
+        item.toggleClass("is-active", item.dataset.id === this.activeTocId);
+      }
+      this.tocEl.querySelector<HTMLElement>(".lsr-toc-item.is-active")?.scrollIntoView({ block: "nearest" });
+    }
+    for (const dot of Array.from(this.railEl?.querySelectorAll<HTMLElement>(".lsr-rail-dot") ?? [])) {
+      dot.toggleClass("is-active", dot.dataset.id === this.activeTocId);
+    }
+  }
+
+  private lastScrollAt = 0;
+  private onScroll = () => {
+    const el = this.readerEl;
+    if (!el) return;
+    if (this.currentBook) this.scrollMemo.set(this.currentBook.path, el.scrollTop);
+    const now = Date.now();
+    // 滚动期间最多每 0.8 秒落一次盘，避免高频写 data.json；切书/关标签时还会补一次
+    if (now - this.lastProgressAt > 800) {
+      this.lastProgressAt = now;
+      this.flushProgress();
+    }
+    if (now - this.lastScrollAt < 120) return;
+    this.lastScrollAt = now;
+    // 章节进度依赖「当前所在标题」，先定标题再刷新状态栏
+    this.syncActiveFromScroll();
+    this.updateStatus();
+    const dims = `${el.scrollHeight}|${el.clientHeight}`;
+    if (dims !== this.railDims) this.layoutRail();
+  };
+
+  /** 视口顶部落在哪个标题上：目录高亮和进度锚点共用同一套判定 */
+  private syncActiveFromScroll() {
+    const el = this.readerEl;
+    if (!el) return;
+    const body = el.querySelector<HTMLElement>(".lsr-body");
+    if (!body) return;
+    const marks = Array.from(body.querySelectorAll<HTMLElement>("[data-lsr-toc]"));
+    const top = el.getBoundingClientRect().top;
+    let current = "";
+    for (const m of marks) {
+      if (m.getBoundingClientRect().top - top <= 80) current = m.dataset.lsrToc ?? "";
+      else break;
+    }
+    if (current && current !== this.activeTocId) {
+      this.activeTocId = current;
+      this.renderTocActive();
+    }
+  }
+
+  /** 把当前滚动位置记到插件里（进度与历史是同一条记录） */
+  private flushProgress() {
+    const book = this.currentBook;
+    const reader = this.readerEl;
+    if (!book || !reader || typeof this.plugin.rememberReading !== "function") return;
+    const scroll = reader.scrollTop;
+    const maxScroll = Math.max(0, reader.scrollHeight - reader.clientHeight);
+    const heading = this.activeTocId;
+    let headingDy = 0;
+    if (heading) {
+      const el = reader.querySelector<HTMLElement>("#" + heading);
+      if (el) {
+        const y = el.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop;
+        headingDy = Math.max(0, scroll - y);
+      }
+    }
+    this.plugin.rememberReading(book.path, {
+      at: Date.now(),
+      scroll,
+      maxScroll,
+      heading,
+      headingDy,
+    });
+  }
+
+  /** 底部状态栏：字数在准备完正文时固定下来，进度随滚动更新 */
+  private renderStatus() {
+    const bar = this.statusEl;
+    if (!bar) return;
+    const ready = !!this.currentBook && !!this.prepared;
+    bar.toggleClass("lsr-hidden", !ready);
+    if (ready && this.prepared && this.statusCharsEl) {
+      this.statusCharsEl.setText(`${this.prepared.chars.toLocaleString()} 字`);
+    }
+    this.applyStatusSetting();
+  }
+
+  /** 阅读设置里的三个开关：只显隐对应项，不重建状态栏（由 main.ts 通知所有阅读器） */
+  applyStatusSetting() {
+    const ready = !!this.currentBook && !!this.prepared;
+    if (!ready) {
+      this.statusEl?.addClass("lsr-hidden");
+      return;
+    }
+    const s = this.plugin.settings;
+    this.statusCharsEl?.toggleClass("lsr-hidden", s.statusChars === false);
+    this.statusPctEl?.toggleClass("lsr-hidden", s.statusOverall === false);
+    this.statusChapterEl?.toggleClass("lsr-hidden", s.statusChapter === false);
+    // 三项全关时整条也收掉，不留一条空线
+    this.statusEl?.toggleClass(
+      "lsr-hidden",
+      s.statusChars === false && s.statusOverall === false && s.statusChapter === false
+    );
+    this.updateStatus();
+  }
+
+  private updateStatus() {
+    if (!this.prepared) return;
+    const reader = this.readerEl;
+    // 一屏就读完的短文：没有可滚动距离，视为已读 100%
+    let pct = 100;
+    if (reader) {
+      const max = Math.max(0, reader.scrollHeight - reader.clientHeight);
+      if (max > 0) pct = (Math.max(0, Math.min(max, reader.scrollTop)) / max) * 100;
+    }
+    this.statusPctEl?.setText(`进度 ${Math.round(pct)}%`);
+    this.statusChapterEl?.setText(`章节 ${Math.round(this.chapterProgress())}%`);
+  }
+
+  /** 章节进度：视口顶部从当前标题走到下一标题的比例 */
+  private chapterProgress(): number {
+    const reader = this.readerEl;
+    if (!reader || !this.activeTocId) return 0;
+    const maxScroll = Math.max(0, reader.scrollHeight - reader.clientHeight);
+    if (maxScroll === 0) return 100;
+    const headings = Array.from(reader.querySelectorAll<HTMLElement>(".lsr-body [data-lsr-toc]"));
+    if (!headings.length) return 0;
+    const idx = headings.findIndex((h) => h.dataset.lsrToc === this.activeTocId);
+    if (idx < 0) return 0;
+    const yOf = (el: HTMLElement) =>
+      el.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop;
+    const start = yOf(headings[idx]);
+    // 最后一章没有下界标题，用整篇可滚动底部做终点，读到底就是 100%
+    const end = idx + 1 < headings.length ? yOf(headings[idx + 1]) : Math.max(start + 1, maxScroll);
+    const span = end - start;
+    if (span <= 0) return 100;
+    return (Math.max(0, Math.min(span, reader.scrollTop - start)) / span) * 100;
+  }
+
+  /**
+   * 重开时回到上次读到的地方：
+   * 优先用「当时所在标题 + 离标题多远」，字号/行宽变了也能大体对上；
+   * 标题找不到就退回到滚动比例；都没有才用同一次会话里的像素值。
+   */
+  private restoreProgress() {
+    if (!this.currentBook || !this.readerEl) return;
+    const reader = this.readerEl;
+    const maxScroll = Math.max(0, reader.scrollHeight - reader.clientHeight);
+    const rec =
+      typeof this.plugin.getReading === "function"
+        ? this.plugin.getReading(this.currentBook.path)
+        : null;
+    let y = -1;
+    if (!this.skipRestore && rec && rec.at > 0) {
+      let found = false;
+      if (rec.heading) {
+        const el = reader.querySelector<HTMLElement>("#" + rec.heading);
+        if (el) {
+          const top = el.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop;
+          y = top + Math.max(0, rec.headingDy ?? 0);
+          found = true;
+        }
+      }
+      if (!found && rec.maxScroll > 0 && maxScroll > 0) y = (rec.scroll / rec.maxScroll) * maxScroll;
+      else if (!found && rec.maxScroll <= 0) y = rec.scroll;
+    }
+    if (y < 0) y = this.scrollMemo.get(this.currentBook.path) ?? 0;
+    const target = Math.max(0, Math.min(y, maxScroll));
+    if (target > 0) {
+      const smooth = reader.style.scrollBehavior;
+      reader.style.scrollBehavior = "auto";
+      reader.scrollTop = target;
+      reader.style.scrollBehavior = smooth;
+    }
+    this.layoutRail();
+    this.syncActiveFromScroll();
+    this.updateStatus();
+  }
+
+  // ---------------------------------------------------------------- 滑轨圆点
+
+  /** 每个目录标题在右侧滑轨上对应一个圆点，位置按它在正文里的实际位置换算 */
+  private renderRail() {
+    const rail = this.railEl;
+    if (!rail) return;
+    rail.empty();
+    const toc = this.tocEntries;
+    if (!toc.length || !this.plugin.settings.railDots) {
+      rail.addClass("lsr-hidden");
+      return;
+    }
+    rail.removeClass("lsr-hidden");
+    for (const t of toc) {
+      const dot = rail.createDiv({
+        cls: "lsr-rail-dot" + (t.kind === "volume" ? " is-vol" : ""),
+        attr: { "aria-label": t.text, role: "button" },
+      });
+      dot.dataset.id = t.id;
+      // 横线长度随标题字数变化；标签与横线同宽、贴着滑轨左缘完整显示。
+      // 点、线、字分成三层：悬停时只改线/字透明度，圆点这个命中目标尺寸恒定，不会闪。
+      dot.style.setProperty("--rail-w", Math.min(320, Math.max(96, 26 + t.text.length * 14)) + "px");
+      dot.createSpan({ cls: "lsr-rail-line" });
+      dot.createSpan({ cls: "lsr-rail-label", text: t.text });
+      dot.createSpan({ cls: "lsr-rail-point" });
+      dot.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.jumpTo(t.id);
+      });
+    }
+    this.layoutRail();
+  }
+
+  /** 圆点百分比 = 标题在正文中的位置 ÷ 可滚动距离；点一下就跳到对应标题 */
+  private layoutRail() {
+    const rail = this.railEl;
+    const reader = this.readerEl;
+    if (!rail || !reader) return;
+    const dots = Array.from(rail.querySelectorAll<HTMLElement>(".lsr-rail-dot"));
+    if (!dots.length) return;
+    const maxScroll = Math.max(0, reader.scrollHeight - reader.clientHeight);
+    const total = reader.scrollHeight || 1;
+    this.railDims = `${reader.scrollHeight}|${reader.clientHeight}`;
+    const readerTop = reader.getBoundingClientRect().top;
+    for (const dot of dots) {
+      const id = dot.dataset.id ?? "";
+      const el = reader.querySelector<HTMLElement>("#" + id);
+      if (!el) continue;
+      const y = el.getBoundingClientRect().top - readerTop + reader.scrollTop;
+      const ratio = maxScroll > 1 ? y / maxScroll : y / total;
+      const pct = Math.min(99.4, Math.max(0.6, ratio * 100));
+      dot.style.top = pct.toFixed(2) + "%";
+      dot.classList.toggle("label-below", pct < 20);
+    }
+  }
+
+  /** 设置页 / 阅读设置浮层切换「滑轨圆点」后立刻生效 */
+  applyRailSetting() {
+    this.contentEl.toggleClass("lsr-no-rail", !this.plugin.settings.railDots);
+    this.renderRail();
+  }
+
+  // ---------------------------------------------------------------- 阅读历史
+
+  /** 命令面板入口：没有锚点按钮时贴在右上角 */
+  showHistory() {
+    this.openHistoryPanel();
+  }
+
+  private openHistoryPanel(anchor?: HTMLElement) {
+    const exist = this.contentEl.querySelector(".lsr-hist");
+    if (exist) {
+      exist.remove();
+      return;
+    }
+    const pop = this.contentEl.createDiv({ cls: "lsr-pop lsr-hist" });
+    const base = this.contentEl.getBoundingClientRect();
+    if (anchor?.isConnected) {
+      const rect = anchor.getBoundingClientRect();
+      pop.style.top = Math.max(6, rect.bottom - base.top + 6) + "px";
+      pop.style.right =
+        Math.min(Math.max(8, base.right - rect.right), Math.max(8, base.width - 308)) + "px";
+    } else {
+      pop.style.top = "6px";
+      pop.style.right = "8px";
+    }
+    const head = pop.createDiv({ cls: "lsr-hist-head" });
+    head.createSpan({ text: "阅读历史" });
+    head.createSpan({
+      cls: "lsr-hist-n",
+      text: String(Array.isArray(this.plugin.history) ? this.plugin.history.length : 0),
+    });
+
+    const list = pop.createDiv({ cls: "lsr-hist-list" });
+    const history = Array.isArray(this.plugin.history) ? this.plugin.history : [];
+    if (!history.length) {
+      list.createDiv({ cls: "lsr-hist-empty", text: "还没有阅读记录" });
+    }
+    for (const rec of history.slice(0, 30)) {
+      const book = this.plugin.library?.byPath?.get(rec.path);
+      const title =
+        book?.title ??
+        rec.path.split("/").pop()?.replace(/\.md$/, "") ??
+        rec.path;
+      const pct =
+        rec.maxScroll > 0 ? Math.round(Math.min(100, Math.max(0, (rec.scroll / rec.maxScroll) * 100))) : 0;
+      const date = rec.at
+        ? new Date(rec.at).toLocaleString("zh-CN", {
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : "较早";
+      const item = list.createDiv({
+        cls: "lsr-hist-item" + (book ? "" : " is-missing"),
+        attr: { title: rec.path },
+      });
+      item.createDiv({ cls: "lsr-hist-title", text: title });
+      item.createDiv({
+        cls: "lsr-hist-meta",
+        text: `${book?.cat ?? ""} · 读到 ${pct}% · ${date}`,
+      });
+      if (book) {
+        item.addEventListener("click", () => {
+          pop.remove();
+          void this.plugin.activateReader?.(book, {});
+        });
+      }
+    }
+
+    const foot = pop.createDiv({ cls: "lsr-hist-foot" });
+    const clear = foot.createEl("button", { cls: "lsr-hist-clear", text: "清空历史" });
+    clear.addEventListener("click", () => {
+      this.plugin.clearHistory?.();
+      pop.remove();
+    });
+    const close = (ev: MouseEvent) => {
+      if (!pop.contains(ev.target as Node)) {
+        pop.remove();
+        document.removeEventListener("mousedown", close);
+      }
+    };
+    window.setTimeout(() => document.addEventListener("mousedown", close), 0);
+  }
+
+  // ---------------------------------------------------------------- 本文检索
+
+  private clearMarks() {
+    if (!this.bodyEl) return;
+    for (const m of this.marks) {
+      const parent = m.parentNode;
+      if (!parent) continue;
+      parent.replaceChild(document.createTextNode(m.textContent ?? ""), m);
+      parent.normalize();
+    }
+    this.marks = [];
+    this.markIndex = -1;
+    this.updateCounter();
+  }
+
+  /** 在正文里查找并高亮；空格分隔的多个关键词都会标出来。context 用于挑出全局检索指向的那一处 */
+  private doSearch(rawQuery: string, context: string) {
+    const terms = parseTerms(rawQuery);
+    this.inQuery = rawQuery;
+    this.clearMarks();
+    if (!terms.length || !this.bodyEl) {
+      this.updateCounter();
+      return;
+    }
+
+    const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(terms.map(esc).join("|"), "gi");
+    const walker = document.createTreeWalker(this.bodyEl, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        const p = node.parentElement;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        if (p.closest("mark.lsr-mark")) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+
+    const nodes: Text[] = [];
+    let n: Node | null = walker.nextNode();
+    while (n) {
+      nodes.push(n as Text);
+      n = walker.nextNode();
+    }
+
+    for (const node of nodes) {
+      if (this.marks.length >= MAX_MARKS) break;
+      const text = node.nodeValue ?? "";
+      if (!text) continue;
+      re.lastIndex = 0;
+      const frag = document.createDocumentFragment();
+      let last = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text)) && this.marks.length < MAX_MARKS) {
+        const len = m[0].length;
+        if (!len) {
+          re.lastIndex++;
+          continue;
+        }
+        const idx = m.index;
+        if (idx > last) frag.appendChild(document.createTextNode(text.slice(last, idx)));
+        const mark = document.createElement("mark");
+        mark.className = "lsr-mark";
+        mark.textContent = m[0];
+        frag.appendChild(mark);
+        this.marks.push(mark);
+        last = idx + len;
+      }
+      if (!frag.childNodes.length) continue; // 本节点没命中，保持原样
+      if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode?.replaceChild(frag, node);
+    }
+
+    if (!this.marks.length) {
+      this.updateCounter();
+      return;
+    }
+
+    // 挑起点：优先落在「上下文 + 关键词」所在的那一段
+    let start = 0;
+    const ctx = context.trim();
+    if (ctx) {
+      const probe = ctx.slice(-12);
+      const hit = this.marks.findIndex((m) => {
+        const p = m.closest("p, li, blockquote, td");
+        return !!p && (p.textContent ?? "").includes(probe);
+      });
+      if (hit >= 0) start = hit;
+    }
+
+    this.markIndex = start;
+    this.updateCounter();
+    this.scrollToMark(start, true);
+  }
+
+  private stepMark(delta: number) {
+    if (!this.marks.length) return;
+    const next = (this.markIndex + delta + this.marks.length) % this.marks.length;
+    this.markIndex = next;
+    this.updateCounter();
+    this.scrollToMark(next, false);
+  }
+
+  private scrollToMark(index: number, first: boolean) {
+    const m = this.marks[index];
+    if (!m || !this.readerEl) return;
+    const reader = this.readerEl;
+    const y = m.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop - reader.clientHeight / 3;
+    reader.scrollTo({ top: Math.max(0, y), behavior: first ? "auto" : "smooth" });
+    this.updateStatus();
+    for (const el of this.marks) el.removeClass("is-current");
+    m.addClass("is-current");
+  }
+
+  private updateCounter() {
+    if (!this.finderCounter) return;
+    if (!this.marks.length) this.finderCounter.setText(this.inQuery.trim() ? "0" : "");
+    else this.finderCounter.setText(`${this.markIndex + 1}/${this.marks.length}`);
+  }
+}

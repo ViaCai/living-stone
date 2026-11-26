@@ -1,0 +1,2838 @@
+/* ============================================================
+   Living Stone · living-stone
+   三个独立视图：左栏书库(.lsb) / 标签页阅读器(.lsr) / 右栏检索(.lss)
+   颜色全部走 Obsidian 主题变量，明暗主题自适应
+   ============================================================ */
+
+.lsb,
+.lss {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--text-normal);
+  background: var(--background-primary);
+}
+
+.lsr-hidden {
+  display: none !important;
+}
+
+/* ============================================================
+   左栏 · 书库
+   ============================================================ */
+
+/* 侧栏是 flex 列：头部与检索框固定，下面的目录/结果自己滚动 */
+.lsb {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--background-secondary);
+}
+
+.lsb-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 10px 8px 12px;
+  flex: 0 0 auto;
+}
+
+.lsb-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  overflow: hidden;
+}
+
+.lsb-brand {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.lsb-sub {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.lsb-icon-btn,
+.lsr-btn,
+.lss-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  box-shadow: none;
+  flex: 0 0 auto;
+}
+
+.lsb-icon-btn:hover,
+.lsr-btn:hover,
+.lss-icon-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.lsb-icon-btn .svg-icon,
+.lsr-btn .svg-icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* 取不到图标时 setPluginIcon 会写入文字符号并打上这个类。
+   文字比图标宽，按钮改成按内容撑开，避免多字（如「设置」「原文」）被 28px 裁掉。 */
+.lsb-icon-btn.ls-icon-fallback,
+.lsr-btn.ls-icon-fallback,
+.lss-icon-btn.ls-icon-fallback {
+  width: auto;
+  min-width: 28px;
+  padding: 0 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* 侧栏内的书库管理：书库设置按钮 + 就地排序/添加/删除面板 */
+.lsb-lib-btn.is-active {
+  color: var(--text-accent);
+  background: var(--background-modifier-hover);
+}
+
+.lsb-libpanel {
+  flex: 0 0 auto;
+  max-height: 46vh;
+  margin: 0 10px 8px;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-primary);
+}
+
+.lsb-libpanel-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.lsb-libpanel-title {
+  flex: 1 1 auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.lsb-libpanel-link {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-accent);
+  font-size: 11px;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.lsb-libpanel-close {
+  width: 22px;
+  height: 22px;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.lsb-libpanel-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 6px 0;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.lsb-libpanel-row:first-child {
+  border-top: none;
+}
+
+.lsb-libpanel-idx {
+  flex: 0 0 auto;
+  padding-top: 5px;
+  font-size: 10px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.lsb-libpanel-fields {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lsb-libpanel-name {
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+.lsb-libpanel-name:focus {
+  border-color: var(--interactive-accent);
+}
+
+.lsb-libpanel-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.lsb-libpanel-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 1px;
+}
+
+.lsb-libpanel-btn {
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.lsb-libpanel-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.lsb-libpanel-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+  background: transparent;
+}
+
+.lsb-libpanel-btn.is-danger:hover {
+  color: var(--text-error, #e5534b);
+}
+
+.lsb-libpanel-add {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--background-modifier-border);
+}
+
+.lsb-libpanel-add input {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+.lsb-libpanel-add input:focus {
+  border-color: var(--interactive-accent);
+}
+
+.lsb-libpanel-add-row {
+  display: flex;
+  gap: 5px;
+}
+
+.lsb-libpanel-add-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.lsb-libpanel-add-btn {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.lsb-libpanel-add-btn:hover {
+  border-color: var(--interactive-accent);
+  color: var(--text-accent);
+}
+
+.lsb-libpanel-empty {
+  padding: 4px 0;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+/* 子分页：书库 / 搜索。分隔线贴着下方的输入框，视觉上是一组头部 */
+.lsb-tabs {
+  display: flex;
+  gap: 2px;
+  margin: 0 10px 8px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  flex: 0 0 auto;
+}
+
+.lsb-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.lsb-tab:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.lsb-tab.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
+.lsb-tab-ic {
+  display: inline-flex;
+}
+
+.lsb-tab-ic .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.lsb-tab.is-active .lsb-tab-ic .svg-icon {
+  color: var(--text-on-accent);
+}
+
+.lsb-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 8px;
+  flex: 0 0 auto;
+}
+
+.lsb-filter-input,
+.lss-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  font-size: 13px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.lsb-search .lsb-filter-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.lsb-filter-input:focus,
+.lss-input:focus {
+  border-color: var(--interactive-accent);
+  outline: none;
+}
+
+/* 目录 / 检索面板的容器：两者都从这里铺满剩余高度 */
+.lsb-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.lsb-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 6px 60px;
+}
+
+/* 目录节点 */
+
+.lsb-dir {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-normal);
+  user-select: none;
+}
+
+.lsb-dir:hover {
+  background: var(--background-modifier-hover);
+}
+
+/* 没有 Markdown 的空文件夹：只展示结构，不做成可点开的样子 */
+.lsb-dir-empty {
+  cursor: default;
+  color: var(--text-muted);
+}
+
+.lsb-dir-empty:hover {
+  background: transparent;
+}
+
+.lsb-count-empty {
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.lsb-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-faint);
+  transition: transform 0.14s ease;
+  flex: 0 0 auto;
+}
+
+.lsb-caret .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.lsb-caret.is-open {
+  transform: rotate(90deg);
+}
+
+.lsb-dir-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsb-count {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.lsb-kids {
+  display: block;
+}
+
+.lsb-kids.lsb-hidden {
+  display: none;
+}
+
+.lsb-dir.is-open {
+  color: var(--text-normal);
+  font-weight: 500;
+}
+
+.lsb-dir.is-open > .lsb-caret {
+  color: var(--text-muted);
+}
+
+/* 书库名分组行：比分类更醒目，下面才是该库的目录树 */
+.lsb-lib {
+  margin-top: 3px;
+  background: var(--background-secondary);
+  font-weight: 600;
+}
+
+.lsb-lib > .lsb-dir-name {
+  font-weight: 600;
+}
+
+.lsb-lib > .lsb-caret {
+  color: var(--text-muted);
+}
+
+/* 书目行 */
+
+.lsb-book {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 4px 6px 4px 18px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.lsb-book:hover {
+  background: var(--background-modifier-hover);
+}
+
+.lsb-book.is-open {
+  background: var(--background-modifier-active-hover);
+}
+
+/* 当前正在阅读的书：多标签打开时，侧栏一眼能看到是哪一本 */
+.lsb-book.is-current {
+  background: var(--background-modifier-selected, var(--background-modifier-hover));
+}
+
+.lsb-book.is-current .lsb-book-icon {
+  color: var(--text-accent);
+}
+
+.lsb-book.is-current .lsb-book-title {
+  color: var(--text-accent);
+  font-weight: 600;
+}
+
+.lsb-book:active {
+  background: var(--background-modifier-active-hover);
+}
+
+.lsb-book-icon {
+  color: var(--text-faint);
+  font-size: 13px;
+  line-height: 1.4;
+  flex: 0 0 auto;
+}
+
+.lsb-book-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.lsb-book-title {
+  color: var(--text-normal);
+  word-break: break-word;
+}
+
+.lsb-book-meta {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  margin-top: 1px;
+  word-break: break-word;
+}
+
+/* 书行的忽略按钮完全复用 .lsb-dir-ignore，只补一个靠右定位 */
+.lsb-book-ignore {
+  margin-left: auto;
+}
+
+.lsb-flat {
+  padding-left: 6px;
+}
+
+.lsb-flat-head {
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+  letter-spacing: 0.04em;
+}
+
+.lsb-more {
+  padding: 6px;
+  font-size: 11.5px;
+  color: var(--text-accent);
+  cursor: pointer;
+}
+
+.lsb-more:hover {
+  text-decoration: underline;
+}
+
+.lsb-empty {
+  padding: 24px 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.lsb-empty-btn {
+  margin-top: 10px;
+  height: 26px;
+  padding: 0 12px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+/* ============================================================
+   标签页 · 阅读器
+   ============================================================ */
+
+.lsr {
+  background: var(--background-primary);
+  color: var(--text-normal);
+  /* 顶部工具条 + 正文区靠 flex 分配高度，容器本身必须是 flex，否则正文会撑不开。
+     高度交给 Obsidian 的 .view-content（本来就是 flex 项），这里只补 min-height:0，
+     避免自己写 height:100% 时在个别布局下算出 0 高度、被 overflow 整块裁掉。 */
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  /* Obsidian 给 .view-content 默认留了内边距，这里归零，避免整页出现多余的滚动条 */
+  padding: 0;
+  /* 排版浮层以视图为定位基准 */
+  position: relative;
+}
+
+.lsr-top {
+  display: flex;
+  align-items: center;
+  /* 允许换行，但换行点由 flex-basis 控制（见 .lsr-crumb / .lsr-find 的 order 与基准值）：
+     书名基准固定 180px、检索框基准 190px，两者放不下时检索框整块落到第二行，
+     而不是把书名压成「李…」。 */
+  flex-wrap: wrap;
+  gap: 6px;
+  /* 换行后两行之间收紧一点，省一行高度 */
+  row-gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex: 0 0 auto;
+  background: var(--background-primary);
+}
+
+.lsr-btn.is-on {
+  color: var(--text-accent);
+  background: var(--background-modifier-hover);
+}
+
+.lsr-crumb {
+  /* 基准 140px：不让整串书名参与换行判定（那会把检索框提前顶走），
+     也不会被压成「李…」——多余宽度由 flex-grow 吸收。
+     第一行只有「目录 + 书名」，最小 194px；换行点是书名与 .lsr-actions 之间。
+     注意：这里绝对不能写 order —— 其它项都是默认 0，写 order:1 会把书名排到
+     .lsr-actions 之后，窄屏就成了「目录 / 检索框+按钮 / 书名」的倒序三行。 */
+  flex: 1 1 140px;
+  min-width: 0;
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-normal);
+}
+
+/* 本文检索 */
+
+.lsr-find {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  /* 在 .lsr-actions 里占满剩余空间；max-width 防止宽屏时拉得过长 */
+  flex: 1 1 190px;
+  min-width: 0;
+  max-width: 420px;
+  padding: 0 4px 0 6px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.lsr-find:focus-within {
+  border-color: var(--interactive-accent);
+}
+
+.lsr-find-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  margin-right: 2px;
+}
+
+.lsr-find-icon .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+/* 输入框必须压过 Obsidian 对 input[type=search] / input 的默认描边与底色，
+   否则「容器一个框 + 输入框一个框」会叠成双层边框。
+   选择器加到两级类名，确保优先级高于主题里的 input[...] 规则。 */
+.lsr-find .lsr-find-input,
+.lsr-find .lsr-find-input:hover,
+.lsr-find .lsr-find-input:focus,
+.lsr-find .lsr-find-input:focus-visible {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  font-size: 12.5px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.lsr-find-n {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  min-width: 26px;
+  text-align: center;
+}
+
+.lsr-btn.lsr-mini {
+  width: 20px;
+  height: 22px;
+}
+
+.lsr-btn.lsr-mini .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+/* 检索框 + 按钮 作为一个整体参与换行：
+   宽屏时它们并排在书名右侧，窄屏时整块落到第二行（检索框在左、按钮在右）。
+   基准 250px 决定换行阈值：目录 28 + 书名 140 + 本块 250 + 间距内边距 32 ≈ 450px。 */
+.lsr-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 250px;
+  min-width: 0;
+}
+
+.lsr-tools {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex: 0 0 auto;
+}
+
+/* 主区 */
+
+.lsr-main {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* 底部状态栏：总字数 + 当前阅读进度；是 .lsr 的 flex 项，正文滚动时固定不动 */
+.lsr-status {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 4px 12px;
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.lsr-status.lsr-hidden {
+  display: none;
+}
+
+.lsr-status-item {
+  white-space: nowrap;
+}
+
+.lsr-status-item.lsr-hidden {
+  display: none;
+}
+
+/* 只给「当前可见的前一项之后」的项加分隔线，关掉任意一项也不会留下多余竖线 */
+.lsr-status .lsr-status-item:not(.lsr-hidden) ~ .lsr-status-item:not(.lsr-hidden) {
+  padding-left: 12px;
+  border-left: 1px solid var(--background-modifier-border);
+}
+
+.lsr-status-pct,
+.lsr-status-chapter {
+  color: var(--text-muted);
+}
+
+.lsr-reader {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+  user-select: text;
+  -webkit-user-select: text;
+  scrollbar-width: thin;
+}
+
+.lsr-reader::-webkit-scrollbar {
+  width: 10px;
+}
+
+.lsr-reader::-webkit-scrollbar-thumb {
+  border-radius: 6px;
+  background: var(--background-modifier-border-hover);
+}
+
+/* 右侧滑轨上的纲目圆点：一层透明覆盖，圆点按标题在正文里的位置定位 */
+.lsr-rail {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 12px;
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* 每个标题一个定位框：宽度=横线长度，右边贴着滑轨。悬停时只切换内部线/字的显隐，
+   命中区域（圆点）尺寸始终不变，否则鼠标会在「圆点变大→变回小圆点」之间反复进出而闪动。 */
+.lsr-rail-dot {
+  position: absolute;
+  right: 0;
+  width: var(--rail-w, 140px);
+  height: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.lsr-rail-point {
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  border: 1.5px solid var(--background-primary);
+  opacity: 0.6;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.lsr-rail-dot.is-vol .lsr-rail-point {
+  width: 6px;
+  height: 6px;
+  right: 3px;
+  top: 3px;
+}
+
+/* 当前标题的圆点高亮 */
+.lsr-rail-dot.is-active .lsr-rail-point {
+  background: var(--text-accent);
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--background-primary);
+}
+
+.lsr-no-rail .lsr-rail {
+  display: none;
+}
+
+/* 悬停时圆点引出一条向左的横线；横线与标题同宽，标题不加框、不加底色 */
+.lsr-rail-line {
+  position: absolute;
+  right: 2px;
+  top: 5px;
+  width: var(--rail-w, 140px);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--text-accent);
+  opacity: 0;
+}
+
+.lsr-rail-label {
+  position: absolute;
+  right: 2px;
+  bottom: 12px;
+  box-sizing: border-box;
+  width: var(--rail-w, 140px);
+  color: var(--text-normal);
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
+  text-shadow: 0 1px 3px var(--background-primary), 0 0 4px var(--background-primary);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lsr-rail-dot:hover .lsr-rail-line,
+.lsr-rail-dot:focus-within .lsr-rail-line,
+.lsr-rail-dot:hover .lsr-rail-label,
+.lsr-rail-dot:focus-within .lsr-rail-label {
+  opacity: 1;
+}
+
+/* 靠顶部的圆点把标题放到横线下方，避免顶出阅读区 */
+.lsr-rail-dot.label-below .lsr-rail-label {
+  bottom: auto;
+  top: 12px;
+}
+
+.lsr-article {
+  --lsr-font: 17px;
+  --lsr-lh: 1.9;
+  --lsr-gap: 0.85em;
+  --lsr-width: 720px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-bottom: 40px;
+}
+
+.lsr-head {
+  width: 100%;
+  max-width: var(--lsr-width);
+  padding: 30px 22px 16px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  margin-bottom: 8px;
+}
+
+.lsr-title {
+  font-size: 1.38em;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--text-normal);
+}
+
+.lsr-meta {
+  margin-top: 7px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.lsr-dot {
+  opacity: 0.5;
+}
+
+/* 正文 */
+
+.lsr .lsr-body {
+  width: 100%;
+  max-width: var(--lsr-width);
+  padding: 0 22px 140px;
+  font-size: var(--lsr-font);
+  line-height: var(--lsr-lh);
+  color: var(--text-normal);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.lsr .lsr-body p {
+  margin: 0 0 var(--lsr-gap);
+  line-height: inherit;
+  text-align: justify;
+  word-break: break-word;
+}
+
+.lsr .lsr-body.lsr-indent p,
+.lsr .lsr-body p {
+  text-indent: 0;
+}
+
+.lsr-article.lsr-indent .lsr-body p {
+  text-indent: 2em;
+}
+
+.lsr .lsr-body p.lsr-verse {
+  text-indent: 0;
+  margin-bottom: 0.16em;
+  text-align: left;
+}
+
+/* 标题：字号 + 字重 + 色带三重区分 */
+
+.lsr .lsr-body h1,
+.lsr .lsr-body h2,
+.lsr .lsr-body h3,
+.lsr .lsr-body h4,
+.lsr .lsr-body h5,
+.lsr .lsr-body h6 {
+  text-indent: 0;
+  line-height: 1.5;
+  color: var(--text-normal);
+  scroll-margin-top: 16px;
+}
+
+.lsr .lsr-body h1 {
+  font-size: 1.4em;
+  font-weight: 700;
+  margin: 2em 0 0.7em;
+  padding-bottom: 0.38em;
+  border-bottom: 2px solid var(--background-modifier-border);
+}
+
+.lsr .lsr-body h2 {
+  font-size: 1.2em;
+  font-weight: 700;
+  margin: 1.9em 0 0.6em;
+  padding-left: 0.6em;
+  border-left: 3px solid var(--interactive-accent);
+}
+
+.lsr .lsr-body h3 {
+  font-size: 1.06em;
+  font-weight: 700;
+  margin: 1.5em 0 0.45em;
+  color: var(--text-accent);
+}
+
+.lsr .lsr-body h4 {
+  font-size: 1em;
+  font-weight: 700;
+  margin: 1.3em 0 0.4em;
+  color: var(--text-muted);
+}
+
+.lsr .lsr-body h5,
+.lsr .lsr-body h6 {
+  font-size: 0.96em;
+  font-weight: 600;
+  margin: 1.1em 0 0.35em;
+  color: var(--text-muted);
+}
+
+/* 章/篇：原文没打 # 的伪标题（左对齐粗体，比正文醒目但不至于像封面） */
+.lsr .lsr-body p.lsr-chapter {
+  text-indent: 0;
+  margin: 1.9em 0 0.7em;
+  font-size: 1.08em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text-normal);
+}
+
+.lsr .lsr-body p.lsr-volume {
+  text-indent: 0;
+  margin: 2.2em 0 0.8em;
+  text-align: center;
+  font-size: 1.05em;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.lsr .lsr-body blockquote {
+  margin: 1em 0;
+  padding: 0.2em 0 0.2em 1em;
+  border-left: 3px solid var(--background-modifier-border);
+  color: var(--text-muted);
+}
+
+.lsr .lsr-body ul,
+.lsr .lsr-body ol {
+  margin: 0.4em 0 0.9em;
+  padding-left: 1.6em;
+}
+
+.lsr .lsr-body hr {
+  margin: 1.8em 0;
+  border: none;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.lsr .lsr-body img {
+  display: block;
+  max-width: 100%;
+  max-height: 82vh;
+  width: auto;
+  height: auto;
+  margin: 1em auto;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.lsr .lsr-body table {
+  margin: 1em 0;
+  border-collapse: collapse;
+  font-size: 0.94em;
+}
+
+.lsr .lsr-body th,
+.lsr .lsr-body td {
+  border: 1px solid var(--background-modifier-border);
+  padding: 5px 9px;
+}
+
+/* 本文检索高亮 */
+
+.lsr .lsr-body mark.lsr-mark {
+  background: rgba(var(--color-yellow-rgb, 255, 208, 0), 0.35);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.lsr .lsr-body mark.lsr-mark.is-current {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+/* 目录面板 */
+
+.lsr-toc {
+  flex: 0 0 228px;
+  width: 228px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  /* 目录在左，所以分隔线画在右边 */
+  border-right: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.lsr-toc-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex: 0 0 auto;
+}
+
+.lsr-toc-n {
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+.lsr-toc-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 6px 6px 40px;
+}
+
+.lsr-toc-item {
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-left: 2px solid transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsr-toc-item:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.lsr-toc-item.is-active {
+  color: var(--text-accent);
+  border-left-color: var(--text-accent);
+  background: var(--background-modifier-hover);
+  font-weight: 600;
+}
+
+.lsr-toc-vol {
+  margin-top: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+}
+
+.lsr-toc-chapter {
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.lsr-toc-empty {
+  padding: 14px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-faint);
+}
+
+/* 排版浮层 */
+
+.lsr-pop {
+  position: absolute;
+  z-index: 60;
+  width: 240px;
+  box-sizing: border-box;
+  /* 工具栏换行后浮层会更靠下，矮窗口里别被裁掉 */
+  max-height: calc(100% - 96px);
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-l);
+}
+
+/* 阅读历史浮层 */
+.lsr-hist {
+  width: 300px;
+  max-height: 70%;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.lsr-hist-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-normal);
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex: 0 0 auto;
+}
+
+.lsr-hist-n {
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.lsr-hist-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 5px;
+}
+
+.lsr-hist-empty {
+  padding: 16px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.lsr-hist-item {
+  padding: 6px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.lsr-hist-item:hover {
+  background: var(--background-modifier-hover);
+}
+
+.lsr-hist-item.is-missing {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.lsr-hist-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsr-hist-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsr-hist-foot {
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--background-modifier-border);
+  flex: 0 0 auto;
+}
+
+.lsr-hist-clear {
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 0;
+  box-shadow: none;
+}
+
+.lsr-hist-clear:hover {
+  color: var(--text-error);
+}
+
+.lsr-pop-sep {
+  height: 1px;
+  margin: 6px 2px;
+  background: var(--background-modifier-border);
+}
+
+/* 每个数值行末的 ↺：只恢复这一项，样式做成轻量符号按钮 */
+.lsr-pop-btn.lsr-pop-reset {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.lsr-pop-btn.lsr-pop-reset:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.lsr-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px;
+}
+
+.lsr-pop-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.lsr-pop-val {
+  min-width: 52px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-normal);
+  font-variant-numeric: tabular-nums;
+}
+
+.lsr-pop-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  cursor: pointer;
+  box-shadow: none;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.lsr-pop-btn:hover {
+  background: var(--background-modifier-hover);
+}
+
+.lsr-pop-toggle {
+  min-width: 44px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.lsr-pop-toggle.is-on {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+}
+
+.lsr-loading {
+  padding: 60px 24px;
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+.lsr-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-faint);
+}
+
+.lsr-empty-title {
+  font-size: 15px;
+  color: var(--text-muted);
+}
+
+.lsr-empty-hint {
+  font-size: 12.5px;
+}
+
+.lsr-fallback {
+  white-space: pre-wrap;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+/* ============================================================
+   右栏 · 检索
+   ============================================================ */
+
+.lss {
+  background: var(--background-secondary);
+}
+
+/* 嵌在书库栏里的检索面板（不再单独占一个侧边视图） */
+.lss.lss-inline {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  overflow: hidden;
+  background: transparent;
+}
+
+.lss-inline .lss-results {
+  padding-bottom: 40px;
+}
+
+.lss-head {
+  padding: 10px 12px 6px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.lss-brand {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.lss-head-tip {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 范围：已选 chips + 展开按钮（chips 可单个 × 掉） */
+.lss-scope {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0 10px 8px;
+  flex: 0 0 auto;
+}
+
+.lss-chips {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  max-height: 52px;
+  overflow-y: auto;
+}
+
+.lss-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 11px;
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--text-muted);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.lss-chip.is-on {
+  color: var(--text-accent);
+  border-color: var(--interactive-accent);
+  font-weight: 600;
+}
+
+.lss-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lss-chip-x {
+  flex: 0 0 auto;
+  padding: 0 1px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.lss-chip-x:hover {
+  color: var(--text-error, #e5534b);
+}
+
+.lss-chip-note {
+  flex: 0 0 auto;
+  padding-left: 2px;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.lss-scope-toggle {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  line-height: 1;
+  border-radius: 11px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  white-space: nowrap;
+}
+
+.lss-scope-toggle:hover,
+.lss-scope-toggle.is-open {
+  border-color: var(--interactive-accent);
+  color: var(--text-accent);
+}
+
+/* 范围面板：在侧栏里就地展开，不用浮层，不怕被裁切也不用算位置 */
+.lss-scope-panel {
+  flex: 0 0 auto;
+  margin: 0 10px 8px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.lss-scope-top {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.lss-scope-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+  border-radius: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+.lss-scope-reset {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  border-radius: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+}
+
+.lss-scope-reset:hover {
+  color: var(--text-accent);
+  border-color: var(--interactive-accent);
+}
+
+.lss-scope-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 42vh;
+  overflow-y: auto;
+}
+
+.lss-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--text-normal);
+}
+
+.lss-scope-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.lss-scope-box {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  border: 1px solid var(--background-modifier-border);
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-on-accent);
+  background: var(--background-primary);
+}
+
+.lss-scope-row.is-checked .lss-scope-box {
+  border-color: var(--interactive-accent);
+  background: var(--interactive-accent);
+}
+
+.lss-scope-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lss-scope-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.lss-scope-row.is-checked .lss-scope-name {
+  color: var(--text-accent);
+  font-weight: 600;
+}
+
+.lss-scope-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--background-modifier-border);
+}
+
+.lss-scope-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 4px 2px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.lss-scope-tip {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.lss-scope-done {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+.lss-bar {
+  padding: 0 10px 8px;
+  flex: 0 0 auto;
+}
+
+.lss-progress {
+  padding: 4px 12px 10px;
+  flex: 0 0 auto;
+}
+
+.lss-progress-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lss-progress-track {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--background-modifier-border);
+  overflow: hidden;
+}
+
+.lss-progress-fill {
+  height: 100%;
+  width: 0;
+  background: var(--interactive-accent);
+  transition: width 0.2s linear;
+}
+
+.lss-results {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 6px 60px;
+}
+
+/* 结果统计 + 翻页：固定在结果列表上方，滚列表时不会跑掉 */
+.lss-fixed {
+  flex: 0 0 auto;
+  background: var(--background-primary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.lss-fixed:empty {
+  display: none;
+}
+
+.lss-results-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+  letter-spacing: 0.02em;
+}
+
+.lss-results-info {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.lss-results-n {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.lss-results-extra {
+  color: var(--text-faint);
+}
+
+.lss-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.lss-sort-label {
+  margin-right: 2px;
+}
+
+.lss-sort-btn {
+  padding: 2px 6px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.lss-sort-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.lss-sort-btn.is-active {
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+}
+
+.lss-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 2px 6px 8px;
+}
+
+.lss-page-btn,
+.lss-page-step {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.lss-page-btn:hover,
+.lss-page-step:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.lss-page-btn.is-active {
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+}
+
+.lss-page-step.is-disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.lss-page-gap {
+  padding: 0 2px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.lss-hit.is-open {
+  background: var(--background-modifier-active-hover);
+}
+
+.lss-hint {
+  padding: 20px 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.lss-hint-dim {
+  padding: 0 16px 18px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.lss-hit {
+  padding: 8px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--background-modifier-border-hover);
+}
+
+.lss-hit:hover {
+  background: var(--background-modifier-hover);
+}
+
+.lss-hit.is-open {
+  background: var(--background-modifier-active-hover);
+}
+
+.lss-hit-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.lss-hit-meta {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+
+.lss-hit-sec {
+  color: var(--text-muted);
+}
+
+.lss-hit-n {
+  color: var(--text-accent);
+}
+
+.lss-dot {
+  opacity: 0.5;
+}
+
+.lss-snippet {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.lss-snippet mark {
+  background: rgba(var(--color-yellow-rgb, 255, 208, 0), 0.35);
+  color: var(--text-normal);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+/* ============================================================
+   窄屏
+   ============================================================ */
+
+@media (max-width: 760px) {
+  .lsr-main {
+    position: relative;
+  }
+
+  .lsr-toc {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    /* 目录本来就在左边，浮层模式也要贴左，否则窄窗口下会突然跳到右侧 */
+    left: 0;
+    z-index: 20;
+    width: 76%;
+    max-width: 300px;
+    box-shadow: var(--shadow-l);
+  }
+
+  .lsr-crumb {
+    font-size: 12px;
+  }
+
+  .lsr-head {
+    padding: 20px 16px 12px;
+  }
+
+  .lsr .lsr-body {
+    padding: 0 16px 100px;
+  }
+
+  .lsr .lsr-body h1 {
+    font-size: 1.24em;
+  }
+
+  .lsr .lsr-body h2 {
+    font-size: 1.1em;
+  }
+}
+
+/* 旧版「检索」侧栏的告别提示 */
+.ls-legacy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 14px;
+}
+
+.ls-legacy-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.ls-legacy-tip {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.ls-legacy-btn {
+  align-self: flex-start;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  cursor: pointer;
+  box-shadow: none;
+}
+
+/* 渲染异常时的兜底面板：宁可把错误摊出来，也不要留一片空白 */
+.lsr-crash {
+  margin: 24px auto;
+  max-width: 620px;
+  padding: 16px 18px;
+  border: 1px solid var(--text-error, #d33);
+  border-radius: 8px;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+.lsr-crash-title {
+  font-weight: 700;
+  margin-bottom: 8px;
+  color: var(--text-error, #d33);
+}
+
+.lsr-crash-msg {
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.lsr-crash-hint {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* 排查期角标：确认视图是否真的挂到了标签页上 */
+.lsr-badge {
+  position: absolute;
+  right: 10px;
+  bottom: 6px;
+  z-index: 99;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: var(--font-monospace);
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--text-faint);
+  background: var(--background-secondary-alt);
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+/* --------------------------------------------------------------- 忽略文件夹 */
+
+/* 目录行右侧的「忽略」小图标：低调常在，悬停才显眼 */
+.lsb-dir-ignore {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  opacity: 0.28;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.lsb-dir-ignore:hover {
+  opacity: 1;
+  color: var(--text-error, #e5534b);
+  background: var(--background-modifier-hover);
+}
+
+.lsb-dir-ignore .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.lsb-ignored {
+  margin: 10px 6px 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.lsb-ignored-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 2px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.lsb-ignored-head:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.lsb-ignored-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsb-ignored-tip {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.lsb-ignored-kids {
+  margin: 2px 0 0;
+}
+
+.lsb-ignored-kids.lsb-hidden {
+  display: none;
+}
+
+.lsb-ignored-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 5px;
+}
+
+.lsb-ignored-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.lsb-ignored-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+
+.lsb-ignored-restore {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  line-height: 1;
+  border-radius: 10px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  box-shadow: none;
+}
+
+.lsb-ignored-restore:hover {
+  color: var(--text-accent);
+  border-color: var(--interactive-accent);
+}
+
+/* ------------------------------------------------------- 设置页：书库目录卡片 */
+.ls-roots {
+  gap: 12px;
+}
+
+.ls-roots-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.ls-roots-head-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ls-roots-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.ls-roots-sum {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.ls-roots-list {
+  gap: 8px;
+}
+
+.ls-roots-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-primary);
+}
+
+.ls-roots-index {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--background-secondary);
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-roots-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ls-roots-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ls-roots-label {
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.ls-roots-field .ls-ignore-input {
+  width: 100%;
+  height: 26px;
+  font-size: 12.5px;
+}
+
+.ls-roots-field .ls-roots-name {
+  font-weight: 500;
+}
+
+.ls-roots-meta {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.ls-roots-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.ls-roots-order {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ls-roots-move {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 21px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ls-roots-move:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.ls-roots-move:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.ls-roots-empty {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  padding: 4px 2px;
+}
+
+.ls-roots-add {
+  padding: 10px;
+  border: 1px dashed var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-primary);
+}
+
+.ls-roots-add-title {
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ls-roots-add-row {
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.ls-roots-add-field {
+  display: flex;
+  flex: 1 1 150px;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ls-roots-add-field .ls-ignore-input {
+  width: 100%;
+}
+
+.ls-roots-add-btn {
+  align-self: flex-end;
+  min-width: 56px;
+}
+
+/* 路径输入的目录补全：贴在输入框下方，不把设置页撑开 */
+.ls-roots-field,
+.ls-roots-add-field {
+  position: relative;
+}
+
+.ls-path-ac {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 3px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
+  box-shadow: 0 6px 18px var(--background-modifier-border);
+}
+
+.ls-path-ac.lsr-hidden {
+  display: none;
+}
+
+.ls-path-ac-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-normal);
+  cursor: pointer;
+}
+
+.ls-path-ac-item:hover,
+.ls-path-ac-item.is-active {
+  background: var(--background-modifier-hover);
+}
+
+.ls-path-ac-item.is-configured .ls-path-ac-path {
+  color: var(--text-accent);
+}
+
+.ls-path-ac-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ls-path-ac-count {
+  flex: 0 0 auto;
+  min-width: 22px;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 设置页的忽略清单 */
+.ls-ignore {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 22px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+/* 卡片头：左统计、右动作，窄屏也不挤 */
+.ls-ignore-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 忽略卡片里「文件夹 / 单本书 / 添加忽略」的小标题 */
+.ls-ignore-group {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.ls-ignore-empty,
+.ls-ignore-sum {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-faint);
+}
+
+.ls-ignore-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 添加入口：标签 + 控件 + 按钮，一行对齐 */
+.ls-ignore-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ls-ignore-add-label {
+  flex: 0 0 auto;
+  width: 72px;
+  font-size: 12px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.ls-ignore-select,
+.ls-ignore-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  font-size: 12.5px;
+}
+
+.ls-ignore-input {
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.ls-ignore-input:focus {
+  border-color: var(--interactive-accent);
+  outline: none;
+}
+
+.ls-card-btn {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.ls-card-btn:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+}
+
+.ls-card-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 设置页整体：说明文字与卡片之间的间距收紧一点，分组更清楚 */
+.ls-settings .ls-desc {
+  margin: -2px 0 10px;
+  max-width: 52em;
+}
+
+.ls-settings .setting-item-heading {
+  margin-top: 8px;
+  padding-top: 16px;
+  padding-bottom: 4px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.ls-settings .setting-item-heading .setting-item-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-normal);
+  letter-spacing: 0.02em;
+}
+
+.ls-settings .setting-item-heading:first-of-type {
+  border-top: none;
+  margin-top: 0;
+}
+
+.ls-ignore-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 9px;
+  border-radius: 6px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.ls-ignore-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text-normal);
+}
+
+.ls-ignore-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-ignore-x {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 14px;
+  line-height: 1;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.ls-ignore-x:hover {
+  color: var(--text-error, #e5534b);
+  background: var(--background-modifier-hover);
+}
+
+/* ------------------------------------------------------- 行宽 / 行号 */
+
+/* 不限制行宽：标题与正文都横跨整个标签页，不再受 --lsr-width 约束 */
+.lsr-article.lsr-wide .lsr-head,
+.lsr-article.lsr-wide .lsr-body {
+  max-width: none;
+}
+
+/* 限宽时正文最多 1000px（设置里可调）；不限宽时左右留一点呼吸，不至于顶到边缘 */
+.lsr-article.lsr-wide .lsr-head {
+  padding-left: 34px;
+  padding-right: 34px;
+}
+
+.lsr-article.lsr-wide .lsr-body {
+  padding-left: 34px;
+  padding-right: 34px;
+}
+
+/* 行号：给正文留出左侧装订线 */
+.lsr-article.lsr-linenums .lsr-body {
+  padding-left: 62px;
+}
+
+.lsr-article.lsr-wide.lsr-linenums .lsr-body {
+  padding-left: 72px;
+}
+
+.lsr-article.lsr-linenums .lsr-body [data-ln] {
+  position: relative;
+}
+
+.lsr-article.lsr-linenums .lsr-body [data-ln]::before {
+  content: attr(data-ln);
+  position: absolute;
+  right: calc(100% + 12px);
+  top: calc((var(--lsr-lh) - 0.864) * var(--lsr-font) / 2);
+  width: 34px;
+  text-align: right;
+  font-size: calc(var(--lsr-font) * 0.64);
+  line-height: 1.35;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  opacity: 0.6;
+  text-indent: 0;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+
+/* ============================================================ 更新通知 / 更新说明 / 制作说明 */
+
+/* 右上角常驻通知：标题、版本号、三个按钮，窄屏也不挤 */
+.ls-upd-notice {
+  padding: 6px 4px;
+  min-width: 280px;
+  max-width: 360px;
+}
+
+.ls-upd-notice-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+  cursor: pointer;
+}
+
+.ls-upd-notice-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+.ls-upd-notice-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ls-upd-notice-bar button {
+  font-size: 12px;
+  padding: 4px 12px;
+  height: auto;
+  box-shadow: none;
+}
+
+/* 更新说明 / 历史更新弹窗 */
+.ls-update-modal {
+  padding: 4px 2px;
+}
+
+.ls-update-modal h2 {
+  margin: 0 0 4px;
+  font-size: 1.25em;
+}
+
+.ls-upd-body {
+  margin-top: 14px;
+  font-size: 14px;
+  line-height: 1.85;
+}
+
+.ls-upd-body h3 {
+  margin: 14px 0 4px;
+  font-size: 1em;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.ls-upd-body h4.ls-upd-sub {
+  margin: 12px 0 4px;
+  font-size: 0.95em;
+  color: var(--text-accent);
+  font-weight: 600;
+}
+
+.ls-upd-li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 6px 4px;
+}
+
+.ls-upd-dot {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  line-height: 1.85;
+}
+
+.ls-upd-p {
+  margin: 0 0 6px;
+}
+
+.ls-upd-empty {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.ls-upd-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+/* 历史更新：按版本折叠 */
+.ls-upd-hist {
+  border-bottom: 1px solid var(--background-modifier-border);
+  padding: 10px 0;
+}
+
+.ls-upd-hist-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ls-upd-hist-date {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ls-upd-hist-caret {
+  margin-left: auto;
+  color: var(--text-muted);
+}
+
+.ls-upd-hist-body {
+  display: none;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.ls-upd-hist-body.is-open {
+  display: block;
+}
+
+/* MD 文档制作说明 */
+.ls-guide-modal {
+  padding: 4px 2px;
+}
+
+.ls-guide-modal h2 {
+  margin: 0 0 8px;
+  font-size: 1.25em;
+}
+
+.ls-guide-lead {
+  margin: 0 0 6px;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.ls-guide-modal h3.ls-guide-h {
+  margin: 18px 0 6px;
+  font-size: 0.98em;
+  color: var(--text-accent);
+}
+
+.ls-guide-body ul {
+  margin: 0;
+  padding-left: 1.2em;
+}
+
+.ls-guide-body li {
+  margin: 0 0 5px;
+  font-size: 13.5px;
+  line-height: 1.75;
+}
+
+.ls-guide-code {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ls-guide-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.ls-guide-tip {
+  flex: 1 1 220px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}

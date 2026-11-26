@@ -1,0 +1,25 @@
+# 依赖
+node_modules/
+
+# Obsidian 本地数据
+.obsidian/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/
+.idea/
+
+# 日志
+*.log
+
+# 测试中间产物（esbuild 打包出的临时 cjs）
+tools/.*.cjs
+
+# 压缩包
+*.zip
+*.rar
+*.7z
+*.tar.gz
