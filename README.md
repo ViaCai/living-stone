@@ -38,12 +38,15 @@ Obsidian 书库阅读插件：**书库在左栏、阅读器在标签页**。按�
 发版流程：
 
 ```bash
-# 1. 改 manifest.json / package.json / versions.json 里的版本号
+# 1. 改 manifest.json / package.json / versions.json 里的版本号并更新 CHANGELOG
 npm run build
 git add -A && git commit -m "release: v1.1.0" && git push
-# 2. 打 tag 触发 Release（附带三个插件文件）
-git tag v1.1.0 && git push origin v1.1.0
+# 2. 建 Release（附带三个插件文件，BRAT / 手动下载都从这里取）
+gh release create v1.1.0 --title "Living Stone v1.1.0" --notes-file CHANGELOG.md \
+  main.js styles.css manifest.json
 ```
+
+> 自动更新读取的是 `main` 分支上的 `main.js` / `manifest.json` / `styles.css`，所以第 1 步推送后新版即已生效；Release 只是给用户多一个下载入口。
 
 ## 开发
 
