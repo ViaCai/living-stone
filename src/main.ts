@@ -133,6 +133,8 @@ export default class LivingStonePlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       this.ensureIndex("layout-ready");
       this.dropLegacySearchLeaves();
+      // 顺手清掉上次更新可能残留的 .old 备份（新版能正常加载，说明不需要回退了）
+      void this.cleanupUpdateBackups();
       // 启动后再走更新流程：先看有没有「刚升级上来」的版本说明，再检查云端有无新版
       void this.onUpdateFlow();
     });
@@ -731,11 +733,18 @@ export default class LivingStonePlugin extends Plugin {
     });
   }
 
-  /** 下载并覆盖插件本体；旧文件备份成 .old，完成后提示重启 */
+  /** 下载并覆盖插件本体。备份只在替换过程中临时存在，成功后立即清除。 */
   async performUpdate(target: string) {
     const tip = new Notice("正在下载更新…", 0);
+    const dir =
+      (this.manifest as unknown as { dir?: string }).dir || `.obsidian/plugins/${this.manifest.id}`;
+    const adapter = this.app.vault.adapter;
+    const files = ["main.js", "manifest.json", "styles.css"];
+    const decode = (b: ArrayBuffer) => new TextDecoder().decode(b);
+    const backed: string[] = [];
+    let wrote = false;
+
     try {
-      const files = ["main.js", "manifest.json", "styles.css"];
       const got: Record<string, ArrayBuffer> = {};
       for (const f of files) {
         const res = await fetchRemote(f);
@@ -743,22 +752,33 @@ export default class LivingStonePlugin extends Plugin {
         got[f] = res.arrayBuffer;
       }
 
-      const dir =
-        (this.manifest as unknown as { dir?: string }).dir || `.obsidian/plugins/${this.manifest.id}`;
-      const adapter = this.app.vault.adapter;
+      // 先验收再动本地文件：版本对不上或 main.js 是残包就直接中止
+      let remoteVer = "";
+      try {
+        remoteVer = String(JSON.parse(decode(got["manifest.json"])).version || "");
+      } catch {
+        throw new Error("下载的 manifest.json 无法解析");
+      }
+      if (remoteVer !== target) {
+        throw new Error(`云端版本为 ${remoteVer || "未知"}，与目标 v${target} 不一致`);
+      }
+      if (got["main.js"].byteLength < 5000) throw new Error("下载的 main.js 不完整");
+
       if (!(await adapter.exists(dir))) await adapter.mkdir(dir);
 
-      // 覆盖前先留一份 .old：新版若有问题，把 .old 改回原名即可回退
+      // 覆盖前临时留一份 .old 用于回滚；写入成功后马上删掉，不在插件目录里留文件
       for (const f of files) {
-        try {
-          if (await adapter.exists(`${dir}/${f}`)) {
-            await adapter.writeBinary(`${dir}/${f}.old`, await adapter.readBinary(`${dir}/${f}`));
-          }
-        } catch (e) {
-          console.warn(`[Living Stone] 备份 ${f} 失败:`, e);
-        }
+        if (!(await adapter.exists(`${dir}/${f}`))) continue;
+        await adapter.writeBinary(`${dir}/${f}.old`, await adapter.readBinary(`${dir}/${f}`));
+        backed.push(f);
       }
       for (const f of files) await adapter.writeBinary(`${dir}/${f}`, got[f]);
+      wrote = true;
+
+      // 回读确认落盘的确实是新版本，再撤掉备份
+      const written = decode(await adapter.readBinary(`${dir}/manifest.json`));
+      if (String(JSON.parse(written).version || "") !== target) throw new Error("写入校验失败");
+      await this.dropBackups(dir, backed);
 
       this.settings.lastVersion = target;
       this.settings.dismissedVersion = "";
@@ -770,9 +790,48 @@ export default class LivingStonePlugin extends Plugin {
         title: `🎉 Living Stone 已更新至 v${target}`,
       }).open();
     } catch (e) {
+      // 已经写过本地文件就回滚到更新前的版本，再清掉残留的备份
+      if (wrote) {
+        for (const f of backed) {
+          try {
+            await adapter.writeBinary(`${dir}/${f}`, await adapter.readBinary(`${dir}/${f}.old`));
+          } catch (err) {
+            console.warn(`[Living Stone] 回滚 ${f} 失败:`, err);
+          }
+        }
+      }
+      await this.dropBackups(dir, backed);
       tip.hide();
       console.error("[Living Stone] 更新失败:", e);
       new Notice(`更新失败：${(e as Error).message}。可在「查看详情」里前往 Release 页面手动下载。`, 8000);
+    }
+  }
+
+  /** 删除更新过程中留下的 .old 备份 */
+  private async dropBackups(dir: string, list: string[]) {
+    const adapter = this.app.vault.adapter;
+    for (const f of list) {
+      try {
+        if (await adapter.exists(`${dir}/${f}.old`)) await adapter.remove(`${dir}/${f}.old`);
+      } catch (e) {
+        console.warn(`[Living Stone] 清理 ${f}.old 失败:`, e);
+      }
+    }
+  }
+
+  /** 启动时清掉历史版本留下的 .old：更新成功就没必要再占着插件目录 */
+  async cleanupUpdateBackups() {
+    const dir =
+      (this.manifest as unknown as { dir?: string }).dir || `.obsidian/plugins/${this.manifest.id}`;
+    const adapter = this.app.vault.adapter;
+    try {
+      if (!(await adapter.exists(dir))) return;
+      const listed = await adapter.list(dir);
+      for (const f of listed.files || []) {
+        if (f.endsWith(".old")) await adapter.remove(f);
+      }
+    } catch (e) {
+      console.warn("[Living Stone] 清理旧备份失败:", e);
     }
   }
 

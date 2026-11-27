@@ -2701,6 +2701,11 @@
   font-weight: 600;
 }
 
+/* 第一行是版本号时，不要多出一截顶部留白 */
+.ls-upd-body > *:first-child {
+  margin-top: 0;
+}
+
 .ls-upd-body h4.ls-upd-sub {
   margin: 12px 0 4px;
   font-size: 0.95em;
@@ -2708,17 +2713,31 @@
   font-weight: 600;
 }
 
+/* 每条说明：普通块级排版，项目符号用绝对定位的 ::before，
+   这样「加粗标签 + 说明」始终是同一段行内文字，不会被拆成并排的两栏。 */
 .ls-upd-li {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin: 0 0 6px 4px;
+  position: relative;
+  margin: 0 0 7px;
+  padding-left: 15px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
 }
 
-.ls-upd-dot {
-  flex: 0 0 auto;
+.ls-upd-li::before {
+  content: "•";
+  position: absolute;
+  left: 3px;
+  top: 0;
   color: var(--text-faint);
-  line-height: 1.85;
+}
+
+.ls-upd-li strong {
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.ls-upd-text {
+  display: block;
 }
 
 .ls-upd-p {

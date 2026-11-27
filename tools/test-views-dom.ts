@@ -1403,9 +1403,12 @@ function mkUpdatePlugin(extra: any = {}) {
 
 async function testUpdateFlow() {
   const enc = (s: string) => new TextEncoder().encode(s).buffer;
+  // main.js 要像真的构建产物一样有足够体积，否则会被「残包」校验挡下
+  const NEW_MAIN = "new-main\n" + "/* filler */\n".repeat(600);
+  const NEW_MANIFEST = JSON.stringify({ id: "living-stone", name: "Living Stone", version: "1.2.0" });
   const REMOTE: Record<string, any> = {
-    "manifest.json": { status: 200, text: JSON.stringify({ version: "1.2.0" }), arrayBuffer: enc("new-manifest") },
-    "main.js": { status: 200, text: "new-main", arrayBuffer: enc("new-main") },
+    "manifest.json": { status: 200, text: NEW_MANIFEST, arrayBuffer: enc(NEW_MANIFEST) },
+    "main.js": { status: 200, text: NEW_MAIN, arrayBuffer: enc(NEW_MAIN) },
     "styles.css": { status: 200, text: "new-css", arrayBuffer: enc("new-css") },
     "CHANGELOG.md": {
       status: 200,
@@ -1419,31 +1422,85 @@ async function testUpdateFlow() {
   };
 
   // ---- 一键更新：下载三个文件并覆盖插件本体
-  const disk = new Map<string, any>([["/plugins/living-stone/main.js", "old-main"]]);
-  const adapter = {
-    exists: async (p: string) => disk.has(p),
+  const mkAdapter = (map: Map<string, any>) => ({
+    exists: async (p: string) =>
+      map.has(p) || Array.from(map.keys()).some((k) => k.startsWith(p + "/")),
     mkdir: async () => {},
-    readBinary: async (p: string) => disk.get(p),
+    readBinary: async (p: string) => map.get(p),
     writeBinary: async (p: string, data: any) => {
-      disk.set(p, data);
+      map.set(p, data);
     },
-  };
+    remove: async (p: string) => {
+      map.delete(p);
+    },
+    list: async (dir: string) => ({
+      files: Array.from(map.keys()).filter(
+        (k) => k.startsWith(dir + "/") && !k.slice(dir.length + 1).includes("/")
+      ),
+      folders: [],
+    }),
+  });
+  const disk = new Map<string, any>([["/plugins/living-stone/main.js", "old-main"]]);
+  const adapter = mkAdapter(disk);
   const p = mkUpdatePlugin({ app: { vault: { adapter } } });
   (global as any).__requestUrlHandler = handler;
   (global as any).__notices = [];
   await p.performUpdate("1.2.0");
 
   const dec = (b: any) => (typeof b === "string" ? b : new TextDecoder().decode(b));
-  check("更新写入 main.js", dec(disk.get("/plugins/living-stone/main.js")) === "new-main");
-  check("更新写入 manifest.json", dec(disk.get("/plugins/living-stone/manifest.json")) === "new-manifest");
+  check("更新写入 main.js", dec(disk.get("/plugins/living-stone/main.js")).startsWith("new-main"));
+  check(
+    "更新写入 manifest.json",
+    dec(disk.get("/plugins/living-stone/manifest.json")).includes('"1.2.0"')
+  );
   check("更新写入 styles.css", dec(disk.get("/plugins/living-stone/styles.css")) === "new-css");
-  check("覆盖前备份旧 main.js", dec(disk.get("/plugins/living-stone/main.js.old")) === "old-main");
+  check(
+    "更新后不残留 .old 备份",
+    !Array.from(disk.keys()).some((k) => k.endsWith(".old")),
+    Array.from(disk.keys()).join("|")
+  );
   check("更新后记下新版本号", p.settings.lastVersion === "1.2.0");
   check(
     "更新完成有提示",
     (global as any).__notices.some((n: string) => n.includes("已更新至 v1.2.0")),
     (global as any).__notices.join("|")
   );
+
+  // ---- 坏包拦截：云端 manifest 版本对不上，就不动本地文件
+  const badDisk = new Map<string, any>([["/plugins/living-stone/main.js", "old-main"]]);
+  const pBad = mkUpdatePlugin({ app: { vault: { adapter: mkAdapter(badDisk) } } });
+  const goodManifest = REMOTE["manifest.json"];
+  REMOTE["manifest.json"] = {
+    status: 200,
+    text: '{"version":"9.9.9"}',
+    arrayBuffer: enc(JSON.stringify({ version: "9.9.9" })),
+  };
+  (global as any).__requestUrlHandler = handler;
+  (global as any).__notices = [];
+  await pBad.performUpdate("1.2.0");
+  check("版本不符时不动本地 main.js", badDisk.get("/plugins/living-stone/main.js") === "old-main");
+  check("版本不符时不写入 manifest", !badDisk.has("/plugins/living-stone/manifest.json"));
+  check(
+    "版本不符有失败提示",
+    (global as any).__notices.some((n: string) => n.includes("更新失败")),
+    (global as any).__notices.join("|")
+  );
+  REMOTE["manifest.json"] = goodManifest;
+
+  // ---- 启动清理：历史遗留的 .old 会被删掉，正式文件不受影响
+  const cleanDisk = new Map<string, any>([
+    ["/plugins/living-stone/main.js", "m"],
+    ["/plugins/living-stone/main.js.old", "old-main"],
+    ["/plugins/living-stone/styles.css.old", "old-css"],
+  ]);
+  const pClean = mkUpdatePlugin({ app: { vault: { adapter: mkAdapter(cleanDisk) } } });
+  await pClean.cleanupUpdateBackups();
+  check(
+    "启动时清掉残留的 .old",
+    !Array.from(cleanDisk.keys()).some((k) => k.endsWith(".old")),
+    Array.from(cleanDisk.keys()).join("|")
+  );
+  check("清理时保留正式文件", cleanDisk.get("/plugins/living-stone/main.js") === "m");
 
   // ---- 手动检查：发现新版本弹说明
   (global as any).__requestUrlHandler = handler;

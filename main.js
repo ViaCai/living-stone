@@ -3417,7 +3417,7 @@ var CHANGELOG_CONTENT = {
 - **\u5FFD\u7565**\uFF1A\u76EE\u5F55\u4E0E\u5355\u672C\u4E66\u90FD\u80FD\u5FFD\u7565\uFF0C\u4E0D\u663E\u793A\u4E5F\u4E0D\u53C2\u4E0E\u68C0\u7D22\uFF0C\u968F\u65F6\u53EF\u6062\u590D\uFF1B\u7A7A\u6587\u4EF6\u5939\u4EE5\u300C0 \u7BC7\u300D\u5217\u51FA\u5E76\u53EF\u9690\u85CF\u3002
 - **\u4E66\u5E93\u6839\u76EE\u5F55\u4E0B\u7684 Markdown**\uFF1A\u6839\u76EE\u5F55\u76F4\u63A5\u5B58\u653E\u7684\u4E66\u4E5F\u4F1A\u51FA\u73B0\u5728\u76EE\u5F55\u6811\u91CC\u3002
 - **MD \u6587\u6863\u5236\u4F5C\u8BF4\u660E**\uFF1A\u8BBE\u7F6E\u9875\u9876\u90E8\u8BF4\u660E\u6587\u6863\u8981\u6C42\u5E76\u63D0\u4F9B\u5236\u4F5C\u8BF4\u660E\u5F39\u7A97\uFF0C\u53EF\u4E00\u952E\u590D\u5236\u4E66\u5E93 QQ \u7FA4\u53F7\u3002
-- **\u81EA\u52A8\u66F4\u65B0**\uFF1A\u542F\u52A8\u65F6\u68C0\u67E5 GitHub \u4E0A\u7684\u65B0\u7248\u672C\uFF0C\u901A\u77E5\u91CC\u53EF\u300C\u7ACB\u5373\u66F4\u65B0\u300D\uFF0C\u76F4\u63A5\u4E0B\u8F7D main.js / manifest.json / styles.css \u8986\u76D6\u63D2\u4EF6\u672C\u4F53\uFF0C\u65E7\u6587\u4EF6\u5907\u4EFD\u4E3A .old\uFF1B\u4E5F\u53EF\u67E5\u770B\u8BE5\u7248\u672C\u8BF4\u660E\u3001\u5386\u53F2\u66F4\u65B0\uFF0C\u6216\u9009\u62E9\u300C\u4E0D\u518D\u63D0\u9192\u300D\u3002
+- **\u81EA\u52A8\u66F4\u65B0**\uFF1A\u542F\u52A8\u65F6\u68C0\u67E5 GitHub \u4E0A\u7684\u65B0\u7248\u672C\uFF0C\u901A\u77E5\u91CC\u53EF\u300C\u7ACB\u5373\u66F4\u65B0\u300D\uFF0C\u76F4\u63A5\u4E0B\u8F7D main.js / manifest.json / styles.css \u8986\u76D6\u63D2\u4EF6\u672C\u4F53\uFF1B\u4E0B\u8F7D\u540E\u5148\u6821\u9A8C\u7248\u672C\u4E0E\u5B8C\u6574\u6027\uFF0C\u5931\u8D25\u81EA\u52A8\u56DE\u6EDA\uFF0C\u4E0D\u5728\u63D2\u4EF6\u76EE\u5F55\u7559\u5907\u4EFD\u6587\u4EF6\uFF1B\u4E5F\u53EF\u67E5\u770B\u8BE5\u7248\u672C\u8BF4\u660E\u3001\u5386\u53F2\u66F4\u65B0\uFF0C\u6216\u9009\u62E9\u300C\u4E0D\u518D\u63D0\u9192\u300D\u3002
 
 ### \u8BF4\u660E
 - \u63D2\u4EF6\u672C\u4F53\u4E0D\u542B\u4E66\u62A5\u6587\u6863\uFF0C\u9700\u81EA\u5907 Markdown \u683C\u5F0F\u7684\u4E66\u62A5\u6587\u6863\uFF08800+ \u4EFD\u7684\u4E66\u5E93\u53EF\u52A0 QQ \u7FA4 1128049033 \u4E0B\u8F7D\uFF09\u3002
@@ -3473,8 +3473,7 @@ function renderChangelog(container, text) {
     }
     if (line.startsWith("- ")) {
       const row = container.createDiv({ cls: "ls-upd-li" });
-      row.createSpan({ cls: "ls-upd-dot", text: "\u2022" });
-      renderInline(row, line.slice(2));
+      renderInline(row.createDiv({ cls: "ls-upd-text" }), line.slice(2));
       continue;
     }
     renderInline(container.createDiv({ cls: "ls-upd-p" }), line);
@@ -4331,6 +4330,7 @@ var LivingStonePlugin = class extends import_obsidian8.Plugin {
     this.app.workspace.onLayoutReady(() => {
       this.ensureIndex("layout-ready");
       this.dropLegacySearchLeaves();
+      void this.cleanupUpdateBackups();
       void this.onUpdateFlow();
     });
     this.registerEvent(this.app.metadataCache.on("resolved", bump));
@@ -4843,30 +4843,43 @@ var LivingStonePlugin = class extends import_obsidian8.Plugin {
       notice.hide();
     });
   }
-  /** 下载并覆盖插件本体；旧文件备份成 .old，完成后提示重启 */
+  /** 下载并覆盖插件本体。备份只在替换过程中临时存在，成功后立即清除。 */
   async performUpdate(target) {
     const tip = new import_obsidian8.Notice("\u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0\u2026", 0);
+    const dir = this.manifest.dir || `.obsidian/plugins/${this.manifest.id}`;
+    const adapter = this.app.vault.adapter;
+    const files = ["main.js", "manifest.json", "styles.css"];
+    const decode = (b) => new TextDecoder().decode(b);
+    const backed = [];
+    let wrote = false;
     try {
-      const files = ["main.js", "manifest.json", "styles.css"];
       const got = {};
       for (const f of files) {
         const res = await fetchRemote(f);
         if (!res) throw new Error(`\u4E0B\u8F7D ${f} \u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5`);
         got[f] = res.arrayBuffer;
       }
-      const dir = this.manifest.dir || `.obsidian/plugins/${this.manifest.id}`;
-      const adapter = this.app.vault.adapter;
+      let remoteVer = "";
+      try {
+        remoteVer = String(JSON.parse(decode(got["manifest.json"])).version || "");
+      } catch (e) {
+        throw new Error("\u4E0B\u8F7D\u7684 manifest.json \u65E0\u6CD5\u89E3\u6790");
+      }
+      if (remoteVer !== target) {
+        throw new Error(`\u4E91\u7AEF\u7248\u672C\u4E3A ${remoteVer || "\u672A\u77E5"}\uFF0C\u4E0E\u76EE\u6807 v${target} \u4E0D\u4E00\u81F4`);
+      }
+      if (got["main.js"].byteLength < 5e3) throw new Error("\u4E0B\u8F7D\u7684 main.js \u4E0D\u5B8C\u6574");
       if (!await adapter.exists(dir)) await adapter.mkdir(dir);
       for (const f of files) {
-        try {
-          if (await adapter.exists(`${dir}/${f}`)) {
-            await adapter.writeBinary(`${dir}/${f}.old`, await adapter.readBinary(`${dir}/${f}`));
-          }
-        } catch (e) {
-          console.warn(`[Living Stone] \u5907\u4EFD ${f} \u5931\u8D25:`, e);
-        }
+        if (!await adapter.exists(`${dir}/${f}`)) continue;
+        await adapter.writeBinary(`${dir}/${f}.old`, await adapter.readBinary(`${dir}/${f}`));
+        backed.push(f);
       }
       for (const f of files) await adapter.writeBinary(`${dir}/${f}`, got[f]);
+      wrote = true;
+      const written = decode(await adapter.readBinary(`${dir}/manifest.json`));
+      if (String(JSON.parse(written).version || "") !== target) throw new Error("\u5199\u5165\u6821\u9A8C\u5931\u8D25");
+      await this.dropBackups(dir, backed);
       this.settings.lastVersion = target;
       this.settings.dismissedVersion = "";
       await this.saveNow();
@@ -4877,9 +4890,44 @@ var LivingStonePlugin = class extends import_obsidian8.Plugin {
         title: `\u{1F389} Living Stone \u5DF2\u66F4\u65B0\u81F3 v${target}`
       }).open();
     } catch (e) {
+      if (wrote) {
+        for (const f of backed) {
+          try {
+            await adapter.writeBinary(`${dir}/${f}`, await adapter.readBinary(`${dir}/${f}.old`));
+          } catch (err) {
+            console.warn(`[Living Stone] \u56DE\u6EDA ${f} \u5931\u8D25:`, err);
+          }
+        }
+      }
+      await this.dropBackups(dir, backed);
       tip.hide();
       console.error("[Living Stone] \u66F4\u65B0\u5931\u8D25:", e);
       new import_obsidian8.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${e.message}\u3002\u53EF\u5728\u300C\u67E5\u770B\u8BE6\u60C5\u300D\u91CC\u524D\u5F80 Release \u9875\u9762\u624B\u52A8\u4E0B\u8F7D\u3002`, 8e3);
+    }
+  }
+  /** 删除更新过程中留下的 .old 备份 */
+  async dropBackups(dir, list) {
+    const adapter = this.app.vault.adapter;
+    for (const f of list) {
+      try {
+        if (await adapter.exists(`${dir}/${f}.old`)) await adapter.remove(`${dir}/${f}.old`);
+      } catch (e) {
+        console.warn(`[Living Stone] \u6E05\u7406 ${f}.old \u5931\u8D25:`, e);
+      }
+    }
+  }
+  /** 启动时清掉历史版本留下的 .old：更新成功就没必要再占着插件目录 */
+  async cleanupUpdateBackups() {
+    const dir = this.manifest.dir || `.obsidian/plugins/${this.manifest.id}`;
+    const adapter = this.app.vault.adapter;
+    try {
+      if (!await adapter.exists(dir)) return;
+      const listed = await adapter.list(dir);
+      for (const f of listed.files || []) {
+        if (f.endsWith(".old")) await adapter.remove(f);
+      }
+    } catch (e) {
+      console.warn("[Living Stone] \u6E05\u7406\u65E7\u5907\u4EFD\u5931\u8D25:", e);
     }
   }
   /** 某个版本的说明：先用内置兜底，再读仓库 CHANGELOG.md */

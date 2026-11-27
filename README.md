@@ -14,7 +14,7 @@ Obsidian 书库阅读插件：**书库在左栏、阅读器在标签页**。按�
 - **多书库**：可添加多个根目录，分别命名、排序；侧栏齿轮里就地管理，书库根目录直接存放的书也会显示。
 - **忽略**：目录与单本书都能忽略，随时可恢复；空文件夹以「0 篇」列出并可隐藏。
 - **多书打开**：单击切换书籍，长按（或右键）在新标签页另开一本。
-- **自动更新**：每次启动检查 GitHub 上的新版本，右上角提示，一键下载覆盖；旧文件备份为 `.old`，随时可回退。
+- **自动更新**：每次启动检查 GitHub 上的新版本，右上角提示，一键下载覆盖；下载先校验、失败自动回滚，不在插件目录留多余文件。
 
 ## 安装
 
@@ -36,9 +36,11 @@ Obsidian 书库阅读插件：**书库在左栏、阅读器在标签页**。按�
 
 插件启动时读取本仓库 `main` 分支的 `manifest.json` 比对版本，发现新版本会在右上角弹出通知：
 
-- **立即更新**：直接下载 `main.js` / `manifest.json` / `styles.css` 覆盖插件本体，旧文件先备份为 `.old`，更新完提示重启 Obsidian；
+- **立即更新**：直接下载 `main.js` / `manifest.json` / `styles.css` 覆盖插件本体，更新完提示重启 Obsidian；
 - **查看详情**：看该版本更新了什么；
 - **不再提醒**：跳过这个版本，之后仍可在设置页手动检查。
+
+下载完成后会核对版本号与文件完整性，确认无误才写入；万一写入失败会自动回滚到更新前的版本。更新过程不会在插件目录里留下多余文件。
 
 设置页底部「更新」分组里，可以开关自动检查、立即检查一次、查看当前版本说明与历史更新。
 
@@ -47,7 +49,7 @@ Obsidian 书库阅读插件：**书库在左栏、阅读器在标签页**。按�
 插件在以下情况访问 `raw.githubusercontent.com`（本仓库的公开文件），除此之外不联网：
 
 - 「自动检查更新」开启时，每次启动读取 `manifest.json` 比对版本号；
-- 点击「立即更新」时下载 `main.js` / `manifest.json` / `styles.css`，覆盖当前插件文件（原文件备份为 `.old`）；
+- 点击「立即更新」时下载 `main.js` / `manifest.json` / `styles.css`，校验通过后覆盖当前插件文件；
 - 打开「更新说明 / 历史更新」时读取 `CHANGELOG.md`。
 
 只做读取与下载，不上传任何数据，不收集统计信息，不加载远程脚本。
@@ -83,7 +85,7 @@ gh release create 1.0.0 --title "Living Stone 1.0.0" --notes-file CHANGELOG.md \
 - **Multiple libraries** — add several root folders, give each a name, and reorder them from the gear button in the sidebar.
 - **Ignore lists** — ignore whole folders or single books and restore them at any time. Empty folders are listed with a count of 0 and can be hidden.
 - **Multiple books open** — click to switch the current book, press and hold to open another one in a new tab.
-- **Automatic updates** — checks GitHub at startup and shows a notice when a newer release exists; one click downloads and replaces `main.js`, `manifest.json` and `styles.css`, keeping the previous files as `.old` so you can roll back.
+- **Automatic updates** — checks GitHub at startup and shows a notice when a newer release exists; one click downloads and replaces the three plugin files, then asks you to restart. The download is verified before anything is written, a failed write rolls back automatically, and no leftover files are left in the plugin folder.
 
 ### Installation
 
@@ -99,7 +101,7 @@ The plugin does not ship any books. Each `.md` file is one book, and the file na
 
 ### Network use
 
-The plugin contacts `raw.githubusercontent.com` only to read this repository's public files: `manifest.json` (version check, when automatic checking is enabled), the three plugin files when you click “立即更新” (the previous files are kept as `.old`), and `CHANGELOG.md` (release notes and history). It never uploads data, collects telemetry, or loads remote scripts.
+The plugin contacts `raw.githubusercontent.com` only to read this repository's public files: `manifest.json` (version check, when automatic checking is enabled), the three plugin files when you click “立即更新” (verified before they are written), and `CHANGELOG.md` (release notes and history). It never uploads data, collects telemetry, or loads remote scripts.
 
 ## 许可 / License
 

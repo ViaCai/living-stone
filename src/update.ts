@@ -41,7 +41,7 @@ export const CHANGELOG_CONTENT: Record<string, string> = {
 - **忽略**：目录与单本书都能忽略，不显示也不参与检索，随时可恢复；空文件夹以「0 篇」列出并可隐藏。
 - **书库根目录下的 Markdown**：根目录直接存放的书也会出现在目录树里。
 - **MD 文档制作说明**：设置页顶部说明文档要求并提供制作说明弹窗，可一键复制书库 QQ 群号。
-- **自动更新**：启动时检查 GitHub 上的新版本，通知里可「立即更新」，直接下载 main.js / manifest.json / styles.css 覆盖插件本体，旧文件备份为 .old；也可查看该版本说明、历史更新，或选择「不再提醒」。
+- **自动更新**：启动时检查 GitHub 上的新版本，通知里可「立即更新」，直接下载 main.js / manifest.json / styles.css 覆盖插件本体；下载后先校验版本与完整性，失败自动回滚，不在插件目录留备份文件；也可查看该版本说明、历史更新，或选择「不再提醒」。
 
 ### 说明
 - 插件本体不含书报文档，需自备 Markdown 格式的书报文档（800+ 份的书库可加 QQ 群 1128049033 下载）。
@@ -102,9 +102,10 @@ export function renderChangelog(container: HTMLElement, text: string) {
       continue;
     }
     if (line.startsWith("- ")) {
+      // 整条内容包在一个块里，加粗标签保持行内；项目符号交给 CSS 的 ::before，
+      // 避免 strong / 文本各自成为 flex 子项被挤成一字一列。
       const row = container.createDiv({ cls: "ls-upd-li" });
-      row.createSpan({ cls: "ls-upd-dot", text: "•" });
-      renderInline(row, line.slice(2));
+      renderInline(row.createDiv({ cls: "ls-upd-text" }), line.slice(2));
       continue;
     }
     renderInline(container.createDiv({ cls: "ls-upd-p" }), line);
