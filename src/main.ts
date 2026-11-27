@@ -8,6 +8,7 @@ import {
 } from "./library";
 import {
   BookMeta,
+  CoverSize,
   DEFAULT_SETTINGS,
   IndexRecord,
   LibrarySettings,
@@ -26,6 +27,44 @@ import {
   UpdateModal,
 } from "./update";
 import { dlog, describeEl, initDebug } from "./debug";
+import { deliverFiles, packZip, safeName, ShareFile, textBytes } from "./share";
+import { OnboardingModal, onboardingSeenBefore } from "./onboarding";
+import { foldersFromFiles } from "./suggest";
+
+/**
+ * 运行时探测视图能力用的小接口。
+ * 不用 instanceof：延迟视图、以及插件模块被重复加载时，拿到的实例可能不是同一个类对象。
+ */
+interface ViewProbe {
+  getViewType?: () => string;
+  getDisplayText?: () => string;
+  contentEl?: HTMLElement;
+  refresh?: () => void;
+  isLivingStoneReader?: boolean;
+  openBook?: unknown;
+}
+
+/** 延迟视图的唤醒方法挂在 leaf 或 view 上，不同版本位置不同 */
+interface DeferredLoadable {
+  loadIfDeferred?: () => unknown;
+}
+
+/** 侧栏只切「当前这本」高亮用的钩子 */
+interface CurrentMarkable {
+  syncCurrent?: () => void;
+}
+
+/** 云端 manifest 只关心版本号，且内容不可信 */
+function readVersion(text: string): string | null {
+  try {
+    const data: unknown = JSON.parse(text);
+    if (!data || typeof data !== "object") return null;
+    const v = (data as { version?: unknown }).version;
+    return typeof v === "string" ? v : "";
+  } catch {
+    return null;
+  }
+}
 
 export interface OpenOptions {
   /** 需要定位并高亮的关键词 */
@@ -82,6 +121,11 @@ export default class LivingStonePlugin extends Plugin {
     if (typeof this.settings.lastVersion !== "string") this.settings.lastVersion = "";
     if (typeof this.settings.lastUpdateCheckAt !== "number") this.settings.lastUpdateCheckAt = 0;
     if (typeof this.settings.dismissedVersion !== "string") this.settings.dismissedVersion = "";
+    // 新手引导：老用户（留过版本记录 / 索引 / 阅读历史）直接算看过，不拦一道；
+    // 真正的新安装才在布局就绪后自动弹一次。
+    if (typeof this.settings.onboardingDone !== "boolean") {
+      this.settings.onboardingDone = onboardingSeenBefore(data);
+    }
     if (!Array.isArray(this.settings.searchScopes)) {
       this.settings.searchScopes = typeof legacyScope === "string" && legacyScope ? [legacyScope] : [];
     }
@@ -106,6 +150,9 @@ export default class LivingStonePlugin extends Plugin {
     // 忽略清单必须是数组；老库没有这个字段
     this.settings.ignoreFolders = normalizeIgnore(this.settings.ignoreFolders);
     this.settings.ignoreBooks = normalizeIgnoreBooks(this.settings.ignoreBooks);
+    // 「正在阅读」书架：老库没有，保持加入顺序（不排序，用户看着稳定）
+    this.settings.readingNow = normalizeRoots(this.settings.readingNow);
+    if (this.settings.coverSize !== "s" && this.settings.coverSize !== "l") this.settings.coverSize = "m";
     // 老版本只有一个 dataRoot：迁移成数组；已有多根时用规范化的那份
     const legacyRoot = typeof this.settings.dataRoot === "string" ? this.settings.dataRoot : "";
     const migrated = normalizeRoots(this.settings.dataRoots);
@@ -137,6 +184,8 @@ export default class LivingStonePlugin extends Plugin {
       void this.cleanupUpdateBackups();
       // 启动后再走更新流程：先看有没有「刚升级上来」的版本说明，再检查云端有无新版
       void this.onUpdateFlow();
+      // 首次安装：等索引与界面都稳下来再弹引导，别和上面的更新说明抢同一个位置
+      this.maybeShowOnboarding();
     });
     this.registerEvent(this.app.metadataCache.on("resolved", bump));
     this.registerEvent(this.app.vault.on("create", bump));
@@ -149,6 +198,8 @@ export default class LivingStonePlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf: WorkspaceLeaf | null) => {
         if (leaf && this.asReader(leaf.view)) this.lastReaderLeaf = leaf;
+        // 换了标签页也可能换了书，书库的高亮跟着走
+        this.markCurrentBook();
       })
     );
     // 检索已并入左侧书库栏；这个旧视图类型只为「已在右侧栏打开过检索」的工作区保留，
@@ -186,6 +237,11 @@ export default class LivingStonePlugin extends Plugin {
         this.refreshViews();
       },
     });
+    this.addCommand({
+      id: "show-onboarding",
+      name: "新手引导：书库、检索与阅读",
+      callback: () => this.showOnboarding(),
+    });
 
     this.addSettingTab(new LibrarySettingTab(this.app, this));
   }
@@ -199,6 +255,48 @@ export default class LivingStonePlugin extends Plugin {
       reading: this.history,
       index: this.library.toRecord(),
     });
+  }
+
+  // ------------------------------------------------------------ 新手引导
+
+  /** 本次会话只自动弹一次：重载插件不该反复打扰 */
+  private onboardingShown = false;
+  /** 引导已经开着：命令面板 / 设置页再点一次不该叠出第二个 */
+  private onboardingOpen = false;
+
+  /** 首次安装自动弹；老用户的 onboardingDone 早已是 true，直接跳过 */
+  private maybeShowOnboarding() {
+    if (this.settings.onboardingDone || this.onboardingShown) return;
+    this.onboardingShown = true;
+    // 等 vault 扫完、索引建好再弹：引导里「检测到的目录」才是真实数据
+    window.setTimeout(() => this.showOnboarding(true), 1200);
+  }
+
+  /** 命令面板与设置页的入口；firstRun 只影响开头那句文案 */
+  showOnboarding(firstRun = false) {
+    if (this.onboardingOpen) return;
+    this.onboardingOpen = true;
+    new OnboardingModal(this.app, {
+      firstRun,
+      dirs: () => foldersFromFiles(this.app.vault.getFiles?.() ?? [], true),
+      roots: () => this.settings.dataRoots ?? [],
+      bookCount: () => this.library.books.length,
+      // 引导里点「添加书库」是真的写进设置：首次安装顺手就配好了
+      applyRoot: async (path) => {
+        const roots = this.settings.dataRoots ?? [];
+        const next = normalizeRoots([...roots, path]);
+        if (next.length === roots.length) return false;
+        await this.setDataRoots(next, [...(this.settings.dataRootNames ?? []), ""]);
+        return true;
+      },
+      onDone: () => {
+        this.onboardingOpen = false;
+        if (this.settings.onboardingDone) return;
+        this.settings.onboardingDone = true;
+        void this.saveNow();
+      },
+      onStart: () => void this.openWorkspace(),
+    }).open();
   }
 
   // ------------------------------------------------------------ 索引
@@ -294,27 +392,25 @@ export default class LivingStonePlugin extends Plugin {
   private async ensureSidebar(kind: "left" | "right", type: string): Promise<WorkspaceLeaf | null> {
     const existing = this.app.workspace.getLeavesOfType(type);
     if (existing.length) {
-      this.app.workspace.revealLeaf(existing[0]);
+      void this.app.workspace.revealLeaf(existing[0]);
       return existing[0];
     }
     const leaf =
       kind === "left" ? this.app.workspace.getLeftLeaf(false) : this.app.workspace.getRightLeaf(false);
     if (!leaf) return null;
     await leaf.setViewState({ type, active: true });
-    this.app.workspace.revealLeaf(leaf);
+    void this.app.workspace.revealLeaf(leaf);
     return leaf;
   }
 
   /** 旧版右侧「检索」侧栏已经被左侧书库栏吸收，这里把遗留的叶子收掉 */
   private dropLegacySearchLeaves() {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_SEARCH)) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const v = leaf.view as any;
-      if (v?.getViewType?.() === VIEW_TYPE_SEARCH) {
+      if (leaf.view.getViewType() === VIEW_TYPE_SEARCH) {
         try {
           leaf.detach();
         } catch (e) {
-          dlog(`收掉旧检索侧栏失败 ${(e as Error)?.message ?? e}`);
+          dlog(`收掉旧检索侧栏失败 ${e instanceof Error ? e.message : String(e)}`);
         }
       }
     }
@@ -332,35 +428,27 @@ export default class LivingStonePlugin extends Plugin {
 
   /**
    * 判断一个 leaf.view 是不是我们的阅读器。
-   * 不用 instanceof：Obsidian 的延迟视图、以及插件模块被重复加载时，
-   * 拿到的实例可能不是同一个类对象，instanceof 会假阴。
-   * 也不看「有没有 open 方法」—— View 自带 open()，那样谁都像。
+   * 不看 instanceof（延迟视图/重复加载会假阴），也不看「有没有 open 方法」
+   * —— View 自带 open()，那样谁都像。只认明确的类型标记 + 能力。
    */
   private asReader(view: unknown): ReaderView | null {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const v = view as any;
-    if (!v) return null;
-    try {
-      if (typeof v.getViewType !== "function" || v.getViewType() !== VIEW_TYPE_READER) return null;
-      return v.isLivingStoneReader === true && typeof v.openBook === "function" ? (v as ReaderView) : null;
-    } catch {
-      return null;
-    }
+    const v = view as ViewProbe | null;
+    if (!v || typeof v.getViewType !== "function") return null;
+    if (v.getViewType() !== VIEW_TYPE_READER) return null;
+    if (v.isLivingStoneReader !== true || typeof v.openBook !== "function") return null;
+    return view as ReaderView;
   }
 
   /** 把 leaf 上的延迟视图催起来（不同版本这个方法挂在 leaf 或 view 上） */
   private async wakeLeaf(leaf: WorkspaceLeaf) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const anyLeaf = leaf as any;
-    for (const target of [anyLeaf, leaf.view as unknown]) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const fn = (target as any)?.loadIfDeferred;
-      if (typeof fn === "function") {
-        try {
-          await fn.call(target);
-        } catch {
-          /* 不支持就算了，后面还有兜底 */
-        }
+    const targets: DeferredLoadable[] = [leaf, leaf.view as unknown as DeferredLoadable];
+    for (const target of targets) {
+      const fn = target.loadIfDeferred;
+      if (typeof fn !== "function") continue;
+      try {
+        await Promise.resolve(fn.call(target));
+      } catch {
+        /* 不支持就算了，后面还有兜底 */
       }
     }
   }
@@ -380,19 +468,17 @@ export default class LivingStonePlugin extends Plugin {
     dlog(`mountReader 开始 path=${book?.path ?? "(无)"} leaf.view=${leaf.view?.getViewType?.() ?? "?"}`);
     try {
       await leaf.setViewState({ type: VIEW_TYPE_READER, active: true, state });
+      const probe = leaf.view as unknown as ViewProbe;
       dlog(
-        `setViewState 返回 leaf.view=${leaf.view?.getViewType?.() ?? "?"} contentEl=${describeEl(
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (leaf.view as any)?.contentEl
-        )}`
+        `setViewState 返回 leaf.view=${probe?.getViewType?.() ?? "?"} contentEl=${describeEl(probe?.contentEl)}`
       );
     } catch (e) {
       // setViewState 失败（视图未注册/时机太早）不能让标签页停在空白，继续走下面的兜底
-      dlog(`setViewState 失败 ${(e as Error)?.stack ?? e}`);
+      dlog(`setViewState 失败 ${e instanceof Error ? e.stack : String(e)}`);
       console.error("[Living Stone] setViewState 失败", e);
     }
     await this.wakeLeaf(leaf);
-    this.app.workspace.revealLeaf(leaf);
+    void this.app.workspace.revealLeaf(leaf);
     // 新开的书成为「最近使用」的那个：之后单击书行就切回它，不会跳回第一个标签
     this.lastReaderLeaf = leaf;
     this.dumpReaderLeaves("setViewState+reveal 之后");
@@ -432,8 +518,7 @@ export default class LivingStonePlugin extends Plugin {
     const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_READER);
     dlog(`${tag} 阅读器 leaf 共 ${leaves.length} 个`);
     leaves.forEach((lf, i) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const v = lf.view as any;
+      const v = lf.view as unknown as ViewProbe;
       dlog(
         `  [${i}] viewType=${v?.getViewType?.() ?? "?"} contentEl=${describeEl(v?.contentEl)} title=${
           v?.getDisplayText?.() ?? "?"
@@ -450,10 +535,25 @@ export default class LivingStonePlugin extends Plugin {
     return (view?.getState?.() as { path?: string } | undefined)?.path ?? "";
   }
 
+  /**
+   * 切书之后让左侧书库立刻认出「当前这本」。
+   * 只改高亮用的 class，不重绘整棵树 —— 重绘会丢滚动位置和展开状态，也会闪一下。
+   */
+  markCurrentBook() {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_LIBRARY)) {
+      const probe = leaf.view as unknown as CurrentMarkable;
+      if (typeof probe.syncCurrent !== "function") continue;
+      try {
+        probe.syncCurrent();
+      } catch (e) {
+        dlog(`同步书库当前书高亮失败 ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+  }
+
   /** 单击书行时该切到哪个标签：优先当前激活的，其次是最近用过的，最后才是第一个 */
   private preferredReaderLeaf(leaves: WorkspaceLeaf[]): WorkspaceLeaf | null {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const active = (this.app.workspace as any).activeLeaf as WorkspaceLeaf | undefined;
+    const active = this.app.workspace.getMostRecentLeaf();
     if (active && leaves.includes(active)) return active;
     if (this.lastReaderLeaf && leaves.includes(this.lastReaderLeaf)) return this.lastReaderLeaf;
     return leaves[0] ?? null;
@@ -564,6 +664,115 @@ export default class LivingStonePlugin extends Plugin {
     this.refreshViews();
   }
 
+  // ------------------------------------------------------------ 正在阅读
+
+  /** 加入 / 移出「正在阅读」，已有就当切换；返回切换后的状态 */
+  async toggleReadingNow(path: string): Promise<boolean> {
+    if (!path) return false;
+    const list = normalizeRoots(this.settings.readingNow);
+    const has = list.includes(path);
+    this.settings.readingNow = has ? list.filter((p) => p !== path) : [...list, path];
+    await this.saveNow();
+    this.refreshViews();
+    new Notice(has ? "已移出「正在阅读」" : "已加入「正在阅读」");
+    return !has;
+  }
+
+  /** 一次把整个分类的书加入「正在阅读」（保持原有顺序，已存在的跳过） */
+  async addReadingNow(paths: string[]) {
+    const list = normalizeRoots(this.settings.readingNow);
+    const add = normalizeRoots(paths).filter((p) => !list.includes(p));
+    if (!add.length) {
+      new Notice("这些书已经在「正在阅读」里了");
+      return;
+    }
+    this.settings.readingNow = [...list, ...add];
+    await this.saveNow();
+    this.refreshViews();
+    new Notice(`已把 ${add.length} 本加入「正在阅读」`);
+  }
+
+  /** 书架封面尺寸：只有小 / 中 / 大三档 */
+  async setCoverSize(size: CoverSize) {
+    this.settings.coverSize = size === "s" || size === "l" ? size : "m";
+    await this.saveNow();
+    this.refreshViews();
+  }
+
+  /**
+   * 分享书：单本直接发 md；多本（整个分类）先打包成 zip 再发。
+   * 移动端走系统分享面板（微信、文件、隔空投送都在里面）；
+   * 桌面端把文件放进系统临时目录并复制文件本身，可直接粘到微信/资源管理器。
+   */
+  async shareBooks(books: BookMeta[], label: string) {
+    const list = (books ?? []).filter((b) => !!b?.path);
+    if (!list.length) {
+      new Notice("这里没有可分享的 Markdown 文档。");
+      return;
+    }
+    const used = new Set<string>();
+    const files: ShareFile[] = [];
+    for (const book of list) {
+      let text = "";
+      try {
+        text = await this.library.read(book);
+      } catch (e) {
+        dlog(`分享时读不到 ${book.path}：${e instanceof Error ? e.message : String(e)}`);
+        continue;
+      }
+      const base = safeName(book.title);
+      let name = `${base}.md`;
+      let n = 2;
+      while (used.has(name)) name = `${base}-${n++}.md`;
+      used.add(name);
+      files.push({ name, data: text, mime: "text/markdown" });
+    }
+    if (!files.length) {
+      new Notice("读取文档失败，没法分享。");
+      return;
+    }
+    if (files.length === 1) {
+      await deliverFiles(files, label || files[0].name, {
+        saveToVault: (f) => this.saveShareFile(f),
+      });
+      return;
+    }
+    await deliverFiles([packZip(files, `${safeName(label, "书报打包")}.zip`)], label, {
+      saveToVault: (f) => this.saveShareFile(f),
+    });
+  }
+
+  /**
+   * 手机端拿不到系统分享面板时的兜底：把打包好的文件写进库里的「Living Stone 分享」，
+   * 用户可以去系统的「文件」App 里找到再分享。返回库内路径，失败返回 null。
+   */
+  private async saveShareFile(file: ShareFile): Promise<string | null> {
+    const dir = "Living Stone 分享";
+    const ext = /\.[a-z0-9]+$/i.exec(file.name)?.[0] ?? "";
+    const base = ext ? file.name.slice(0, -ext.length) : file.name;
+    const now = new Date();
+    const p2 = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}`;
+    const path = `${dir}/${base}-${stamp}${ext || ".zip"}`;
+    try {
+      if (!(await this.app.vault.adapter.exists(dir))) await this.app.vault.createFolder(dir);
+    } catch {
+      /* 目录已存在就不管，写文件时再判断 */
+    }
+    const bytes = typeof file.data === "string" ? textBytes(file.data) : file.data;
+    const buf = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength
+    ) as ArrayBuffer;
+    try {
+      await this.app.vault.adapter.writeBinary(path, buf);
+      return path;
+    } catch (e) {
+      dlog(`写入分享文件失败：${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+  }
+
   // ------------------------------------------------------------ 更新
 
   /** 启动流程：先展示「刚更新到的新版本说明」（若有），再检查云端有无更新 */
@@ -642,15 +851,13 @@ export default class LivingStonePlugin extends Plugin {
         if (manual) new Notice("检查更新失败：无法获取云端版本信息，请检查网络后重试。");
         return;
       }
-      let remote: { version?: string } = {};
-      try {
-        remote = JSON.parse(res.text);
-      } catch {
+      const parsed = readVersion(res.text);
+      if (parsed === null) {
         if (manual) new Notice("检查更新失败：云端版本信息格式异常。");
         return;
       }
       const current = this.manifest.version;
-      const latest = String(remote.version || "");
+      const latest = parsed;
       if (!latest) {
         if (manual) new Notice("检查更新失败：云端没有版本号。");
         return;
@@ -662,6 +869,7 @@ export default class LivingStonePlugin extends Plugin {
           new UpdateModal(this.app, this, latest, note, {
             title: `📢 Living Stone 有可用更新 v${latest}`,
             downloadVersion: latest,
+            onUpdate: () => void this.performUpdate(latest),
           }).open();
         } else if (this.settings.dismissedVersion !== latest) {
           this.showUpdateNotification(latest);
@@ -681,28 +889,19 @@ export default class LivingStonePlugin extends Plugin {
     this._updateNoticeShown = latest;
 
     const notice = new Notice("", 0);
-    const wrap = document.createElement("div");
-    wrap.className = "ls-upd-notice";
-    const title = document.createElement("div");
-    title.className = "ls-upd-notice-title";
-    title.textContent = "📢 Living Stone 有新版本可更新";
-    const desc = document.createElement("div");
-    desc.className = "ls-upd-notice-desc";
-    desc.textContent = `最新版本 v${latest}（当前 v${this.manifest.version}）`;
-    const bar = document.createElement("div");
-    bar.className = "ls-upd-notice-bar";
+    const wrap = createDiv({ cls: "ls-upd-notice" });
+    const title = wrap.createDiv({ cls: "ls-upd-notice-title", text: "📢 Living Stone 有新版本可更新" });
+    const desc = wrap.createDiv({
+      cls: "ls-upd-notice-desc",
+      text: `最新版本 v${latest}（当前 v${this.manifest.version}）`,
+    });
+    const bar = wrap.createDiv({ cls: "ls-upd-notice-bar" });
 
-    const updateBtn = document.createElement("button");
-    updateBtn.className = "mod-cta";
-    updateBtn.textContent = "立即更新";
-    const detailBtn = document.createElement("button");
-    detailBtn.textContent = "查看详情";
-    const muteBtn = document.createElement("button");
-    muteBtn.textContent = "不再提醒";
-    bar.append(updateBtn, detailBtn, muteBtn);
-    wrap.append(title, desc, bar);
+    const updateBtn = bar.createEl("button", { cls: "mod-cta", text: "立即更新" });
+    const detailBtn = bar.createEl("button", { text: "查看详情" });
+    const muteBtn = bar.createEl("button", { text: "不再提醒" });
     // Notice 只接受字符串或 DocumentFragment，元素要先装进片段
-    const frag = document.createDocumentFragment();
+    const frag = createFragment();
     frag.appendChild(wrap);
     notice.setMessage(frag);
 
@@ -711,6 +910,7 @@ export default class LivingStonePlugin extends Plugin {
       new UpdateModal(this.app, this, latest, note, {
         title: `📢 Living Stone 有可用更新 v${latest}`,
         downloadVersion: latest,
+        onUpdate: () => void this.performUpdate(latest),
       }).open();
     };
     wrap.addEventListener("click", (e) => {
@@ -733,11 +933,17 @@ export default class LivingStonePlugin extends Plugin {
     });
   }
 
+  /** 插件自身所在目录：manifest 里由 Obsidian 注入；兜底才按 vault 的实际配置目录拼 */
+  private pluginDir(): string {
+    const injected = (this.manifest as unknown as { dir?: string }).dir;
+    if (injected) return injected;
+    return `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
+  }
+
   /** 下载并覆盖插件本体。备份只在替换过程中临时存在，成功后立即清除。 */
   async performUpdate(target: string) {
     const tip = new Notice("正在下载更新…", 0);
-    const dir =
-      (this.manifest as unknown as { dir?: string }).dir || `.obsidian/plugins/${this.manifest.id}`;
+    const dir = this.pluginDir();
     const adapter = this.app.vault.adapter;
     const files = ["main.js", "manifest.json", "styles.css"];
     const decode = (b: ArrayBuffer) => new TextDecoder().decode(b);
@@ -753,12 +959,8 @@ export default class LivingStonePlugin extends Plugin {
       }
 
       // 先验收再动本地文件：版本对不上或 main.js 是残包就直接中止
-      let remoteVer = "";
-      try {
-        remoteVer = String(JSON.parse(decode(got["manifest.json"])).version || "");
-      } catch {
-        throw new Error("下载的 manifest.json 无法解析");
-      }
+      const remoteVer = readVersion(decode(got["manifest.json"]));
+      if (remoteVer === null) throw new Error("下载的 manifest.json 无法解析");
       if (remoteVer !== target) {
         throw new Error(`云端版本为 ${remoteVer || "未知"}，与目标 v${target} 不一致`);
       }
@@ -777,7 +979,7 @@ export default class LivingStonePlugin extends Plugin {
 
       // 回读确认落盘的确实是新版本，再撤掉备份
       const written = decode(await adapter.readBinary(`${dir}/manifest.json`));
-      if (String(JSON.parse(written).version || "") !== target) throw new Error("写入校验失败");
+      if (readVersion(written) !== target) throw new Error("写入校验失败");
       await this.dropBackups(dir, backed);
 
       this.settings.lastVersion = target;
@@ -821,8 +1023,7 @@ export default class LivingStonePlugin extends Plugin {
 
   /** 启动时清掉历史版本留下的 .old：更新成功就没必要再占着插件目录 */
   async cleanupUpdateBackups() {
-    const dir =
-      (this.manifest as unknown as { dir?: string }).dir || `.obsidian/plugins/${this.manifest.id}`;
+    const dir = this.pluginDir();
     const adapter = this.app.vault.adapter;
     try {
       if (!(await adapter.exists(dir))) return;
@@ -923,8 +1124,13 @@ export default class LivingStonePlugin extends Plugin {
     void this.saveSoon();
   }
 
-  /** 打开一本书时先更新历史时间，位置等滚动时再补（不会冲掉上次的位置） */
+  /**
+   * 打开一本书时记一笔。已经有的记录保持原位 —— 从阅读历史里点开一本旧书，
+   * 不该把它顶到第一条（那样列表会在眼皮底下重排，也看不出「上次读到哪」）。
+   * 真正的「最近读过」由滚动时 flushProgress → rememberReading 更新。
+   */
   rememberRecent(path: string) {
+    if (this.history.some((r) => r.path === path)) return;
     this.rememberReading(path, { at: Date.now() });
   }
 
@@ -985,6 +1191,15 @@ export default class LivingStonePlugin extends Plugin {
     void this.saveSoon();
   }
 
+  /** 从历史里拿掉一本：只删这条记录，书本身不动，下次打开还会重新记一笔 */
+  forgetHistory(path: string) {
+    const next = this.history.filter((r) => r.path !== path);
+    if (next.length === this.history.length) return;
+    this.history = next;
+    this.recent = this.history.map((r) => r.path).slice(0, 12);
+    void this.saveSoon();
+  }
+
   /** 从命令面板打开阅读历史：没有阅读器标签就先建一个 */
   private async openHistory() {
     const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_READER);
@@ -1002,13 +1217,12 @@ export default class LivingStonePlugin extends Plugin {
     // 不用 instanceof：插件模块被重复加载时类对象可能不是同一个，isinstanceof 会假阴
     for (const type of [VIEW_TYPE_LIBRARY]) {
       for (const leaf of this.app.workspace.getLeavesOfType(type)) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const v = leaf.view as any;
+        const v = leaf.view as unknown as ViewProbe;
         if (typeof v?.refresh === "function") {
           try {
             v.refresh();
           } catch (e) {
-            dlog(`refresh ${type} 失败 ${(e as Error)?.message ?? e}`);
+            dlog(`refresh ${type} 失败 ${e instanceof Error ? e.message : String(e)}`);
           }
         }
       }

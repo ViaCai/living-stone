@@ -1,9 +1,108 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
+import { App, PluginSettingTab, Setting, requireApiVersion } from "obsidian";
+import type { SettingDefinition, SettingDefinitionItem } from "obsidian";
 import { DEFAULT_SETTINGS, TYPO_DEFAULTS, TypographyField } from "./types";
 import type LivingStonePlugin from "./main";
 import { setPluginIcon } from "./icons";
-import { naturalCompare, rootDisplayName } from "./library";
+import { rootDisplayName } from "./library";
+import { attachPathSuggest, foldersFromFiles, DirItem } from "./suggest";
 import { BookDocGuideModal, copyText, MD_DOC_TIP, QQ_GROUP } from "./update";
+
+/** 设置页开场那段说明：display() 与声明式定义共用 */
+const INTRO =
+  "左侧栏分「书库」「搜索」两个子页：书库按目录浏览、输入即筛选书名；搜索页默认全文检索正文（空格分隔多个关键词）。阅读器在标签页。命令面板里搜「Living Stone」可以随时单独打开。";
+
+const ROOTS_DESC =
+  "库内相对路径；可以添加多个根目录，各目录下的 Markdown 都会并入同一个书库。子文件夹自动识别为分类。";
+const IGNORE_DESC =
+  "被忽略的目录或单本书都不进索引：左侧书库看不到，检索也不会命中。目录可多个，书也可以一本一本单独忽略。";
+const TYPO_DESC =
+  "阅读器里的「阅读设置」面板与这里改的是同一套设置，行末的 ↺ 分别恢复各项默认值。";
+
+type TypographyRow = "fontSize" | "lineHeight" | "paragraphGap";
+
+type RowId =
+  | "mdDoc"
+  | "onboarding"
+  | "coverSize"
+  | TypographyRow
+  | "contentWidth"
+  | "fullWidth"
+  | "indent"
+  | "lineNumbers"
+  | "tocVisible"
+  | "historyLimit"
+  | "railDots"
+  | "autoCheck"
+  | "checkNow"
+  | "currentChangelog"
+  | "history";
+
+/** 三个排版数值项的结构完全一致，只是范围与精度不同 */
+const TYPO_ROWS: Record<TypographyRow, { field: TypographyField; min: number; max: number; step: number }> = {
+  fontSize: { field: "fontSize", min: 13, max: 28, step: 1 },
+  lineHeight: { field: "lineHeight", min: 1.3, max: 2.6, step: 0.1 },
+  paragraphGap: { field: "paragraphGap", min: 0, max: 1.8, step: 0.05 },
+};
+
+/** 每一行的标题与说明只写一处：display() 与声明式设置都从这里取。desc 可依赖当前版本号 */
+const ROWS: Record<RowId, { name: string; desc: string | ((version: string) => string) }> = {
+  mdDoc: { name: "需要 md 格式的书报文档", desc: MD_DOC_TIP },
+  onboarding: {
+    name: "新手引导",
+    desc: "图文过一遍书库、检索与阅读器，每一步都能点一点试试。第一次安装会自动弹出，之后可以在这里重看。",
+  },
+  coverSize: {
+    name: "「正在阅读」封面大小",
+    desc: "侧栏顶部「正在阅读」书架里封面的尺寸。书架默认展开，点书行右侧的 ⋯ 可以把书加进去。",
+  },
+  fontSize: {
+    name: "正文字号",
+    desc: `正文文字大小，单位 px。默认 ${DEFAULT_SETTINGS.fontSize}px。`,
+  },
+  lineHeight: {
+    name: "行距",
+    desc: `段落内部的疏密。长文建议 1.8–2.0，默认 ${DEFAULT_SETTINGS.lineHeight}。`,
+  },
+  paragraphGap: {
+    name: "段间距",
+    desc: `段与段之间的距离，单位 em。默认 ${DEFAULT_SETTINGS.paragraphGap}em，开启首行缩进时可以调小一些。`,
+  },
+  contentWidth: {
+    name: "版心宽度",
+    desc: `正文最大宽度，单位 px。窄一些更适合长文阅读，默认 ${DEFAULT_SETTINGS.contentWidth}px。`,
+  },
+  fullWidth: { name: "不限制行宽", desc: "开启后正文横跨整个标签页；关闭时按上面的「版心宽度」限制。" },
+  indent: { name: "首行缩进两字", desc: "中文长文按传统排版缩进。" },
+  lineNumbers: {
+    name: "显示行号",
+    desc: "在正文左侧显示自然段编号（段落、标题、引用、列表、代码块）。号码不进入文字，选中复制时不会被带上。",
+  },
+  tocVisible: {
+    name: "进入阅读时展开目录",
+    desc: "关闭后，打开文章默认隐藏目录面板，可用阅读器工具栏的目录按钮临时展开。",
+  },
+  historyLimit: {
+    name: "阅读历史保留本数",
+    desc: "记住最近读过哪些书以及读到哪里；超出本数后最旧的记录会被清掉（5–200 本）。",
+  },
+  railDots: {
+    name: "显示滑轨圆点",
+    desc: "在正文右侧的滚动滑轨上，为每个纲目标题标一个圆点；与目录面板是否展开无关。",
+  },
+  autoCheck: {
+    name: "自动检查更新",
+    desc: "每次启动 Obsidian 时都会检查一次云端版本，发现新版本就在右上角提示，点「立即更新」即可下载并覆盖插件文件（校验不通过会自动回滚）。关闭后仍可在下方手动检查。",
+  },
+  checkNow: {
+    name: "检查更新",
+    desc: (v) => `当前已安装版本：v${v}。点击即拉取云端最新版本号做比对。`,
+  },
+  currentChangelog: {
+    name: "当前版本更新说明",
+    desc: (v) => `查看 v${v} 的更新内容。`,
+  },
+  history: { name: "历史更新", desc: "查看所有历史版本的更新内容。" },
+};
 
 export class LibrarySettingTab extends PluginSettingTab {
   plugin: LivingStonePlugin;
@@ -41,340 +140,311 @@ export class LibrarySettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.addClass("ls-settings");
     // 设置页不加插件名这类顶级标题（Obsidian 规范），开场直接是一段说明
-    this.desc(
-      containerEl,
-      "左侧栏分「书库」「搜索」两个子页：书库按目录浏览、输入即筛选书名；搜索页默认全文检索正文（空格分隔多个关键词）。阅读器在标签页。命令面板里搜「Living Stone」可以随时单独打开。"
-    );
-
+    this.desc(containerEl, INTRO);
     // 资源获取提醒：插件本体不含 md 书报文档（800+ 份体积太大），放 QQ 群
-    new Setting(containerEl)
-      .setName("需要 md 格式的书报文档")
-      .setDesc(MD_DOC_TIP)
-      .addButton((b) =>
-        b
-          .setButtonText(`复制群号 ${QQ_GROUP}`)
-          .setTooltip("复制 QQ 群号，去群里下载 md 文档")
-          .setCta()
-          .onClick(() => void copyText(QQ_GROUP))
-      )
-      .addButton((b) =>
-        b
-          .setButtonText("MD文档制作说明")
-          .setTooltip("查看书报文档的格式要求与制作方法")
-          .onClick(() => new BookDocGuideModal(this.app).open())
-      );
+    this.row(containerEl, "mdDoc");
+    this.row(containerEl, "onboarding");
 
     // ---------------------------------------------------------------- 书库
     new Setting(containerEl).setName("书库").setHeading();
 
-    this.desc(
-      containerEl,
-      "库内相对路径；可以添加多个根目录，各目录下的 Markdown 都会并入同一个书库。子文件夹自动识别为分类。"
-    );
+    this.desc(containerEl, ROOTS_DESC);
     this.renderRootsCard(containerEl);
+    this.row(containerEl, "coverSize");
 
     // ---------------------------------------------------------------- 忽略
     new Setting(containerEl).setName("忽略的文件夹与书").setHeading();
-    this.desc(
-      containerEl,
-      "被忽略的目录或单本书都不进索引：左侧书库看不到，检索也不会命中。目录可多个，书也可以一本一本单独忽略。"
-    );
+    this.desc(containerEl, IGNORE_DESC);
     this.renderIgnoreCard(containerEl);
 
     // ---------------------------------------------------------------- 排版
     new Setting(containerEl).setName("排版").setHeading();
-    this.desc(containerEl, "阅读器里的「阅读设置」面板与这里改的是同一套设置，行末的 ↺ 分别恢复各项默认值。");
+    this.desc(containerEl, TYPO_DESC);
 
-    this.numSetting(containerEl, {
-      name: "正文字号",
-      desc: `正文文字大小，单位 px。默认 ${DEFAULT_SETTINGS.fontSize}px。`,
-      field: "fontSize",
-      min: 13,
-      max: 28,
-      step: 1,
-    });
-
-    this.numSetting(containerEl, {
-      name: "行距",
-      desc: `段落内部的疏密。长文建议 1.8–2.0，默认 ${DEFAULT_SETTINGS.lineHeight}。`,
-      field: "lineHeight",
-      min: 1.3,
-      max: 2.6,
-      step: 0.1,
-    });
-
-    this.numSetting(containerEl, {
-      name: "段间距",
-      desc: `段与段之间的距离，单位 em。默认 ${DEFAULT_SETTINGS.paragraphGap}em，开启首行缩进时可以调小一些。`,
-      field: "paragraphGap",
-      min: 0,
-      max: 1.8,
-      step: 0.05,
-    });
-
-    new Setting(containerEl)
-      .setName("版心宽度")
-      .setDesc(`正文最大宽度，单位 px。窄一些更适合长文阅读，默认 ${DEFAULT_SETTINGS.contentWidth}px。`)
-      .addSlider((s) =>
-        s
-          .setLimits(560, 1000, 20)
-          .setValue(this.plugin.settings.contentWidth)
-          .setDynamicTooltip()
-          .onChange(async (v) => {
-            this.plugin.settings.contentWidth = v;
-            await this.save();
-          })
-      )
-      .addExtraButton((b) => {
-        b.setTooltip("恢复默认版心宽度").onClick(() => {
-          this.plugin.settings.contentWidth = DEFAULT_SETTINGS.contentWidth;
-          void this.plugin.saveSettings().then(() => {
-            this.typography();
-            this.display();
-          });
-        });
-        const el = (b as any).buttonEl ?? (b as any).extraButtonEl;
-        if (el) setPluginIcon(el, "rotate-ccw", "↺");
-      });
-
-    new Setting(containerEl)
-      .setName("不限制行宽")
-      .setDesc("开启后正文横跨整个标签页；关闭时按上面的「版心宽度」限制。")
-      .addToggle((t) =>
-        t.setValue(!!this.plugin.settings.fullWidth).onChange(async (v) => {
-          this.plugin.settings.fullWidth = v;
-          await this.save();
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("首行缩进两字")
-      .setDesc("中文长文按传统排版缩进。")
-      .addToggle((t) =>
-        t.setValue(this.plugin.settings.indent).onChange(async (v) => {
-          this.plugin.settings.indent = v;
-          await this.save();
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("显示行号")
-      .setDesc("在正文左侧显示自然段编号（段落、标题、引用、列表、代码块）。号码不进入文字，选中复制时不会被带上。")
-      .addToggle((t) =>
-        t.setValue(!!this.plugin.settings.lineNumbers).onChange(async (v) => {
-          this.plugin.settings.lineNumbers = v;
-          await this.save();
-        })
-      );
+    this.row(containerEl, "fontSize");
+    this.row(containerEl, "lineHeight");
+    this.row(containerEl, "paragraphGap");
+    this.row(containerEl, "contentWidth");
+    this.row(containerEl, "fullWidth");
+    this.row(containerEl, "indent");
+    this.row(containerEl, "lineNumbers");
 
     // ---------------------------------------------------------------- 阅读
     new Setting(containerEl).setName("阅读").setHeading();
-
-    new Setting(containerEl)
-      .setName("进入阅读时展开目录")
-      .setDesc("关闭后，打开文章默认隐藏目录面板，可用阅读器工具栏的目录按钮临时展开。")
-      .addToggle((t) =>
-        t.setValue(this.plugin.settings.tocVisible).onChange(async (v) => {
-          this.plugin.settings.tocVisible = v;
-          await this.plugin.saveSettings();
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("阅读历史保留本数")
-      .setDesc("记住最近读过哪些书以及读到哪里；超出本数后最旧的记录会被清掉（5–200 本）。")
-      .addSlider((sl) =>
-        sl
-          .setLimits(5, 200, 1)
-          .setValue(this.plugin.settings.historyLimit ?? DEFAULT_SETTINGS.historyLimit)
-          .setDynamicTooltip()
-          .onChange(async (v) => {
-            this.plugin.settings.historyLimit = v;
-            this.plugin.trimHistory();
-            await this.plugin.saveSettings();
-          })
-      )
-      .addExtraButton((b) => {
-        b.setTooltip(`恢复默认阅读历史保留本数（${DEFAULT_SETTINGS.historyLimit}）`).onClick(() => {
-          this.plugin.resetHistoryLimit();
-          void this.plugin.saveSettings().then(() => this.display());
-        });
-        const el = (b as any).buttonEl ?? (b as any).extraButtonEl;
-        if (el) setPluginIcon(el, "rotate-ccw", "↺");
-      });
-
-    new Setting(containerEl)
-      .setName("显示滑轨圆点")
-      .setDesc("在正文右侧的滚动滑轨上，为每个纲目标题标一个圆点；与目录面板是否展开无关。")
-      .addToggle((t) =>
-        t.setValue(this.plugin.settings.railDots !== false).onChange(async (v) => {
-          this.plugin.settings.railDots = v;
-          await this.plugin.saveSettings();
-          this.rail();
-        })
-      );
+    this.row(containerEl, "tocVisible");
+    this.row(containerEl, "historyLimit");
+    this.row(containerEl, "railDots");
 
     // ---------------------------------------------------------------- 更新
     new Setting(containerEl).setName("更新").setHeading();
 
-    const current = this.plugin.manifest?.version ?? "";
-    new Setting(containerEl)
-      .setName("自动检查更新")
-      .setDesc("每次启动 Obsidian 时都会检查一次云端版本，发现新版本即在右上角弹出通知，可前往 GitHub 下载安装。关闭后仍可在下方手动检查。")
-      .addToggle((t) =>
-        t.setValue(this.plugin.settings.autoCheckUpdate !== false).onChange(async (v) => {
-          this.plugin.settings.autoCheckUpdate = v;
-          // 重新打开时清掉「不再提醒」，让更新通知恢复
-          if (v) this.plugin.settings.dismissedVersion = "";
-          await this.plugin.saveSettings();
-        })
-      );
+    this.row(containerEl, "autoCheck");
+    this.row(containerEl, "checkNow");
+    this.row(containerEl, "currentChangelog");
+    this.row(containerEl, "history");
+  }
 
-    new Setting(containerEl)
-      .setName("检查更新")
-      .setDesc(`当前已安装版本：v${current}。点击即拉取云端最新版本号做比对。`)
-      .addButton((b) =>
-        b
-          .setButtonText("立即检查更新")
-          .setCta()
-          .onClick(async () => {
-            b.setDisabled(true);
-            b.setButtonText("检查中…");
-            await this.plugin.checkForUpdate(true);
-            b.setDisabled(false);
-            b.setButtonText("立即检查更新");
-          })
-      );
+  /**
+   * 声明式设置（Obsidian 1.13+）：返回定义后，Obsidian 会按定义渲染并把这些行纳入设置搜索，
+   * 此时 display() 不再被调用。更老的版本仍然走 display()。
+   */
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    this.containerEl.addClass("ls-settings");
+    const row = (id: RowId): SettingDefinition<string> => ({
+      name: ROWS[id].name,
+      desc: this.rowDesc(id),
+      render: (setting: Setting) => this.wire(id, setting),
+    });
+    return [
+      { name: "使用说明", desc: INTRO },
+      row("mdDoc"),
+      row("onboarding"),
+      {
+        type: "group",
+        heading: "书库",
+        items: [
+          {
+            name: "书库位置",
+            desc: ROOTS_DESC,
+            render: (setting: Setting) => {
+              setting.settingEl.addClass("ls-def-card");
+              this.renderRootsCard(setting.settingEl);
+            },
+          },
+          row("coverSize"),
+        ],
+      },
+      {
+        type: "group",
+        heading: "忽略的文件夹与书",
+        items: [
+          {
+            name: "忽略清单",
+            desc: IGNORE_DESC,
+            render: (setting: Setting) => {
+              setting.settingEl.addClass("ls-def-card");
+              this.renderIgnoreCard(setting.settingEl);
+            },
+          },
+        ],
+      },
+      {
+        type: "group",
+        heading: "排版",
+        items: [
+          row("fontSize"),
+          row("lineHeight"),
+          row("paragraphGap"),
+          row("contentWidth"),
+          row("fullWidth"),
+          row("indent"),
+          row("lineNumbers"),
+        ],
+      },
+      {
+        type: "group",
+        heading: "阅读",
+        items: [row("tocVisible"), row("historyLimit"), row("railDots")],
+      },
+      {
+        type: "group",
+        heading: "更新",
+        items: [row("autoCheck"), row("checkNow"), row("currentChangelog"), row("history")],
+      },
+    ];
+  }
 
-    new Setting(containerEl)
-      .setName("当前版本更新说明")
-      .setDesc(`查看 v${current} 的更新内容。`)
-      .addButton((b) => b.setButtonText("查看").onClick(() => void this.plugin.showCurrentChangelog()));
+  /** 设置页刷新：声明式模式下走 update() 重绘，老版本退回 display() */
+  private refresh() {
+    // 声明式设置是 1.13 才有的：老版本里 settingItems 不存在，继续走 display()
+    if (requireApiVersion("1.13.0") && Array.isArray(this.settingItems) && this.settingItems.length) {
+      this.update();
+      return;
+    }
+    this.display();
+  }
 
-    new Setting(containerEl)
-      .setName("历史更新")
-      .setDesc("查看所有历史版本的更新内容。")
-      .addButton((b) => b.setButtonText("查看历史更新").onClick(() => this.plugin.showUpdateHistory()));
+  private rowDesc(id: RowId): string {
+    const d = ROWS[id].desc;
+    return typeof d === "function" ? d(this.plugin.manifest?.version ?? "") : d;
+  }
+
+  /** display() 用：建一行并接线 */
+  private row(parent: HTMLElement, id: RowId) {
+    const setting = new Setting(parent).setName(ROWS[id].name).setDesc(this.rowDesc(id));
+    this.wire(id, setting);
+  }
+
+  /** 所有行的控件接线都收在这里，display() 与声明式定义共用 */
+  private wire(id: RowId, setting: Setting) {
+    const s = this.plugin.settings;
+    switch (id) {
+      case "mdDoc":
+        setting
+          .addButton((b) =>
+            b
+              .setButtonText(`复制群号 ${QQ_GROUP}`)
+              .setTooltip("复制 QQ 群号，去群里下载 md 文档")
+              .setCta()
+              .onClick(() => void copyText(QQ_GROUP))
+          )
+          .addButton((b) =>
+            b
+              .setButtonText("MD文档制作说明")
+              .setTooltip("查看书报文档的格式要求与制作方法")
+              .onClick(() => new BookDocGuideModal(this.app).open())
+          );
+        return;
+      case "onboarding":
+        setting.addButton((b) =>
+          b
+            .setButtonText("查看新手引导")
+            .setTooltip("图文过一遍书库、检索与阅读器，可以边看边点")
+            .onClick(() => this.plugin.showOnboarding())
+        );
+        return;
+      case "coverSize":
+        setting.addDropdown((d) =>
+          d
+            .addOptions({ s: "小", m: "中", l: "大" })
+            .setValue(this.plugin.settings.coverSize ?? "m")
+            .onChange((v) => void this.plugin.setCoverSize(v === "s" || v === "l" ? v : "m"))
+        );
+        return;
+      case "fontSize":
+      case "lineHeight":
+      case "paragraphGap":
+        this.wireTypo(setting, id);
+        return;
+      case "contentWidth":
+        setting
+          .addSlider((sl) =>
+            sl
+              .setLimits(560, 1000, 20)
+              .setValue(s.contentWidth)
+              .onChange(async (v) => {
+                this.plugin.settings.contentWidth = v;
+                await this.save();
+              })
+          )
+          .addExtraButton((b) => {
+            b.setTooltip("恢复默认版心宽度").onClick(() => {
+              this.plugin.settings.contentWidth = DEFAULT_SETTINGS.contentWidth;
+              void this.plugin.saveSettings().then(() => {
+                this.typography();
+                this.refresh();
+              });
+            });
+            setPluginIcon(b.extraSettingsEl, "rotate-ccw", "↺");
+          });
+        return;
+      case "fullWidth":
+      case "indent":
+      case "lineNumbers":
+      case "tocVisible":
+      case "railDots":
+      case "autoCheck":
+        this.wireBool(setting, id);
+        return;
+      case "historyLimit":
+        setting
+          .addSlider((sl) =>
+            sl
+              .setLimits(5, 200, 1)
+              .setValue(s.historyLimit ?? DEFAULT_SETTINGS.historyLimit)
+              .onChange(async (v) => {
+                this.plugin.settings.historyLimit = v;
+                this.plugin.trimHistory();
+                await this.plugin.saveSettings();
+              })
+          )
+          .addExtraButton((b) => {
+            b.setTooltip(`恢复默认阅读历史保留本数（${DEFAULT_SETTINGS.historyLimit}）`).onClick(() => {
+              this.plugin.resetHistoryLimit();
+              void this.plugin.saveSettings().then(() => this.refresh());
+            });
+            setPluginIcon(b.extraSettingsEl, "rotate-ccw", "↺");
+          });
+        return;
+      case "checkNow":
+        setting.addButton((b) =>
+          b
+            .setButtonText("立即检查更新")
+            .setCta()
+            .onClick(async () => {
+              b.setDisabled(true);
+              b.setButtonText("检查中…");
+              await this.plugin.checkForUpdate(true);
+              b.setDisabled(false);
+              b.setButtonText("立即检查更新");
+            })
+        );
+        return;
+      case "currentChangelog":
+        setting.addButton((b) =>
+          b.setButtonText("查看").onClick(() => void this.plugin.showCurrentChangelog())
+        );
+        return;
+      case "history":
+        setting.addButton((b) =>
+          b.setButtonText("查看历史更新").onClick(() => this.plugin.showUpdateHistory())
+        );
+        return;
+    }
   }
 
   /** 滑块 + 行末 ↺：三个数值项结构一致，重置只影响自己这一项 */
-  private numSetting(
-    parent: HTMLElement,
-    opt: { name: string; desc: string; field: TypographyField; min: number; max: number; step: number }
-  ) {
-    const s = this.plugin.settings;
-    new Setting(parent)
-      .setName(opt.name)
-      .setDesc(opt.desc)
+  private wireTypo(setting: Setting, id: TypographyRow) {
+    const { field, min, max, step } = TYPO_ROWS[id];
+    setting
       .addSlider((sl) =>
         sl
-          .setLimits(opt.min, opt.max, opt.step)
-          .setValue(s[opt.field])
-          .setDynamicTooltip()
+          .setLimits(min, max, step)
+          .setValue(this.plugin.settings[field])
           .onChange(async (v) => {
-            this.plugin.settings[opt.field] = v;
+            this.plugin.settings[field] = v;
             await this.save();
           })
       )
       .addExtraButton((b) => {
-        b.setTooltip(`恢复默认${opt.name}`).onClick(() => {
-          this.plugin.settings[opt.field] = TYPO_DEFAULTS[opt.field];
+        b.setTooltip(`恢复默认${ROWS[id].name}`).onClick(() => {
+          this.plugin.settings[field] = TYPO_DEFAULTS[field];
           void this.plugin.saveSettings().then(() => {
             this.typography();
             // 重绘一次，滑块回到默认位置
-            this.display();
+            this.refresh();
           });
         });
-        const el = (b as any).buttonEl ?? (b as any).extraButtonEl;
-        if (el) setPluginIcon(el, "rotate-ccw", "↺");
+        setPluginIcon(b.extraSettingsEl, "rotate-ccw", "↺");
       });
+  }
+
+  /** 开关：默认值不同（railDots / autoCheckUpdate 默认是开），副作用也各自不同 */
+  private wireBool(
+    setting: Setting,
+    id: "fullWidth" | "indent" | "lineNumbers" | "tocVisible" | "railDots" | "autoCheck"
+  ) {
+    const s = this.plugin.settings;
+    const value =
+      id === "railDots" ? s.railDots !== false : id === "autoCheck" ? s.autoCheckUpdate !== false : !!s[id];
+    setting.addToggle((t) =>
+      t.setValue(value).onChange(async (v) => {
+        if (id === "railDots") s.railDots = v;
+        else if (id === "autoCheck") {
+          s.autoCheckUpdate = v;
+          // 重新打开时清掉「不再提醒」，让更新通知恢复
+          if (v) s.dismissedVersion = "";
+        } else s[id] = v;
+        if (id === "tocVisible" || id === "autoCheck") await this.plugin.saveSettings();
+        else await this.save();
+        if (id === "railDots") this.rail();
+      })
+    );
   }
 
   /** vault 里所有出现过的目录（库内相对路径）及文件数，给书库路径输入做补全 */
-  private vaultDirs(): { path: string; count: number }[] {
-    const map = new Map<string, number>();
-    const files = this.plugin.app?.vault?.getFiles?.() ?? [];
-    for (const f of files) {
-      const parts = f.path.split("/");
-      parts.pop();
-      let cur = "";
-      for (const seg of parts) {
-        cur = cur ? cur + "/" + seg : seg;
-        map.set(cur, (map.get(cur) ?? 0) + 1);
-      }
-    }
-    return Array.from(map.entries())
-      .map(([path, count]) => ({ path, count }))
-      .sort((a, b) => naturalCompare(a.path, b.path));
-  }
-
-  /**
-   * 给路径输入框挂一个就地补全列表：聚焦即列出目录，输入即过滤；
-   * ↑↓ 选中、Enter 或点条目填入，并照常触发原来的 change 逻辑。
-   */
-  private attachPathCompletion(
-    input: HTMLInputElement,
-    host: HTMLElement,
-    dirs: { path: string; count: number }[],
-    configured: string[],
-    onPick?: (path: string) => void
-  ) {
-    const box = host.createDiv({ cls: "ls-path-ac lsr-hidden" });
-    let items: { path: string; count: number }[] = [];
-    let active = -1;
-
-    const pick = (path: string) => {
-      input.value = path;
-      box.addClass("lsr-hidden");
-      // 已有输入框靠 change 提交；「添加书库」输入框没有 change，交给回调提交
-      if (onPick) onPick(path);
-      else input.dispatchEvent(new window.Event("change", { bubbles: true }));
-    };
-    const render = () => {
-      const q = input.value.trim().toLowerCase();
-      items = dirs.filter((d) => !q || d.path.toLowerCase().includes(q)).slice(0, 40);
-      box.empty();
-      active = Math.min(active, items.length - 1);
-      if (!items.length) {
-        box.addClass("lsr-hidden");
-        return;
-      }
-      items.forEach((d, i) => {
-        const row = box.createDiv({
-          cls: "ls-path-ac-item" + (i === active ? " is-active" : "") + (configured.includes(d.path) ? " is-configured" : ""),
-        });
-        row.createSpan({ cls: "ls-path-ac-path", text: d.path, attr: { title: d.path } });
-        row.createSpan({ cls: "ls-path-ac-count", text: String(d.count) });
-        row.addEventListener("mousedown", (e: MouseEvent) => {
-          e.preventDefault();
-          pick(d.path);
-        });
-      });
-      box.removeClass("lsr-hidden");
-    };
-
-    input.addEventListener("focus", render);
-    input.addEventListener("input", render);
-    input.addEventListener("blur", () => window.setTimeout(() => box.addClass("lsr-hidden"), 120));
-    input.addEventListener("keydown", (e: KeyboardEvent) => {
-      if (box.classList.contains("lsr-hidden")) return;
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        active = Math.min(items.length - 1, active + 1);
-        render();
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        active = Math.max(0, active - 1);
-        render();
-      } else if (e.key === "Enter" && active >= 0) {
-        e.preventDefault();
-        // 别让输入框自己的 Enter「添加」再提交一次
-        e.stopImmediatePropagation();
-        pick(items[active].path);
-      } else if (e.key === "Escape") {
-        box.addClass("lsr-hidden");
-      }
-    });
+  private vaultDirs(): DirItem[] {
+    return foldersFromFiles(this.plugin.app?.vault?.getFiles?.() ?? []);
   }
 
   /** 书库根目录：可增删、起名、调顺序；改动即重建索引 */
@@ -398,17 +468,18 @@ export class LibrarySettingTab extends PluginSettingTab {
       text: "重建索引",
       attr: { "aria-label": "重建书库索引", title: "按当前根目录重新扫描 Markdown 文档" },
     });
-    rebuild.addEventListener("click", async () => {
-      await this.plugin.rebuildIndex();
-      this.plugin.refreshViews();
-      rebuild.setText("已重建");
-      window.setTimeout(() => rebuild.setText("重建索引"), 1500);
+    rebuild.addEventListener("click", () => {
+      void this.plugin.rebuildIndex().then(() => {
+        this.plugin.refreshViews();
+        rebuild.setText("已重建");
+        window.setTimeout(() => rebuild.setText("重建索引"), 1500);
+      });
     });
 
     const list = card.createDiv({ cls: "ls-ignore-list ls-roots-list" });
     const commit = async (nextRoots: string[], nextNames: string[]) => {
       await this.plugin.setDataRoots(nextRoots, nextNames);
-      this.display();
+      this.refresh();
     };
     const countOf = (i: number) =>
       this.plugin.library.books.filter((b) => this.plugin.library.rootIndexOf(b) === i).length;
@@ -450,7 +521,7 @@ export class LibrarySettingTab extends PluginSettingTab {
         next[i] = v;
         void commit(next, names.slice());
       });
-      this.attachPathCompletion(input, pathWrap, dirs, roots);
+      attachPathSuggest(input, pathWrap, dirs, roots);
 
       const label = rootDisplayName(r, names[i]);
       fields.createSpan({
@@ -524,9 +595,11 @@ export class LibrarySettingTab extends PluginSettingTab {
       cls: "ls-ignore-input ls-roots-name",
       attr: { type: "text", placeholder: "留空则取目录末段", spellcheck: "false" },
     });
-    this.attachPathCompletion(input, pathWrap, dirs, roots, (path) =>
-      commit([...roots, path], [...names, nameAdd.value.trim()])
-    );
+    attachPathSuggest(input, pathWrap, dirs, roots, {
+      onPick: (path) => {
+        void commit([...roots, path], [...names, nameAdd.value.trim()]);
+      },
+    });
     const addBtn = addRow.createEl("button", { cls: "ls-card-btn ls-roots-add-btn", text: "添加" });
     const submit = () => {
       const v = input.value.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
@@ -576,9 +649,8 @@ export class LibrarySettingTab extends PluginSettingTab {
       attr: { "aria-label": "恢复全部被忽略的文件夹和书" },
     });
     clear.disabled = !ignoredDirs.length && !ignoredBooks.length;
-    clear.addEventListener("click", async () => {
-      await this.plugin.clearIgnores();
-      this.display();
+    clear.addEventListener("click", () => {
+      void this.plugin.clearIgnores().then(() => this.refresh());
     });
 
     const restoreX = (
@@ -592,10 +664,9 @@ export class LibrarySettingTab extends PluginSettingTab {
         text: "×",
         attr: { "aria-label": label, title },
       });
-      x.addEventListener("click", async (e) => {
+      x.addEventListener("click", (e) => {
         e.preventDefault();
-        await onClick();
-        this.display();
+        void onClick().then(() => this.refresh());
       });
     };
 
@@ -646,10 +717,9 @@ export class LibrarySettingTab extends PluginSettingTab {
         opt.value = d.rel;
       }
       const add = row.createEl("button", { cls: "ls-card-btn", text: "添加" });
-      add.addEventListener("click", async () => {
+      add.addEventListener("click", () => {
         if (!sel.value) return;
-        await this.plugin.addIgnoreFolder(sel.value);
-        this.display();
+        void this.plugin.addIgnoreFolder(sel.value).then(() => this.refresh());
       });
     } else if (dirs.length) {
       card.createDiv({ cls: "ls-ignore-add-label", text: "书库里的目录已经全部在忽略清单里了。" });
@@ -672,10 +742,9 @@ export class LibrarySettingTab extends PluginSettingTab {
         opt.value = b.path;
       }
       const add = row.createEl("button", { cls: "ls-card-btn", text: "添加" });
-      add.addEventListener("click", async () => {
+      add.addEventListener("click", () => {
         if (!sel.value) return;
-        await this.plugin.addIgnoreBook(sel.value);
-        this.display();
+        void this.plugin.addIgnoreBook(sel.value).then(() => this.refresh());
       });
     }
 
@@ -690,7 +759,7 @@ export class LibrarySettingTab extends PluginSettingTab {
       const rel = input.value.trim();
       if (!rel) return;
       await this.plugin.addIgnoreFolder(rel);
-      this.display();
+      this.refresh();
     };
     add2.addEventListener("click", () => void submit());
     input.addEventListener("keydown", (e: KeyboardEvent) => {
@@ -714,7 +783,7 @@ export class LibrarySettingTab extends PluginSettingTab {
       const path = bookInput.value.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
       if (!path) return;
       await this.plugin.addIgnoreBook(path);
-      this.display();
+      this.refresh();
     };
     add3.addEventListener("click", () => void submitBook());
     bookInput.addEventListener("keydown", (e: KeyboardEvent) => {

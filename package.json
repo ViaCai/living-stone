@@ -11,12 +11,16 @@
     "test:tree-data": "esbuild tools/verify-tree.ts --bundle --platform=node --format=cjs --alias:obsidian=./tools/obsidian-stub.cjs --outfile=tools/.tree-data.cjs --log-level=error && node tools/.tree-data.cjs",
     "loadtest": "node tools/loadtest.cjs",
     "test": "npm run test:views && npm run test:tree && npm run test:open",
-    "test:open": "esbuild tools/test-open-deferred.ts --bundle --platform=node --format=cjs --alias:obsidian=./tools/obsidian-dom-stub.cjs --outfile=tools/.open-deferred.cjs --log-level=error && node tools/run-open-deferred.cjs"
+    "test:open": "esbuild tools/test-open-deferred.ts --bundle --platform=node --format=cjs --alias:obsidian=./tools/obsidian-dom-stub.cjs --outfile=tools/.open-deferred.cjs --log-level=error && node tools/run-open-deferred.cjs",
+    "lint": "eslint src"
   },
   "devDependencies": {
     "esbuild": "^0.21.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-obsidianmd": "^0.6.0",
     "jsdom": "^31.0.1",
     "obsidian": "latest",
-    "typescript": "^5.4.0"
+    "typescript": "^5.4.0",
+    "typescript-eslint": "^8.74.0"
   }
 }

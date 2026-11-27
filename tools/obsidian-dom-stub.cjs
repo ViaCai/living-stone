@@ -97,6 +97,24 @@ const MarkdownRenderer = {
   },
 };
 
+/** 测试里一律按「老版本」处理：设置页走 display() */
+function requireApiVersion() {
+  return false;
+}
+
+/** 平台探测：测试默认当作 Windows 桌面版 */
+const Platform = {
+  isMobile: false,
+  isDesktop: true,
+  isMobileApp: false,
+  isDesktopApp: true,
+  isWin: true,
+  isMacOS: false,
+  isLinux: false,
+  isIosApp: false,
+  isAndroidApp: false,
+};
+
 class PluginSettingTab {
   constructor(app, plugin) {
     this.app = app;
@@ -224,6 +242,7 @@ class Setting {
     this.controlEl.appendChild(btn);
     if (cb) {
       const api = chainStub({
+        extraSettingsEl: btn,
         extraButtonEl: btn,
         setIcon: (name) => {
           btn.setAttribute("data-icon", name);
@@ -291,6 +310,15 @@ class Setting {
           select.appendChild(opt);
           return api;
         },
+        addOptions: (map) => {
+          for (const key of Object.keys(map)) {
+            const opt = document.createElement("option");
+            opt.value = key;
+            opt.textContent = map[key];
+            select.appendChild(opt);
+          }
+          return api;
+        },
         setValue: (v) => {
           select.value = v;
           return api;
@@ -349,5 +377,7 @@ module.exports = {
   requestUrl,
   PluginSettingTab,
   Setting,
+  requireApiVersion,
+  Platform,
   Plugin: class {},
 };

@@ -24,28 +24,49 @@ export const MD_DOC_TIP =
   QQ_GROUP +
   " 下载 800+ 份 md 文档，解压后放进 Obsidian 仓库的任意目录，再到下方「书库」里填写该目录即可。";
 
+/* 下一版（还没发版）的更新说明：发版时把版本号加进 CHANGELOG_CONTENT 的键里即可，
+   措辞与仓库 CHANGELOG.md 保持一致。 */
+export const UNRELEASED_CHANGELOG = `## [未发布]
+
+这次主要是把用起来别扭的地方修顺，书库里的 md 文件一个都不用动，覆盖安装即可。
+
+### 新增
+- **新手引导**：第一次装好插件、打开 Obsidian 时会自动弹出四步小教程——认识界面、把书放进来、浏览与搜索、开始阅读。每一步都能直接点着试一试，之后可在设置里重看。
+- **「正在阅读」书架**：侧栏顶部放常读的书，一眼点开；没有封面图时用正文开头几行当封面。加书用书行末尾的 ⋯。
+- **分享书**：书行 ⋯ 里可以分享这一篇 md；文件夹 ⋯ 里可以把整个分类打包成 zip，微信和电脑都能直接打开。手机上没有分享面板时会自动存进库里的「Living Stone 分享」文件夹。
+
+### 改进
+- **检索范围改成浮层**：以前范围选择会占掉侧栏上半屏，手机横屏几乎看不到。现在收在搜索框右边的小树按钮里，勾完点「完成」就收起；点外面或按 Esc 也会关。
+- **书库管理改成浮层**：改名、排序、添加书库都在侧栏齿轮的小浮层里完成，矮窗口也能完整显示。
+- **已选范围只在浮层里显示**，侧栏不再挂一排标签。
+- **搜索结果顶部那一栏**：排序和翻页不再透出背后的 × 字样，窄侧栏下也不会挤成一团。
+
+### 修复
+- 路径输入框的自动补全列表在浮层关掉后仍留在页面上，已清理。
+- 手机横屏、窗口很矮时浮层不再超出屏幕。
+`;
+
 /* 更新日志的离线兜底：联网失败时也能看到当前版本改了什么。
    完整历史请查看插件设置里的「历史更新」（读仓库 CHANGELOG.md）。 */
 export const CHANGELOG_CONTENT: Record<string, string> = {
   "1.0.0": `## [1.0.0] - 2026-11-27
 
-### 新增
-- **书库侧栏**：左侧栏按目录树浏览书库，文件名即书名；顶部输入框即时筛选书名。可添加多个书库根目录，分别命名、排序，侧栏齿轮按钮里就地改名 / 上下移动 / 移除 / 添加。
-- **检索**：左侧栏分「书库 / 搜索」两个子页，搜索默认全文检索正文，命中片段高亮，空格分隔多个关键词。
-- **阅读器**：在独立标签页里阅读，带目录面板；目录开合时保持正文滚动位置。
-- **阅读排版**：字号、行距、段距、版心宽度、首行缩进、行号、目录显隐均可调，每一项都能单独恢复默认。
-- **状态栏**：阅读区底部显示总字数、全文进度、章节进度，三项可独立开关。
-- **阅读进度与历史**：自动记住每本书读到哪，下次打开直接续读；保留最近阅读记录，本数可配置。
-- **滑轨圆点**：正文右侧滚动滑轨按纲目标题打点，悬停显示章节名，可关闭。
-- **多书打开**：单击切换书籍，长按（或右键）在新标签页另开一本。
-- **忽略**：目录与单本书都能忽略，不显示也不参与检索，随时可恢复；空文件夹以「0 篇」列出并可隐藏。
-- **书库根目录下的 Markdown**：根目录直接存放的书也会出现在目录树里。
-- **MD 文档制作说明**：设置页顶部说明文档要求并提供制作说明弹窗，可一键复制书库 QQ 群号。
-- **自动更新**：启动时检查 GitHub 上的新版本，通知里可「立即更新」，直接下载 main.js / manifest.json / styles.css 覆盖插件本体；下载后先校验版本与完整性，失败自动回滚，不在插件目录留备份文件；也可查看该版本说明、历史更新，或选择「不再提醒」。
+第一个公开发布的版本。装好之后，你可以：
+
+- **在侧栏按文件夹找书**：左边一栏就是书库，文件夹就是分类，文件名就是书名。顶上输入几个字，马上筛出想要的书。书库可以加好几个，各自起名字、排顺序。
+- **搜索正文里的字**：侧栏切到「搜索」，输入关键词就能在全书库里找，命中的那段话会高亮。多个词用空格分开。
+- **在独立标签页里读书**：一本书一个标签页，可以同时开好几本。带目录面板，开合目录时正文不会跳走。
+- **按自己的习惯排版**：字号、行距、段距、每行最宽多少、首行缩进、左边显示行号，都能调；每一项后面有 ↺，随时恢复默认。
+- **知道还剩多少**：阅读区底部显示总字数、整本读了多少、这一章读了多少，三项可以分别关掉。
+- **下次接着读**：每本书读到哪儿都记着，重新打开直接回到那一页；「阅读历史」里是最近读过的书。
+- **右侧滑轨上的圆点**：每个章节对应一个小圆点，鼠标停上去能看到章节名，不想要可以关掉。
+- **一本书可以另开一页**：单击是切换当前这本，长按（电脑上右键）是在新标签页另开一本。
+- **不想看的可以藏起来**：整个文件夹或某一本书都能忽略，不显示也不参与搜索，随时能恢复。
+- **自动检查新版本**：每次启动看一眼 GitHub，有新版本就在右上角提示，可以一键更新、查看改了什么，或者这个版本先不提醒。
 
 ### 说明
-- 插件本体不含书报文档，需自备 Markdown 格式的书报文档（800+ 份的书库可加 QQ 群 1128049033 下载）。
-- 检查更新与下载只访问本仓库在 raw.githubusercontent.com 上的公开文件，不上传任何数据。
+- 插件本身不含书报文档，需要 md 格式的文档。800+ 份整理好的书可以加 QQ 群 1128049033 下载。
+- 检查更新只读取本仓库放在 GitHub 上的公开文件，不上传任何数据、不收集统计信息、不加载远程脚本。
 `,
 };
 
@@ -62,28 +83,14 @@ export function compareVersion(a: string, b: string): number {
   return 0;
 }
 
-/** 复制文本：优先 Clipboard API，失败时退回隐藏 textarea（移动端与旧内核都能用） */
+/** 复制文本：交给 Clipboard API，失败时提示用户手动记下 */
 export async function copyText(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
     new Notice(`已复制：${text}`);
-    return;
-  } catch {
-    /* 继续走兜底 */
-  }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.select();
-  try {
-    document.execCommand("copy");
-    new Notice(`已复制：${text}`);
   } catch {
     new Notice(`复制失败，请手动记下：${text}`);
   }
-  ta.remove();
 }
 
 /** 极简 Markdown 渲染：只处理 ## / ### / - 列表 / 粗体，够更新日志用 */
@@ -120,7 +127,7 @@ function renderInline(parent: HTMLElement, text: string) {
     if (/^\*\*[^*]+\*\*$/.test(part)) {
       parent.createEl("strong", { text: part.slice(2, -2) });
     } else {
-      parent.appendChild(document.createTextNode(part.replace(/`([^`]+)`/g, "$1")));
+      parent.appendChild(activeDocument.createTextNode(part.replace(/`([^`]+)`/g, "$1")));
     }
   }
 }
@@ -128,8 +135,10 @@ function renderInline(parent: HTMLElement, text: string) {
 interface ModalOpts {
   title?: string;
   historyOnly?: boolean;
-  /** 传入要下载的版本号：弹窗底部出现「前往下载」，打开 GitHub Release 页面 */
+  /** 传入要下载的版本号：弹窗底部出现更新按钮 */
   downloadVersion?: string;
+  /** 有一键更新能力时传进来：主按钮变成「立即更新」，另留一个跳 Release 页面的次按钮 */
+  onUpdate?: (version: string) => void;
 }
 
 /** 更新说明 / 历史更新弹窗 */
@@ -140,6 +149,7 @@ export class UpdateModal extends Modal {
   title: string;
   historyOnly: boolean;
   downloadVersion: string;
+  onUpdate: ((version: string) => void) | null;
 
   constructor(app: App, plugin: UpdateHost, version: string, content: string, opts: ModalOpts = {}) {
     super(app);
@@ -149,6 +159,7 @@ export class UpdateModal extends Modal {
     this.title = opts.title || "";
     this.historyOnly = !!opts.historyOnly;
     this.downloadVersion = opts.downloadVersion || "";
+    this.onUpdate = opts.onUpdate ?? null;
   }
 
   onOpen() {
@@ -179,11 +190,24 @@ export class UpdateModal extends Modal {
     });
     const right = bar.createDiv({ cls: "ls-upd-actions-right" });
     if (this.downloadVersion) {
-      const dl = right.createEl("button", { cls: "mod-cta", text: "前往下载" });
-      dl.addEventListener("click", () => {
-        window.open(releaseUrl(this.downloadVersion), "_blank");
-        this.close();
-      });
+      if (this.onUpdate) {
+        const up = right.createEl("button", { cls: "mod-cta", text: "立即更新" });
+        up.addEventListener("click", () => {
+          const v = this.downloadVersion;
+          this.close();
+          this.onUpdate?.(v);
+        });
+        const link = right.createEl("button", { text: "打开 Release 页面" });
+        link.addEventListener("click", () => {
+          window.open(releaseUrl(this.downloadVersion), "_blank");
+        });
+      } else {
+        const dl = right.createEl("button", { cls: "mod-cta", text: "前往下载" });
+        dl.addEventListener("click", () => {
+          window.open(releaseUrl(this.downloadVersion), "_blank");
+          this.close();
+        });
+      }
     }
     const ok = right.createEl("button", { text: "关闭" });
     ok.addEventListener("click", () => this.close());
@@ -201,7 +225,7 @@ export class UpdateModal extends Modal {
       const item = container.createDiv({ cls: "ls-upd-hist" });
       const head = item.createDiv({ cls: "ls-upd-hist-head" });
       head.createEl("strong", { text: `v${sec.version}` });
-      if (sec.date) head.createEl("span", { cls: "ls-upd-hist-date", text: sec.date });
+      if (sec.date) head.createSpan({ cls: "ls-upd-hist-date", text: sec.date });
       const caret = head.createSpan({ cls: "ls-upd-hist-caret", text: "▸" });
       const detail = item.createDiv({ cls: "ls-upd-hist-body" });
       let open = false;

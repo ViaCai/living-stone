@@ -1,5 +1,10 @@
-import { SearchHit } from "../types";
+import { Platform } from "obsidian";
+import { SearchHit, TreeNode } from "../types";
 import { fullTextSearch, parseTerms, snippetParts } from "../search";
+import { attachClearButton } from "../ui";
+import { setPluginIcon } from "../icons";
+import { naturalCompare } from "../library";
+import { openFloat, FloatPanel } from "../float";
 import type LivingStonePlugin from "../main";
 
 type Sort = "rel" | "lib";
@@ -35,14 +40,26 @@ export class SearchPane {
   private progressLabel: HTMLElement | null = null;
   private progressFill: HTMLElement | null = null;
 
-  // 范围选择：chips 行 + 内嵌面板（不是浮层）
-  private scopeRowEl: HTMLElement | null = null;
+  // 范围选择：按钮在侧栏搜索框右边（视图创建后交进来），面板是挂 body 的浮窗
+  private scopeAnchorEl: HTMLElement | null = null;
+  private scopeBadgeEl: HTMLElement | null = null;
+  private scopeChipsEl: HTMLElement | null = null;
   private scopePanelEl: HTMLElement | null = null;
-  private scopeToggleEl: HTMLElement | null = null;
   private scopeFilterEl: HTMLInputElement | null = null;
+  private scopeListEl: HTMLElement | null = null;
+  private scopeSumEl: HTMLElement | null = null;
+  private scopeResetEl: HTMLButtonElement | null = null;
   private scopeRows = new Map<string, { row: HTMLElement; box: HTMLElement }>();
+  /** 打开面板时取一次目录树：每敲一个字都重建整棵树太浪费 */
+  private scopeNodeCache: TreeNode[] = [];
+  /** 目录树的父子索引，跟着 scopeNodeCache 一起失效 */
+  private scopeTree: { kids: Map<string, TreeNode[]>; parent: Map<string, string> } | null = null;
   private scopeOpen = false;
   private scopeFilter = "";
+  /** 展开过的目录；每次打开面板都清空，从一级重新收起 */
+  private scopeExpanded = new Set<string>();
+  /** 浮窗由 float.ts 统一管理（定位 / 点外面关闭 / 矮窗口撑满） */
+  private scopeFloat: FloatPanel | null = null;
 
   constructor(private plugin: LivingStonePlugin) {
     const saved = plugin.settings.searchScopes;
@@ -60,6 +77,7 @@ export class SearchPane {
   unmount() {
     window.clearTimeout(this.runTimer);
     this.token++;
+    this.closeScopePanel();
     this.root?.remove();
     this.root = null;
     this.listEl = null;
@@ -67,11 +85,16 @@ export class SearchPane {
     this.fixedEl = null;
     this.progressLabel = null;
     this.progressFill = null;
-    this.scopeRowEl = null;
-    this.scopePanelEl = null;
-    this.scopeToggleEl = null;
+    this.scopeAnchorEl = null;
+    this.scopeBadgeEl = null;
+    this.scopeChipsEl = null;
     this.scopeFilterEl = null;
+    this.scopeListEl = null;
+    this.scopeSumEl = null;
+    this.scopeResetEl = null;
     this.scopeRows.clear();
+    this.scopeNodeCache = [];
+    this.scopeTree = null;
   }
 
   refresh() {
@@ -123,7 +146,7 @@ export class SearchPane {
   private invalidate() {
     this.token++;
     this.progressEl?.addClass("lsr-hidden");
-    if (this.progressFill) this.progressFill.style.width = "0%";
+    if (this.progressFill) this.progressFill.style.removeProperty("width");
     this.progressLabel?.setText("");
   }
 
@@ -144,17 +167,14 @@ export class SearchPane {
     window.clearTimeout(this.runTimer);
     // 旧检索立刻作废：DOM 都要重建了，它写不进任何地方
     this.token++;
+    // 浮窗挂在 body 上，不跟着 root 走：重绘前先收掉，免得留一个悬空的
+    this.closeScopePanel();
     root.empty();
     this.pruneScopes();
     this.scopeRows.clear();
-
-    // 范围：chips + 内嵌面板
-    this.scopeRowEl = root.createDiv({ cls: "lss-scope" });
-    this.renderScopeRow();
-    this.scopePanelEl = root.createDiv({
-      cls: "lss-scope-panel" + (this.scopeOpen ? "" : " lsr-hidden"),
-    });
-    if (this.scopeOpen) this.fillScopePanel();
+    this.scopeListEl = null;
+    this.scopeSumEl = null;
+    this.scopeResetEl = null;
 
     this.progressEl = root.createDiv({ cls: "lss-progress lsr-hidden" });
     this.progressLabel = this.progressEl.createDiv({ cls: "lss-progress-label", text: "" });
@@ -170,11 +190,15 @@ export class SearchPane {
 
   // ---------------------------------------------------------------- 范围（多选）
 
-  /** 去掉已经不存在的目录（改过库结构后老设置可能失效） */
+  /** 去掉已经不存在的目录（改过库结构后老设置可能失效），顺手把嵌套范围收成最上层 */
   private pruneScopes() {
-    const valid = new Set(this.plugin.library.scopeNodes().map((n) => n.rel));
+    const nodes = this.plugin.library.scopeNodes();
+    this.scopeNodeCache = nodes;
+    this.scopeTree = null;
+    const valid = new Set(nodes.map((n) => n.rel));
     const kept = this.scopes.filter((s) => valid.has(s));
-    if (kept.length !== this.scopes.length) this.scopes = kept;
+    const next = this.collapseScopes(this.checkedSet(kept));
+    if (next.join("\n") !== this.scopes.join("\n")) this.scopes = next;
   }
 
   private books() {
@@ -188,51 +212,133 @@ export class SearchPane {
     return `${n} 个范围`;
   }
 
-  private renderScopeRow() {
-    const row = this.scopeRowEl;
-    if (!row) return;
-    row.empty();
-    const total = this.plugin.library.books.length;
-    const chips = row.createDiv({ cls: "lss-chips" });
-
-    if (!this.scopes.length) {
-      chips.createSpan({ cls: "lss-chip is-on", text: `全部 ${total}` });
-    } else {
-      for (const rel of this.scopes) {
-        const chip = chips.createSpan({ cls: "lss-chip is-on", attr: { title: rel } });
-        chip.createSpan({ cls: "lss-chip-name", text: rel.split("/").pop() || rel });
-        const x = chip.createSpan({ cls: "lss-chip-x", text: "×", attr: { title: "移除这个范围" } });
-        x.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          this.commitScopes(this.scopes.filter((s) => s !== rel));
-        });
-      }
-      chips.createSpan({ cls: "lss-chip-note", text: `共 ${this.books().length} 篇` });
-    }
-
-    const btn = row.createEl("button", {
-      cls: "lss-scope-toggle" + (this.scopeOpen ? " is-open" : ""),
-      text: this.scopeOpen ? "收起 ▴" : "范围 ▾",
-      attr: { title: "选择检索范围（可多选）" },
-    });
-    this.scopeToggleEl = btn;
-    btn.addEventListener("click", () => this.toggleScopePanel());
+  /**
+   * 视图把搜索框右边的「范围」图标按钮交进来。
+   * 面板贴它弹出，徽标与选中态也都画在它身上。
+   */
+  bindScopeButton(anchor: HTMLElement, badge?: HTMLElement | null) {
+    // 换了一个新按钮（视图重绘过）：旧的锚点已经不在文档里，浮窗跟着收掉
+    if (this.scopeAnchorEl && this.scopeAnchorEl !== anchor) this.closeScopePanel();
+    this.scopeAnchorEl = anchor;
+    this.scopeBadgeEl = badge ?? null;
+    this.syncScopeButton();
   }
 
-  private toggleScopePanel() {
-    this.scopeOpen = !this.scopeOpen;
-    const panel = this.scopePanelEl;
-    if (panel) {
-      if (this.scopeOpen) {
-        panel.removeClass("lsr-hidden");
-        this.fillScopePanel();
-        this.focusScopeFilter();
-      } else {
-        panel.addClass("lsr-hidden");
-      }
+  /** 点图标按钮：开／关浮窗 */
+  toggleScopePanel(anchor?: HTMLElement) {
+    if (this.scopeOpen) {
+      this.closeScopePanel();
+      return;
     }
-    this.scopeToggleEl?.setText(this.scopeOpen ? "收起 ▴" : "范围 ▾");
-    this.scopeToggleEl?.toggleClass("is-open", this.scopeOpen);
+    if (anchor) this.scopeAnchorEl = anchor;
+    this.openScopePanel();
+  }
+
+  /**
+   * 浮窗挂在 activeDocument.body 上、position: fixed：
+   * 侧栏再矮、再窄也挤不到它，也不会被侧栏的 overflow 裁掉。
+   * 定位（贴按钮 / 翻到上方 / 矮窗口撑满）统一由 float.ts 处理。
+   */
+  private openScopePanel() {
+    const anchor = this.scopeAnchorEl;
+    if (!anchor || !anchor.isConnected) return;
+    this.scopeFloat?.close();
+
+    const float = openFloat({
+      anchor,
+      cls: "lss-scope-pop",
+      label: "检索范围",
+      width: 316,
+      onClose: () => this.resetScopePanel(),
+    });
+    this.scopeFloat = float;
+    this.scopePanelEl = float.el;
+    this.scopeOpen = true;
+
+    // 每次打开都从一级重新收起：目录树摊开几百行反而不好找；筛选也清掉
+    this.scopeExpanded.clear();
+    this.scopeFilter = "";
+    this.fillScopePanel();
+    // 内容填完再量一次：按真实高度决定贴哪边
+    float.reposition();
+    // 手机上别自动聚焦筛选框：一聚焦就弹键盘，横屏本来就矮，面板会被顶掉半截
+    if (!Platform.isMobile) this.focusScopeFilter();
+    this.syncScopeButton();
+  }
+
+  closeScopePanel() {
+    if (this.scopeFloat) {
+      this.scopeFloat.close();
+      return;
+    }
+    this.resetScopePanel();
+  }
+
+  /** 浮窗已从 DOM 摘掉：把引用与状态收拾干净（按钮高亮也跟着变） */
+  private resetScopePanel() {
+    const had = this.scopeOpen || !!this.scopePanelEl;
+    this.scopeFloat = null;
+    this.scopeOpen = false;
+    this.scopePanelEl = null;
+    this.scopeChipsEl = null;
+    this.scopeFilterEl = null;
+    this.scopeListEl = null;
+    this.scopeSumEl = null;
+    this.scopeResetEl = null;
+    this.scopeRows.clear();
+    this.scopeFilter = "";
+    if (had) this.syncScopeButton();
+  }
+
+  /** 已选范围：浮窗下方的一排标签，× 摘掉其中一个；空的时候整行收起 */
+  private renderChips() {
+    const chips = this.scopeChipsEl;
+    if (!chips) return;
+    chips.empty();
+    chips.toggleClass("is-empty", !this.scopes.length);
+    for (const rel of this.scopes) {
+      const chip = chips.createSpan({ cls: "lss-chip", attr: { title: rel } });
+      chip.createSpan({ cls: "lss-chip-name", text: rel.split("/").pop() || rel });
+      // × 用真按钮：触屏上手指点得中，也不再套 Obsidian 的默认按钮皮肤
+      const x = chip.createEl("button", {
+        cls: "lss-chip-x clickable-icon",
+        attr: { "aria-label": `把「${rel}」移出检索范围`, title: "移出范围" },
+      });
+      setPluginIcon(x, "x", "×");
+      x.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.commitScopes(this.scopes.filter((s) => s !== rel));
+      });
+    }
+  }
+
+  /** 篇数、合计、「全库」是否可点、按钮上的徽标：改完范围统一刷这几处 */
+  private syncScopeChrome() {
+    const n = this.scopes.length;
+    const count = n ? this.books().length : this.plugin.library.books.length;
+    if (this.scopeSumEl) {
+      this.scopeSumEl.setText(n ? `已选 ${n} 个目录 · ${count} 篇` : `全库 · ${count} 篇`);
+    }
+    if (this.scopeResetEl) this.scopeResetEl.disabled = n === 0;
+    this.syncScopeButton();
+  }
+
+  /** 搜索框右边那个图标按钮：选中态、徽标数字、无障碍标签 */
+  private syncScopeButton() {
+    const n = this.scopes.length;
+    const count = n ? this.books().length : this.plugin.library.books.length;
+    if (this.scopeBadgeEl) {
+      this.scopeBadgeEl.setText(n > 9 ? "9+" : String(n));
+      this.scopeBadgeEl.toggleClass("is-empty", n === 0);
+    }
+    const btn = this.scopeAnchorEl;
+    if (!btn) return;
+    btn.toggleClass("is-active", n > 0);
+    btn.setAttr("aria-expanded", this.scopeOpen ? "true" : "false");
+    const label = n ? `检索范围：${n} 个目录，共 ${count} 篇` : `检索范围：全库，共 ${count} 篇`;
+    btn.setAttr("aria-label", label);
+    btn.setAttr("title", label);
   }
 
   private fillScopePanel() {
@@ -241,101 +347,267 @@ export class SearchPane {
     panel.empty();
     this.scopeRows.clear();
 
-    const top = panel.createDiv({ cls: "lss-scope-top" });
-    const filter = top.createEl("input", {
-      cls: "lss-scope-filter",
-      attr: { type: "text", placeholder: "筛选分类…", spellcheck: "false" },
-    });
-    filter.value = this.scopeFilter;
-    this.scopeFilterEl = filter;
-    filter.addEventListener("input", () => {
-      this.scopeFilter = filter.value;
-      this.applyScopeFilter();
-    });
-    const reset = top.createEl("button", {
+    const head = panel.createDiv({ cls: "lss-scope-head" });
+    head.createSpan({ cls: "lss-scope-title", text: "检索范围" });
+    const reset = head.createEl("button", {
       cls: "lss-scope-reset",
       text: "全库",
       attr: { title: "清空范围，检索整个书库" },
     });
     reset.addEventListener("click", () => this.commitScopes([]));
+    this.scopeResetEl = reset;
 
-    const list = panel.createDiv({ cls: "lss-scope-list" });
+    const search = panel.createDiv({ cls: "lss-scope-search" });
+    setPluginIcon(search.createSpan({ cls: "lss-scope-search-ic" }), "search", "⌕");
+    const filter = search.createEl("input", {
+      cls: "lss-scope-filter",
+      attr: { type: "text", placeholder: "筛选分类或目录…", spellcheck: "false" },
+    });
+    filter.value = this.scopeFilter;
+    this.scopeFilterEl = filter;
+    filter.addEventListener("input", () => {
+      this.scopeFilter = filter.value;
+      this.renderScopeList();
+    });
+    filter.addEventListener("keydown", (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.closeScopePanel();
+    });
+    attachClearButton(search, filter);
 
-    const addRow = (rel: string, label: string, count: number, depth: number) => {
-      const row = list.createDiv({ cls: "lss-scope-row" });
-      row.style.paddingLeft = 6 + depth * 12 + "px";
-      const box = row.createDiv({ cls: "lss-scope-box" });
-      if (this.isOn(rel)) {
-        box.setText("✓");
-        row.addClass("is-checked");
-      }
-      row.createSpan({ cls: "lss-scope-name", text: label });
-      row.createSpan({ cls: "lss-scope-count", text: String(count) });
-      row.addEventListener("click", () => {
-        // 用当前状态判断，避免闭包里拿到旧的勾选值
-        if (rel === "") {
-          this.commitScopes([]);
-          return;
-        }
-        this.commitScopes(
-          this.isOn(rel) ? this.scopes.filter((s) => s !== rel) : [...this.scopes, rel]
-        );
-      });
-      this.scopeRows.set(rel, { row, box });
-    };
+    this.scopeListEl = panel.createDiv({ cls: "lss-scope-list" });
 
-    addRow("", "全库", this.plugin.library.books.length, 0);
-    list.createDiv({ cls: "lss-scope-sep" });
-    for (const node of this.plugin.library.scopeNodes()) {
-      addRow(node.rel, node.name, node.count, node.rel.split("/").length - 1);
-    }
+    // 已选的范围：浮窗下方单独一条，摘掉某个范围也在这里
+    const picked = panel.createDiv({ cls: "lss-scope-picked" });
+    this.scopeSumEl = picked.createDiv({ cls: "lss-scope-sum" });
+    this.scopeChipsEl = picked.createDiv({ cls: "lss-chips" });
+    this.renderChips();
 
     const foot = panel.createDiv({ cls: "lss-scope-foot" });
-    foot.createSpan({ cls: "lss-scope-tip", text: "父目录含其下全部子目录" });
+    foot.createSpan({ cls: "lss-scope-tip", text: "勾选父目录，其下子目录一并计入" });
     const done = foot.createEl("button", { cls: "lss-scope-done", text: "完成" });
-    done.addEventListener("click", () => this.toggleScopePanel());
+    done.addEventListener("click", () => this.closeScopePanel());
 
-    this.applyScopeFilter();
+    this.scopeNodeCache = this.plugin.library.scopeNodes();
+    this.scopeTree = null;
+    this.renderScopeList();
+    this.syncScopeChrome();
   }
 
-  private isOn(rel: string): boolean {
-    return rel === "" ? this.scopes.length === 0 : this.scopes.includes(rel);
+  /**
+   * 目录树：默认只铺一级，点开才往下走；筛选时自动展开到命中项。
+   * 层级靠缩进 + 三角，不再把几百个目录一次摊平 —— 那样根本看不出谁属于谁。
+   */
+  private renderScopeList() {
+    const list = this.scopeListEl;
+    if (!list) return;
+    const keep = list.scrollTop;
+    list.empty();
+    this.scopeRows.clear();
+
+    const nodes = this.scopeNodeCache;
+    const { kids } = this.treeIndex();
+    const checked = this.checkedSet();
+
+    const q = this.scopeFilter.trim().toLowerCase();
+    // 命中的目录 + 它的所有上级：上级要留着，才看得出命中在哪一层
+    const shown = new Set<string>();
+    if (q) {
+      for (const n of nodes) {
+        if (!n.rel.toLowerCase().includes(q)) continue;
+        let cur = n.rel;
+        while (cur) {
+          shown.add(cur);
+          cur = this.parentOf(cur);
+        }
+      }
+    }
+
+    const addRow = (node: TreeNode, depth: number, hasKids: boolean) => {
+      const on = checked.has(node.rel);
+      const row = list.createDiv({
+        cls:
+          "lss-scope-row" +
+          (depth ? " is-child" : "") +
+          (hasKids ? " has-kids" : "") +
+          (on ? " is-checked" : ""),
+        attr: {
+          role: "checkbox",
+          "aria-checked": on ? "true" : "false",
+          tabindex: "0",
+        },
+      });
+      row.style.paddingLeft = 6 + depth * 18 + "px";
+
+      // 没子目录也留出同宽的空位，兄弟行的勾选框才对得齐
+      const caret = row.createSpan({ cls: "lss-scope-caret" });
+      if (hasKids && !q) {
+        const open = this.scopeExpanded.has(node.rel);
+        setPluginIcon(caret, open ? "chevron-down" : "chevron-right", open ? "▾" : "▸");
+        caret.setAttr("title", open ? "收起子目录" : "展开子目录");
+        caret.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (open) this.scopeExpanded.delete(node.rel);
+          else this.scopeExpanded.add(node.rel);
+          this.renderScopeList();
+        });
+      }
+
+      const box = row.createDiv({ cls: "lss-scope-box" });
+      box.setText(on ? "✓" : "");
+      row.createSpan({ cls: "lss-scope-name", text: node.name });
+      row.createSpan({ cls: "lss-scope-count", text: String(node.count) });
+      row.addEventListener("click", () => this.toggleScope(node.rel));
+      row.addEventListener("keydown", (e: KeyboardEvent) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        this.toggleScope(node.rel);
+      });
+      this.scopeRows.set(node.rel, { row, box });
+    };
+
+    const walk = (parent: string, depth: number) => {
+      for (const node of kids.get(parent) ?? []) {
+        if (q && !shown.has(node.rel)) continue;
+        const childCount = (kids.get(node.rel) ?? []).length;
+        addRow(node, depth, childCount > 0);
+        // 筛选时一律展开，命中项才露得出来
+        if (childCount && (q || this.scopeExpanded.has(node.rel))) walk(node.rel, depth + 1);
+      }
+    };
+    walk("", 0);
+
+    if (!list.children.length) {
+      list.createDiv({
+        cls: "lss-hint",
+        text: q ? `没有匹配「${this.scopeFilter.trim()}」的目录` : "书库里还没有分类目录",
+      });
+    }
+    list.scrollTop = keep;
+  }
+
+  private parentOf(rel: string): string {
+    return rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+  }
+
+  /** 目录树的父子索引（只含面板里真显示的目录）；换缓存时一起失效 */
+  private treeIndex(): { kids: Map<string, TreeNode[]>; parent: Map<string, string> } {
+    if (!this.scopeNodeCache.length) this.scopeNodeCache = this.plugin.library.scopeNodes();
+    if (this.scopeTree) return this.scopeTree;
+    const kids = new Map<string, TreeNode[]>();
+    const parent = new Map<string, string>();
+    for (const n of this.scopeNodeCache) {
+      const p = this.parentOf(n.rel);
+      parent.set(n.rel, p);
+      const arr = kids.get(p);
+      if (arr) arr.push(n);
+      else kids.set(p, [n]);
+    }
+    this.scopeTree = { kids, parent };
+    return this.scopeTree;
+  }
+
+  /** 所有下级（不含自己） */
+  private descendants(rel: string): string[] {
+    const { kids } = this.treeIndex();
+    const out: string[] = [];
+    const walk = (r: string) => {
+      for (const k of kids.get(r) ?? []) {
+        out.push(k.rel);
+        walk(k.rel);
+      }
+    };
+    walk(rel);
+    return out;
+  }
+
+  /** 真正勾上的目录：scopes 展开成子树，再把「子目录全选」的父目录回卷上来 */
+  private checkedSet(from: string[] = this.scopes): Set<string> {
+    const { kids } = this.treeIndex();
+    const on = new Set<string>();
+    const add = (rel: string) => {
+      if (on.has(rel)) return;
+      on.add(rel);
+      for (const k of kids.get(rel) ?? []) add(k.rel);
+    };
+    for (const s of from) add(s);
+    // 从深到浅回卷：子目录全勾上，父目录就算勾上
+    const byDepth = this.scopeNodeCache
+      .map((n) => ({ n, d: n.rel.split("/").length }))
+      .sort((a, b) => b.d - a.d);
+    for (const { n } of byDepth) {
+      const ks = kids.get(n.rel) ?? [];
+      if (ks.length && ks.every((k) => on.has(k.rel))) on.add(n.rel);
+    }
+    return on;
+  }
+
+  /** 反过来只留最上层：父目录勾上就不必再单列它的子目录，标签才不会炸成一片 */
+  private collapseScopes(on: Set<string>): string[] {
+    const { parent } = this.treeIndex();
+    const out: string[] = [];
+    for (const rel of on) {
+      let a = parent.get(rel) ?? "";
+      let covered = false;
+      while (a) {
+        if (on.has(a)) {
+          covered = true;
+          break;
+        }
+        a = parent.get(a) ?? "";
+      }
+      if (!covered) out.push(rel);
+    }
+    return out.sort(naturalCompare);
+  }
+
+  /**
+   * 勾一个目录＝整棵子树一起勾，取消也一样。
+   * 之后往上核对：子目录全勾上就带上父目录，缺一个就把父目录摘掉。
+   */
+  private toggleScope(rel: string) {
+    const on = this.checkedSet();
+    const off = on.has(rel);
+    const subs = this.descendants(rel);
+    for (const p of [rel, ...subs]) {
+      if (off) on.delete(p);
+      else on.add(p);
+    }
+    // 勾上父目录时顺手展开，让人看见整棵子树都跟着勾上了
+    if (!off && subs.length) this.scopeExpanded.add(rel);
+    const { kids, parent } = this.treeIndex();
+    let a = parent.get(rel) ?? "";
+    while (a) {
+      const ks = kids.get(a) ?? [];
+      if (ks.length && ks.every((k) => on.has(k.rel))) on.add(a);
+      else on.delete(a);
+      a = parent.get(a) ?? "";
+    }
+    this.commitScopes(this.collapseScopes(on));
   }
 
   private syncScopePanel() {
+    const on = this.checkedSet();
     for (const [rel, { row, box }] of this.scopeRows) {
-      const on = this.isOn(rel);
-      row.toggleClass("is-checked", on);
-      box.setText(on ? "✓" : "");
-    }
-  }
-
-  /** 筛选只影响显示：命中的目录及其匹配的上级都要留下，否则结构看不出来 */
-  private applyScopeFilter() {
-    const f = this.scopeFilter.trim().toLowerCase();
-    const rels = Array.from(this.scopeRows.keys()).filter((r) => r !== "");
-    for (const [rel, { row }] of this.scopeRows) {
-      if (!f || rel === "") {
-        row.removeClass("lsr-hidden");
-        continue;
-      }
-      const low = rel.toLowerCase();
-      const self = low.includes(f);
-      const childMatch = rels.some(
-        (r) => r !== rel && r.startsWith(rel + "/") && r.toLowerCase().includes(f)
-      );
-      if (self || childMatch) row.removeClass("lsr-hidden");
-      else row.addClass("lsr-hidden");
+      const checked = on.has(rel);
+      row.toggleClass("is-checked", checked);
+      row.setAttr("aria-checked", checked ? "true" : "false");
+      box.setText(checked ? "✓" : "");
     }
   }
 
   private commitScopes(next: string[]) {
-    const uniq = Array.from(new Set(next.filter(Boolean)));
-    this.scopes = uniq;
-    this.plugin.settings.searchScopes = uniq.slice();
+    // 存最上层：勾了父目录就不再单列子目录
+    const list = this.collapseScopes(this.checkedSet(next.filter(Boolean)));
+    this.scopes = list;
+    this.plugin.settings.searchScopes = list.slice();
     void this.plugin.saveSettings();
 
-    this.renderScopeRow();
+    this.renderChips();
+    this.syncScopeChrome();
     this.syncScopePanel();
     this.page = 1;
 
@@ -372,7 +644,7 @@ export class SearchPane {
       text: `正在检索「${q}」…（${books.length} 篇）`,
     });
     this.progressEl?.removeClass("lsr-hidden");
-    if (this.progressFill) this.progressFill.style.width = "0%";
+    if (this.progressFill) this.progressFill.style.removeProperty("width");
     this.progressLabel?.setText(`0 / ${books.length}（0%）`);
 
     const hits = await fullTextSearch(q, books, (b) => this.plugin.library.read(b), {
@@ -467,7 +739,7 @@ export class SearchPane {
       info.createSpan({ cls: "lss-results-extra", text: `${totalMentions} 处` });
     }
     if (terms.length > 1) {
-      info.createSpan({ cls: "lss-results-extra", text: `${terms.length} 个关键词` });
+      info.createSpan({ cls: "lss-results-extra", text: `${terms.length} 词` });
     }
     if (hits.length > PAGE_SIZE) {
       info.createSpan({
@@ -475,17 +747,17 @@ export class SearchPane {
         text: `${from + 1}–${Math.min(from + PAGE_SIZE, hits.length)}`,
       });
     }
-    if (hits.length >= 2000) {
-      info.createSpan({ cls: "lss-results-extra", text: "已达 2000 篇上限，建议缩小范围" });
-    }
 
-    const sortWrap = head.createDiv({ cls: "lss-sort" });
-    sortWrap.createSpan({ cls: "lss-sort-label", text: "排序" });
+    // 排序做成一小段分段控件：两个选项并排，当前项用强调色填实，一眼看出现在按什么排
+    const sortWrap = head.createDiv({
+      cls: "lss-sort",
+      attr: { role: "group", "aria-label": "排序方式" },
+    });
     const mkSort = (label: string, value: Sort, title: string) => {
       const b = sortWrap.createEl("button", {
         cls: "lss-sort-btn" + (this.sort === value ? " is-active" : ""),
         text: label,
-        attr: { title },
+        attr: { title, "aria-pressed": this.sort === value ? "true" : "false" },
       });
       b.addEventListener("click", () => {
         if (this.sort === value) return;
@@ -496,6 +768,11 @@ export class SearchPane {
     };
     mkSort("书库序", "lib", "按左侧书库的目录与书名顺序（默认）");
     mkSort("相关度", "rel", "命中处数多的排前面，同分按书库顺序");
+
+    // 到顶的提示单独占一行：挤在统计里会把这一行撑成两行
+    if (hits.length >= 2000) {
+      fixed.createDiv({ cls: "lss-results-warn", text: "已达 2000 篇上限，建议缩小检索范围" });
+    }
 
     // 翻页放在结果上方、且不随列表滚动
     if (pageCount > 1) this.renderPager(fixed, pageCount);
@@ -540,10 +817,11 @@ export class SearchPane {
   private renderPager(box: HTMLElement, pageCount: number) {
     const pager = box.createDiv({ cls: "lss-pager" });
 
-    const step = (label: string, to: number, disabled: boolean) => {
+    const step = (label: string, to: number, disabled: boolean, title: string) => {
       const b = pager.createEl("button", {
         cls: "lss-page-step" + (disabled ? " is-disabled" : ""),
         text: label,
+        attr: { type: "button", title, "aria-label": title },
       });
       if (disabled) b.setAttr("disabled", "true");
       b.addEventListener("click", () => {
@@ -552,7 +830,7 @@ export class SearchPane {
       });
     };
 
-    step("‹", this.page - 1, this.page <= 1);
+    step("‹", this.page - 1, this.page <= 1, "上一页");
 
     for (const p of this.pageWindow(pageCount)) {
       if (p === 0) {
@@ -562,11 +840,17 @@ export class SearchPane {
       const b = pager.createEl("button", {
         cls: "lss-page-btn" + (p === this.page ? " is-active" : ""),
         text: String(p),
+        attr: {
+          type: "button",
+          title: `第 ${p} 页`,
+          "aria-label": `第 ${p} 页`,
+          "aria-current": p === this.page ? "page" : "false",
+        },
       });
       b.addEventListener("click", () => this.goPage(p));
     }
 
-    step("›", this.page + 1, this.page >= pageCount);
+    step("›", this.page + 1, this.page >= pageCount, "下一页");
   }
 
   /** 页码窗口：首页、末页、当前页左右各一，其余用 0 表示省略号 */

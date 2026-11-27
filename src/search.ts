@@ -1,7 +1,7 @@
 import { BookMeta, MarkRange, SearchHit, TocEntry } from "./types";
 import { prepare } from "./markdown";
 
-const sleep = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms));
+const sleep = (ms = 0) => new Promise<void>((r) => window.setTimeout(r, ms));
 
 /** 关键词分隔：半角/全角空格、制表符、换行都算 */
 const TERM_SPLIT = /[\s\u3000]+/;
@@ -286,7 +286,7 @@ export class SearchCache {
     if (this.map.has(key)) this.map.delete(key);
     this.map.set(key, value);
     while (this.map.size > this.max) {
-      const first = this.map.keys().next().value as string | undefined;
+      const first = this.map.keys().next().value;
       if (first === undefined) break;
       this.map.delete(first);
     }

@@ -22,8 +22,9 @@ function readFlag(): boolean {
 /** 注册全局错误钩子；用 plugin.registerDomEvent 注册，卸载插件时自动解绑 */
 export function initDebug(plugin: Plugin) {
   plugin.registerDomEvent(window, "unhandledrejection", (ev: PromiseRejectionEvent) => {
-    const r: any = ev.reason;
-    dlog(`UNHANDLED REJECTION: ${r?.stack ?? r?.message ?? String(r)}`);
+    const reason: unknown = ev.reason;
+    const text = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
+    dlog(`UNHANDLED REJECTION: ${text}`);
   });
   plugin.registerDomEvent(window, "error", (ev: ErrorEvent) => {
     dlog(`WINDOW ERROR: ${ev.message} @ ${ev.filename}:${ev.lineno}`);
@@ -48,7 +49,7 @@ export function isDebugEnabled(): boolean {
 
 export function dlog(msg: string) {
   if (!enabled) return;
-  console.log("[Living Stone]", msg);
+  console.debug("[Living Stone]", msg);
 }
 
 /** 把 DOM 元素的现场概括成一行，避免日志里塞整个节点树 */

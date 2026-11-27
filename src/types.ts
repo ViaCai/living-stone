@@ -65,6 +65,9 @@ export interface SearchHit {
   matchLength: number;
 }
 
+/** 「正在阅读」书架上封面的尺寸档位 */
+export type CoverSize = "s" | "m" | "l";
+
 export interface LibrarySettings {
   /** 旧版单根目录，保留字段只为迁移；实际以 dataRoots 为准 */
   dataRoot: string;
@@ -112,6 +115,13 @@ export interface LibrarySettings {
    * 目录用「相对书库根的路径」，书用完整路径，多个书库里有同名文件时不会串台。
    */
   ignoreBooks: string[];
+  /**
+   * 「正在阅读」书架里的书（vault 相对路径，按加入顺序）。
+   * 侧栏顶部横向铺开，点封面直接翻开。
+   */
+  readingNow: string[];
+  /** 「正在阅读」封面大小：s 小 / m 中 / l 大 */
+  coverSize: CoverSize;
   /** 书库树中展开的目录 rel 列表 */
   expanded: string[];
   /** 是否已经做过一次「首次展开一级分类」，用户主动全部折叠后不再自动展开 */
@@ -126,6 +136,11 @@ export interface LibrarySettings {
   lastUpdateCheckAt: number;
   /** 用户点过「不再提醒」的版本：该版本不再自动弹出更新通知 */
   dismissedVersion: string;
+  /**
+   * 新手引导是否已经看过：首次安装自动弹一次，看完（或跳过、关掉）就置为 true。
+   * 老版本没有这个字段，onload 时按「有没有使用痕迹」判定，避免升级用户被拦一道。
+   */
+  onboardingDone: boolean;
 }
 
 export const DEFAULT_SETTINGS: LibrarySettings = {
@@ -148,6 +163,8 @@ export const DEFAULT_SETTINGS: LibrarySettings = {
   searchScopes: [],
   ignoreFolders: [],
   ignoreBooks: [],
+  readingNow: [],
+  coverSize: "m",
   expanded: [],
   treeInitialized: false,
   rootGroupsInitialized: false,
@@ -155,6 +172,7 @@ export const DEFAULT_SETTINGS: LibrarySettings = {
   lastVersion: "",
   lastUpdateCheckAt: 0,
   dismissedVersion: "",
+  onboardingDone: false,
 };
 
 /** 排版默认值（字号 px / 行距 / 段距 em）：三个 ↺ 各自回自己的默认值 */

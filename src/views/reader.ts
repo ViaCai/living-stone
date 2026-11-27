@@ -1,9 +1,11 @@
-import { ItemView, WorkspaceLeaf, MarkdownRenderer } from "obsidian";
+import { ItemView, WorkspaceLeaf, MarkdownRenderer, ViewStateResult } from "obsidian";
 import { setPluginIcon } from "../icons";
 import { BookMeta, DEFAULT_SETTINGS, TYPO_DEFAULTS, TocEntry, TypographyField } from "../types";
 import { prepare, Prepared, VERSE_RE } from "../markdown";
 import { dlog, describeEl } from "../debug";
 import { parseTerms } from "../search";
+import { attachClearButton } from "../ui";
+import { showPopup, PopupItem } from "../menu";
 import type LivingStonePlugin from "../main";
 import type { OpenOptions } from "../main";
 
@@ -11,6 +13,17 @@ export const VIEW_TYPE_READER = "living-stone-reader";
 
 /** 单篇内最多高亮多少处，防止常见字把 DOM 撑爆 */
 const MAX_MARKS = 500;
+
+/** 视图 state 是外部给的对象，只挑出我们认识的三个字段 */
+function readViewState(raw: unknown): { path?: string; query?: string; context?: string } {
+  if (!raw || typeof raw !== "object") return {};
+  const s = raw as { path?: unknown; query?: unknown; context?: unknown };
+  return {
+    path: typeof s.path === "string" ? s.path : undefined,
+    query: typeof s.query === "string" ? s.query : undefined,
+    context: typeof s.context === "string" ? s.context : undefined,
+  };
+}
 
 /** 排查期开关：在视图右下角留一个角标，用于确认「视图是否真的挂到了标签页上」 */
 /** 排查用角标；正式使用关掉，需要时改成 true（版本号自动取 manifest） */
@@ -68,7 +81,7 @@ export class ReaderView extends ItemView {
       this.render();
       dlog(`ReaderView 构造并渲染 ${describeEl(this.contentEl)}`);
     } catch (e) {
-      dlog(`ReaderView 构造期渲染失败 ${(e as Error)?.stack ?? e}`);
+      dlog(`ReaderView 构造期渲染失败 ${e instanceof Error ? e.stack : String(e)}`);
     }
   }
 
@@ -84,8 +97,8 @@ export class ReaderView extends ItemView {
     return "book-open";
   }
 
-  /** 注意是小写 onload：Obsidian 的 Component.load() 调的是 this.onload() */
-  async onload() {
+  /** 注意是小写 onload：Obsidian 的 Component.load() 调的是 this.onload()，签名要求同步返回 */
+  onload(): void {
     dlog(`onload ${describeEl(this.contentEl)}`);
     this.contentEl.addClass("lsr");
     if (!this.contentEl.querySelector(".lsr-main")) this.render();
@@ -103,8 +116,7 @@ export class ReaderView extends ItemView {
       return;
     }
     // 兜底：state 是在 setViewState 时给的，但视图延迟加载导致 setState 没跑
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const st = ((this.leaf?.getViewState?.()?.state ?? {}) as any) as { path?: string };
+    const st = readViewState(this.leaf?.getViewState?.()?.state);
     if (st.path && st.path !== this.currentBook?.path) void this.applyState(st);
   }
 
@@ -121,7 +133,7 @@ export class ReaderView extends ItemView {
   }
 
   async setState(state: unknown, result: unknown) {
-    const s = (state ?? {}) as { path?: string; query?: string; context?: string };
+    const s = readViewState(state);
     if (s.path) {
       // 视图还没 onOpen 也照样能渲染，所以这里不再等待任何信号
       const book = this.resolveBook(s.path);
@@ -135,8 +147,7 @@ export class ReaderView extends ItemView {
         }, 300);
       }
     }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await super.setState(state as any, result as any);
+    await super.setState(state, result as ViewStateResult);
   }
 
   /** 按路径取书；索引为空时顺手重建一次（重启后索引尚未就绪的兜底） */
@@ -231,11 +242,13 @@ export class ReaderView extends ItemView {
         exists: (target) => !!this.app.metadataCache.getFirstLinkpathDest(target, book.path),
       });
     } catch (e) {
-      dlog(`prepare 失败 ${(e as Error)?.stack ?? e}`);
+      dlog(`prepare 失败 ${e instanceof Error ? e.stack : String(e)}`);
       throw e;
     }
     dlog(`prepare 完成 正文 ${this.prepared.text.length} 字 / 目录 ${this.prepared.toc.length} 节`);
     this.plugin.rememberRecent(book.path);
+    // 书库侧栏的「当前这本」高亮跟着切（切书不一定触发 active-leaf-change）
+    this.plugin.markCurrentBook?.();
     this.render();
     dlog(`openBook 完成渲染 ${describeEl(this.contentEl)}`);
   }
@@ -247,16 +260,19 @@ export class ReaderView extends ItemView {
       this.renderInner();
     } catch (e) {
       // 渲染里任何异常都不能变成「一片空白」，至少把错误摊在屏幕上
-      dlog(`render 异常 ${(e as Error)?.stack ?? e}`);
+      dlog(`render 异常 ${e instanceof Error ? e.stack : String(e)}`);
       const root = this.contentEl;
       root.empty();
       const box = root.createDiv({ cls: "lsr-crash" });
       box.createDiv({ cls: "lsr-crash-title", text: "渲染出错了" });
       box.createDiv({
         cls: "lsr-crash-msg",
-        text: String((e as Error)?.message ?? e),
+        text: e instanceof Error ? e.message : String(e),
       });
-      box.createDiv({ cls: "lsr-crash-hint", text: "详情见库根的「Living Stone-调试.log」。" });
+      box.createDiv({
+        cls: "lsr-crash-hint",
+        text: "可在开发者控制台查看详细信息，或到插件设置里打开调试日志后重现一次。",
+      });
     }
     this.updateBadge();
   }
@@ -414,12 +430,13 @@ export class ReaderView extends ItemView {
     const findIcon = findWrap.createSpan({ cls: "lsr-find-icon" });
     setPluginIcon(findIcon, "search", "⌕");
     // 用 type=text 而不是 search：Obsidian 对 input[type=search] 自带描边与背景，
-    // 叠在 .lsr-find 的圆角框里就成了「两个框套在一起」。清除按钮我们不需要。
+    // 叠在 .lsr-find 的圆角框里就成了「两个框套在一起」。清空按钮用我们自己的。
     const findInput = findWrap.createEl("input", {
       cls: "lsr-find-input",
       attr: { type: "text", placeholder: "本文检索（空格分词）", spellcheck: "false" },
     });
     findInput.value = this.inQuery;
+    attachClearButton(findWrap, findInput);
     const counter = findWrap.createSpan({ cls: "lsr-find-n", text: "" });
 
     findInput.addEventListener("input", () => {
@@ -456,7 +473,9 @@ export class ReaderView extends ItemView {
       "file-text",
       "在 Obsidian 中打开原文",
       () => {
-        if (this.currentBook) this.app.workspace.openLinkText(this.currentBook.path, "", false);
+        if (this.currentBook) {
+          void this.app.workspace.openLinkText(this.currentBook.path, "", false);
+        }
       },
       "原文"
     );
@@ -490,10 +509,9 @@ export class ReaderView extends ItemView {
     const dy = anchor.getBoundingClientRect().top - topOf() - before;
     if (Math.abs(dy) < 1) return;
     // 这一下要瞬间到位，不能被 scroll-behavior: smooth 拖成动画
-    const smooth = scroller.style.scrollBehavior;
-    scroller.style.scrollBehavior = "auto";
+    scroller.addClass("lsr-instant");
     scroller.scrollTop = Math.max(0, scrollBefore + dy);
-    scroller.style.scrollBehavior = smooth;
+    scroller.removeClass("lsr-instant");
     this.layoutRail();
     this.updateStatus();
   }
@@ -719,10 +737,10 @@ export class ReaderView extends ItemView {
     const close = (ev: MouseEvent) => {
       if (!pop.contains(ev.target as Node) && !anchor.contains(ev.target as Node)) {
         pop.remove();
-        document.removeEventListener("mousedown", close);
+        activeDocument.removeEventListener("mousedown", close);
       }
     };
-    window.setTimeout(() => document.addEventListener("mousedown", close), 0);
+    window.setTimeout(() => activeDocument.addEventListener("mousedown", close), 0);
   }
 
   // ---------------------------------------------------------------- 目录
@@ -1010,10 +1028,9 @@ export class ReaderView extends ItemView {
     if (y < 0) y = this.scrollMemo.get(this.currentBook.path) ?? 0;
     const target = Math.max(0, Math.min(y, maxScroll));
     if (target > 0) {
-      const smooth = reader.style.scrollBehavior;
-      reader.style.scrollBehavior = "auto";
+      reader.addClass("lsr-instant");
       reader.scrollTop = target;
-      reader.style.scrollBehavior = smooth;
+      reader.removeClass("lsr-instant");
     }
     this.layoutRail();
     this.syncActiveFromScroll();
@@ -1104,8 +1121,7 @@ export class ReaderView extends ItemView {
       pop.style.right =
         Math.min(Math.max(8, base.right - rect.right), Math.max(8, base.width - 308)) + "px";
     } else {
-      pop.style.top = "6px";
-      pop.style.right = "8px";
+      pop.addClass("lsr-pop-pin");
     }
     const head = pop.createDiv({ cls: "lsr-hist-head" });
     head.createSpan({ text: "阅读历史" });
@@ -1119,6 +1135,8 @@ export class ReaderView extends ItemView {
     if (!history.length) {
       list.createDiv({ cls: "lsr-hist-empty", text: "还没有阅读记录" });
     }
+    // 当前在读的那本要标出来：打开历史后一眼能看出自己在哪本上
+    const currentPath = this.currentBook?.path ?? "";
     for (const rec of history.slice(0, 30)) {
       const book = this.plugin.library?.byPath?.get(rec.path);
       const title =
@@ -1135,21 +1153,88 @@ export class ReaderView extends ItemView {
             minute: "2-digit",
           })
         : "较早";
+      const isCurrent = !!currentPath && rec.path === currentPath;
       const item = list.createDiv({
-        cls: "lsr-hist-item" + (book ? "" : " is-missing"),
+        cls: "lsr-hist-item" + (book ? "" : " is-missing") + (isCurrent ? " is-current" : ""),
         attr: { title: rec.path },
       });
-      item.createDiv({ cls: "lsr-hist-title", text: title });
-      item.createDiv({
+      if (isCurrent) item.setAttr("aria-current", "true");
+      const text = item.createDiv({ cls: "lsr-hist-main" });
+      text.createDiv({ cls: "lsr-hist-title", text: title });
+      text.createDiv({
         cls: "lsr-hist-meta",
         text: `${book?.cat ?? ""} · 读到 ${pct}% · ${date}`,
       });
-      if (book) {
-        item.addEventListener("click", () => {
-          pop.remove();
-          void this.plugin.activateReader?.(book, {});
-        });
+
+      // 右侧「更多」：和书库书行同一套操作，另加「从历史中移除」
+      const moreBtn = item.createEl("button", {
+        cls: "lsr-hist-more clickable-icon",
+        attr: { "aria-label": `更多操作：${title}`, title: "更多操作" },
+      });
+      setPluginIcon(moreBtn, "more-horizontal", "⋯");
+      for (const evt of ["pointerdown", "pointerup", "click", "contextmenu"]) {
+        moreBtn.addEventListener(evt, (e: Event) => e.stopPropagation());
       }
+      moreBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        this.openHistoryMenu(moreBtn, rec.path, book, title, () => {
+          const n = pop.querySelector(".lsr-hist-n");
+          if (n) n.setText(String(this.plugin.history.length));
+          if (!this.plugin.history.length) {
+            list.empty();
+            list.createDiv({ cls: "lsr-hist-empty", text: "还没有阅读记录" });
+          } else {
+            item.remove();
+          }
+        });
+      });
+
+      if (!book) continue;
+
+      // 单击 = 在当前阅读器标签页里切过去；长按（或右键）= 另开一个标签页
+      item.setAttribute("title", "单击切换到当前标签页 · 长按在新标签页打开");
+      let timer = 0;
+      let fired = false;
+      let startX = 0;
+      let startY = 0;
+      const clearTimer = () => {
+        if (timer) window.clearTimeout(timer);
+        timer = 0;
+      };
+      const openAnother = () => {
+        fired = true;
+        pop.remove();
+        void this.plugin.openInNewTab?.(book, {});
+      };
+      item.addEventListener("pointerdown", (e) => {
+        fired = false;
+        startX = e.clientX;
+        startY = e.clientY;
+        clearTimer();
+        timer = window.setTimeout(() => {
+          timer = 0;
+          openAnother();
+        }, 450);
+      });
+      item.addEventListener("pointermove", (e) => {
+        if (timer && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) > 10) clearTimer();
+      });
+      item.addEventListener("pointerup", clearTimer);
+      item.addEventListener("pointercancel", clearTimer);
+      item.addEventListener("pointerleave", clearTimer);
+      item.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        clearTimer();
+        openAnother();
+      });
+      item.addEventListener("click", () => {
+        if (fired) {
+          fired = false;
+          return;
+        }
+        pop.remove();
+        void this.plugin.activateReader?.(book, {});
+      });
     }
 
     const foot = pop.createDiv({ cls: "lsr-hist-foot" });
@@ -1159,12 +1244,61 @@ export class ReaderView extends ItemView {
       pop.remove();
     });
     const close = (ev: MouseEvent) => {
+      // 行末「更多」的菜单挂在 body 上，点菜单里的东西不算「点外面」
+      if ((ev.target as HTMLElement | null)?.closest?.(".ls-pop")) return;
       if (!pop.contains(ev.target as Node)) {
         pop.remove();
-        document.removeEventListener("mousedown", close);
+        activeDocument.removeEventListener("mousedown", close);
       }
     };
-    window.setTimeout(() => document.addEventListener("mousedown", close), 0);
+    window.setTimeout(() => activeDocument.addEventListener("mousedown", close), 0);
+  }
+
+  /** 历史条目的「更多」：与书库书行同一套操作，多一项「从历史中移除」 */
+  private openHistoryMenu(
+    anchor: HTMLElement,
+    path: string,
+    book: BookMeta | undefined,
+    title: string,
+    forget: () => void
+  ) {
+    const inShelf = (this.plugin.settings.readingNow ?? []).includes(path);
+    const items: PopupItem[] = [];
+    if (book) {
+      items.push({
+        icon: inShelf ? "book-minus" : "book-plus",
+        label: inShelf ? "移出「正在阅读」" : "加入「正在阅读」",
+        onClick: () => void this.plugin.toggleReadingNow(path),
+      });
+      items.push({
+        icon: "share",
+        label: "分享 md 文档",
+        onClick: () => void this.plugin.shareBooks([book], title),
+      });
+      items.push({
+        icon: "external-link",
+        label: "在新标签页打开",
+        onClick: () => void this.plugin.openInNewTab(book),
+      });
+    }
+    items.push({
+      icon: "history",
+      label: "从历史中移除",
+      onClick: () => {
+        this.plugin.forgetHistory?.(path);
+        forget();
+      },
+    });
+    if (book) {
+      items.push({
+        icon: "eye-off",
+        label: "忽略这本书",
+        danger: true,
+        sep: true,
+        onClick: () => void this.plugin.addIgnoreBook(path),
+      });
+    }
+    showPopup(anchor, items, title, book?.cat || path);
   }
 
   // ---------------------------------------------------------------- 本文检索
@@ -1174,7 +1308,7 @@ export class ReaderView extends ItemView {
     for (const m of this.marks) {
       const parent = m.parentNode;
       if (!parent) continue;
-      parent.replaceChild(document.createTextNode(m.textContent ?? ""), m);
+      parent.replaceChild(activeDocument.createTextNode(m.textContent ?? ""), m);
       parent.normalize();
     }
     this.marks = [];
@@ -1194,7 +1328,7 @@ export class ReaderView extends ItemView {
 
     const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const re = new RegExp(terms.map(esc).join("|"), "gi");
-    const walker = document.createTreeWalker(this.bodyEl, NodeFilter.SHOW_TEXT, {
+    const walker = activeDocument.createTreeWalker(this.bodyEl, NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => {
         const p = node.parentElement;
         if (!p) return NodeFilter.FILTER_REJECT;
@@ -1215,7 +1349,7 @@ export class ReaderView extends ItemView {
       const text = node.nodeValue ?? "";
       if (!text) continue;
       re.lastIndex = 0;
-      const frag = document.createDocumentFragment();
+      const frag = createFragment();
       let last = 0;
       let m: RegExpExecArray | null;
       while ((m = re.exec(text)) && this.marks.length < MAX_MARKS) {
@@ -1225,16 +1359,15 @@ export class ReaderView extends ItemView {
           continue;
         }
         const idx = m.index;
-        if (idx > last) frag.appendChild(document.createTextNode(text.slice(last, idx)));
-        const mark = document.createElement("mark");
-        mark.className = "lsr-mark";
-        mark.textContent = m[0];
+        if (idx > last) frag.appendChild(activeDocument.createTextNode(text.slice(last, idx)));
+        const mark = createEl("mark", { cls: "lsr-mark", text: m[0] });
+        frag.appendChild(mark);
         frag.appendChild(mark);
         this.marks.push(mark);
         last = idx + len;
       }
       if (!frag.childNodes.length) continue; // 本节点没命中，保持原样
-      if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+      if (last < text.length) frag.appendChild(activeDocument.createTextNode(text.slice(last)));
       node.parentNode?.replaceChild(frag, node);
     }
 

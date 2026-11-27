@@ -13,11 +13,16 @@ import { SearchPane } from "../src/views/search-pane";
 import { DEFAULT_SETTINGS, TYPO_DEFAULTS } from "../src/types";
 import LivingStonePlugin from "../src/main";
 import { LibrarySettingTab } from "../src/settings";
+import { Platform, Setting } from "obsidian";
 import { buildSnippet, fullTextSearch, parseTerms, searchTitles, snippetParts } from "../src/search";
 import { prepare } from "../src/markdown";
 import { setPluginIcon } from "../src/icons";
 import { compareVersion } from "../src/update";
 import { dlog, initDebug, isDebugEnabled, setDebugEnabled } from "../src/debug";
+import { coverLink, plainPreview } from "../src/cover";
+import { crc32, zipStore } from "../src/zip";
+import { deliverFiles, packZip, safeName } from "../src/share";
+import { OnboardingModal, onboardingSeenBefore } from "../src/onboarding";
 
 declare const document: any;
 declare const window: any;
@@ -548,20 +553,21 @@ async function testMultiBookOpening() {
   });
   const a = mkLeaf("a");
   const b = mkLeaf("b");
-  real.app.workspace.activeLeaf = b;
+  let recent: unknown = b;
+  real.app.workspace.getMostRecentLeaf = () => recent;
   check("优先切到当前激活的阅读器标签", real.preferredReaderLeaf([a, b]) === b);
-  real.app.workspace.activeLeaf = null;
+  recent = null;
   real.lastReaderLeaf = a;
   check("没有激活标签时用最近阅读的那个", real.preferredReaderLeaf([a, b]) === a);
   real.lastReaderLeaf = null;
   check("兜底才是第一个标签", real.preferredReaderLeaf([a, b]) === a);
-  real.app.workspace.activeLeaf = b;
+  recent = b;
   real.app.workspace.getLeavesOfType = () => [a, b];
   check("activeReaderPath 报出当前书名", real.activeReaderPath() === "b");
 }
 
 // ============================================================ 1c. 检索范围多选
-function testScopes() {
+async function testScopes() {
   const library = mkLibrary(PATHS);
   const settings = mkSettings();
   const plugin: any = {
@@ -591,66 +597,191 @@ function testScopes() {
   document.body.appendChild(host);
   view.mount(host);
 
-  const toggle = host.querySelector(".lss-scope-toggle");
-  check("范围是一个按钮（不是单选下拉）", !!toggle && !host.querySelector("select"));
-  check("默认显示「全部」chip", (host.textContent || "").includes("全部"));
-  const panel0 = host.querySelector(".lss-scope-panel");
-  check("面板默认收起", !!panel0 && panel0.classList.contains("lsr-hidden"));
+  // 侧栏把「范围」图标按钮放在搜索框右边，再把按钮交给面板：这里用一个等价锚点
+  const anchor = document.createElement("button");
+  anchor.className = "lsb-icon-btn lsb-scope-btn";
+  const badge = document.createElement("span");
+  badge.className = "lsb-scope-badge is-empty";
+  anchor.appendChild(badge);
+  document.body.appendChild(anchor);
+  anchor.addEventListener("click", () => view.toggleScopePanel(anchor));
+  view.bindScopeButton(anchor, badge);
 
-  toggle.click();
-  const panel = host.querySelector(".lss-scope-panel");
-  check("点开在侧栏内就地展开（不再用浮层）", !panel.classList.contains("lsr-hidden"));
-  check("不再有挂在 body 上的浮层", !document.querySelector(".lss-scope-pop"));
-  const rows = Array.from(panel.querySelectorAll(".lss-scope-row")) as any[];
-  check("面板里有「全库」+ 各目录", rows.length === 1 + library.scopeNodes().length, `${rows.length}`);
+  const pop = () => document.querySelector(".lss-scope-pop") as any;
+  const rows = () => Array.from(pop().querySelectorAll(".lss-scope-row")) as any[];
+  const chipCount = () => (pop() ? pop().querySelectorAll(".lss-chip").length : 0);
 
-  const gospelRow = rows.find(
-    (r: any) => r.textContent.includes("1000福音类") && !r.textContent.includes("全库")
+  check("范围入口不再占侧栏一行", !host.querySelector(".lss-scope") && !host.querySelector(".lss-scope-panel"));
+  check("入口默认没有选中态", !anchor.classList.contains("is-active") && badge.classList.contains("is-empty"));
+  check(
+    "入口带「全库 + 篇数」的无障碍说明",
+    /全库.*\d+ 篇/.test(anchor.getAttribute("title") || ""),
+    anchor.getAttribute("title")
   );
-  gospelRow.click();
-  check("勾选后记录范围", view.scopes.length === 1, JSON.stringify(view.scopes));
-  check("勾选后该行即时变为选中态", gospelRow.classList.contains("is-checked"));
+  check("面板默认收起", !pop());
 
-  const rows2 = Array.from(panel.querySelectorAll(".lss-scope-row")) as any[];
-  rows2.find((r: any) => r.textContent.includes("01 圣经")).click();
+  anchor.click();
+  check("点按钮弹出浮窗", !!pop());
+  check("浮窗挂在 body 上（侧栏再矮也挤不掉）", pop()?.parentElement === document.body);
+  check("浮窗按按钮位置 fixed 定位", !!pop()?.style.left && !!pop()?.style.top, `${pop()?.style.left}/${pop()?.style.top}`);
+  check("打开时按钮标为展开", anchor.getAttribute("aria-expanded") === "true");
+
+  check("默认只铺一级目录", rows().length === 2, rows().map((r: any) => r.textContent.trim()).join("|"));
+  check("深层目录先收着", !(pop().textContent || "").includes("1000福音类"));
+
+  // 展开「07 书报」才露出子目录
+  const gospelParent = rows().find((r: any) => r.textContent.includes("07 书报"));
+  (gospelParent.querySelector(".lss-scope-caret") as any).click();
+  check("点三角展开子目录", (pop().textContent || "").includes("1000福音类"));
+
+  rows().find((r: any) => r.textContent.includes("1000福音类")).click();
+  check("勾选后记录范围", view.scopes.length === 1, JSON.stringify(view.scopes));
+  check(
+    "勾选后该行即时变为选中态",
+    rows().find((r: any) => r.textContent.includes("1000福音类")).classList.contains("is-checked")
+  );
+  check(
+    "浮窗下方显示已选与篇数",
+    /已选 1 个目录 · \d+ 篇/.test(pop().querySelector(".lss-scope-sum")?.textContent || ""),
+    pop().querySelector(".lss-scope-sum")?.textContent
+  );
+  check("已选范围在浮窗内、不在侧栏里", chipCount() === 1 && host.querySelectorAll(".lss-chip").length === 0);
+  check("按钮徽标显示范围数", (badge.textContent || "") === "1" && !badge.classList.contains("is-empty"));
+
+  rows().find((r: any) => r.textContent.includes("01 圣经")).click();
   check("可多选（并集）", view.scopes.length === 2, JSON.stringify(view.scopes));
   check(
     "并集篇数正确",
-    (host.textContent || "").includes(`共 ${library.booksInScopes(view.scopes).length} 篇`)
+    (pop().textContent || "").includes(`已选 2 个目录 · ${library.booksInScopes(view.scopes).length} 篇`)
   );
   check("已写入设置", JSON.stringify(plugin.settings.searchScopes) === JSON.stringify(view.scopes));
-  check("chips 显示已选的两个范围", host.querySelectorAll(".lss-chip.is-on").length === 2);
+  check("浮窗里列出两个已选范围", chipCount() === 2);
+  check("徽标跟到 2", (badge.textContent || "") === "2", badge.textContent);
 
   // 单个 chip 上的 × 可以只去掉一个范围
-  (host.querySelector(".lss-chip-x") as any).click();
+  (pop().querySelector(".lss-chip-x") as any).click();
   check("点 × 单独移除一个范围", view.scopes.length === 1, JSON.stringify(view.scopes));
 
-  // 面板里的筛选框
-  const filter = panel.querySelector(".lss-scope-filter") as any;
+  // 面板里的筛选框：只留命中项和它的上级
+  const filter = pop().querySelector(".lss-scope-filter") as any;
   filter.value = "福音";
   filter.dispatchEvent(new window.Event("input"));
-  const hidden = Array.from(panel.querySelectorAll(".lss-scope-row")).filter((r: any) =>
-    r.classList.contains("lsr-hidden")
-  );
   check(
-    "筛选把不相关的目录藏起来",
-    hidden.length > 0 && hidden.every((r: any) => !r.textContent.includes("福音")),
-    hidden.map((r: any) => r.textContent.trim()).join("|")
+    "筛选只留命中项与上级",
+    (pop().textContent || "").includes("1000福音类") &&
+      !(pop().textContent || "").includes("2000造就类") &&
+      (pop().textContent || "").includes("07 书报"),
+    pop().textContent.trim()
   );
   filter.value = "";
   filter.dispatchEvent(new window.Event("input"));
+  check("清空筛选后恢复原样", (pop().textContent || "").includes("2000造就类"));
+
+  // 顶部的「全库」把范围清空
+  (pop().querySelector(".lss-scope-reset") as any).click();
+  check("「全库」清空范围", view.scopes.length === 0);
   check(
-    "清空筛选后全部恢复",
-    Array.from(panel.querySelectorAll(".lss-scope-row")).every(
-      (r: any) => !r.classList.contains("lsr-hidden")
-    )
+    "清空后浮窗回到全库、徽标收起",
+    chipCount() === 0 &&
+      /^全库 · \d+ 篇$/.test(pop().querySelector(".lss-scope-sum")?.textContent || "") &&
+      badge.classList.contains("is-empty")
   );
 
-  // 全库按钮清空
-  (panel.querySelector(".lss-scope-reset") as any).click();
-  check("「全库」清空范围", view.scopes.length === 0);
-}
+  // 已选范围排在目录树下方、页脚上方
+  const order = Array.from(pop().children).map((el: any) => (el.className || "").split(" ")[0]);
+  check(
+    "已选范围在浮窗列表下方",
+    order.indexOf("lss-scope-picked") > order.indexOf("lss-scope-list") &&
+      order.indexOf("lss-scope-picked") < order.indexOf("lss-scope-foot"),
+    order.join("|")
+  );
 
+  // 再点一次按钮收起浮窗
+  anchor.click();
+  check("再点按钮收起浮窗", !pop());
+  check("收起后按钮标为关闭", anchor.getAttribute("aria-expanded") === "false");
+
+  // 每次打开都从一级重新收起
+  anchor.click();
+  check("每次打开自动折叠所有选项", !(pop().textContent || "").includes("1000福音类"));
+  check("折叠后只剩一级目录", rows().length === 2, rows().map((r: any) => r.textContent.trim()).join("|"));
+
+  // 勾父目录＝整棵子树一起勾
+  const bibleRow = () => rows().find((r: any) => r.textContent.includes("01 圣经"));
+  bibleRow().click();
+  check("勾父目录存成最上层范围", JSON.stringify(view.scopes) === JSON.stringify(["01 圣经"]), JSON.stringify(view.scopes));
+  check("父目录呈现选中态", bibleRow().classList.contains("is-checked"));
+  check("徽标只算最上层目录", (badge.textContent || "") === "1" && chipCount() === 1);
+
+  // 展开后子目录跟着勾上
+  (bibleRow().querySelector(".lss-scope-caret") as any).click();
+  const childRows = () => rows().filter((r: any) => /和合本圣经|恢复本圣经/.test(r.textContent));
+  check("子目录跟着勾上", childRows().length === 2 && childRows().every((r: any) => r.classList.contains("is-checked")));
+
+  // 子目录缺一个 → 父目录自动取消勾选
+  rows().find((r: any) => r.textContent.includes("恢复本圣经")).click();
+  check(
+    "子目录没全选时父目录自动取消",
+    JSON.stringify(view.scopes) === JSON.stringify(["01 圣经/和合本圣经"]),
+    JSON.stringify(view.scopes)
+  );
+  check("父目录不再高亮", !rows().find((r: any) => r.textContent.includes("01 圣经")).classList.contains("is-checked"));
+
+  // 子目录全勾上 → 父目录自动勾上
+  rows().find((r: any) => r.textContent.includes("恢复本圣经")).click();
+  check("子目录全部勾上时父目录自动勾上", JSON.stringify(view.scopes) === JSON.stringify(["01 圣经"]), JSON.stringify(view.scopes));
+
+  // 取消父目录 → 子目录一起取消
+  rows().find((r: any) => r.textContent.includes("01 圣经")).click();
+  check("取消父目录时子目录一起取消", view.scopes.length === 0, JSON.stringify(view.scopes));
+  check(
+    "子行也不再高亮",
+    rows().filter((r: any) => /和合本圣经|恢复本圣经/.test(r.textContent)).every((r: any) => !r.classList.contains("is-checked"))
+  );
+
+  // 点浮窗以外 → 关闭（监听器是延后挂的，等这一拍）
+  await new Promise((r) => setTimeout(r, 0));
+  anchor.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true }));
+  check("点按钮本身不会先被「点外面」关掉", !!pop());
+  document.body.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true }));
+  check("点浮窗以外的区域关闭浮窗", !pop());
+
+  // Esc 同样关掉
+  anchor.click();
+  check("重新打开", !!pop());
+  await new Promise((r) => setTimeout(r, 0));
+  activeDocument.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  check("按 Esc 关闭浮窗", !pop());
+
+  // 手机横屏那种矮窗口：按钮上下都放不下 200px 时，改成撑满窗口的浮层，绝不越出窗口底边
+  const vhOwn = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  anchor.getBoundingClientRect = () =>
+    ({ top: 170, bottom: 200, left: 0, right: 300, width: 300, height: 30, x: 0, y: 0 }) as any;
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
+  anchor.click();
+  check("矮窗口里改用撑满窗口的浮层", pop()?.classList.contains("is-sheet"), pop()?.className);
+  check(
+    "浮层高度不超过窗口（上下各留 8px）",
+    parseFloat(pop()?.style.maxHeight || "0") === 344,
+    pop()?.style.maxHeight
+  );
+  check("浮层顶边贴住 8px", pop()?.style.top === "8px", pop()?.style.top);
+  anchor.click();
+
+  // 窗口够高时回到「贴着按钮」的形态
+  delete (anchor as any).getBoundingClientRect;
+  if (vhOwn) Object.defineProperty(window, "innerHeight", vhOwn);
+  else delete (window as any).innerHeight;
+  anchor.click();
+  check("窗口够高时不铺满窗口", !pop()?.classList.contains("is-sheet"));
+  check("窗口够高时最高 520px", parseFloat(pop()?.style.maxHeight || "0") === 520, pop()?.style.maxHeight);
+  anchor.click();
+
+  view.unmount();
+  check("面板卸载时不会把浮窗留在 body 上", !pop());
+  document.body.removeChild(anchor);
+  host.remove();
+}
 
 // ============================================================ 1c-2. 左侧栏的两个子分页
 async function testSidebarSearch() {
@@ -679,6 +810,20 @@ async function testSidebarSearch() {
   check("整页只有一个输入框", view.contentEl.querySelectorAll(".lsb-filter-input").length === 1);
 
   const input = q(".lsb-search .lsb-filter-input");
+  const clearBtn = q(".lsb-search .ls-input-clear");
+  check("搜索框带一键清空按钮", !!clearBtn);
+  check("空搜索框时清空按钮不显示", !clearBtn?.classList.contains("is-shown"));
+  // 「清空」是绝对定位在输入框里的，所以输入框得单独包一层
+  check(
+    "清空按钮定位在输入框这一层",
+    clearBtn?.parentElement?.classList.contains("lsb-search-field")
+  );
+
+  const scopeBtn = q(".lsb-search .lsb-scope-btn");
+  check("范围入口在搜索框右边", !!scopeBtn && scopeBtn.previousElementSibling?.classList.contains("lsb-search-field"));
+  check("范围入口只用符号、不写文字", (scopeBtn?.textContent || "").trim() === "", JSON.stringify(scopeBtn?.textContent));
+  check("书库页不显示范围入口", scopeBtn?.classList.contains("lsr-hidden"));
+
   // 书库页打字只筛书名，不触发全文检索
   input.value = "罗马";
   input.dispatchEvent(new window.Event("input"));
@@ -692,6 +837,17 @@ async function testSidebarSearch() {
   check("搜索页没有「全文 / 书名」分段按钮", !q(".lss-seg"));
   check("搜索页输入框占位是检索正文", input.placeholder.includes("检索正文"), input.placeholder);
   check("搜索页不复用书库的筛选词", input.value === "", JSON.stringify(input.value));
+  check("搜索页显示范围入口", !scopeBtn?.classList.contains("lsr-hidden"));
+
+  // 点范围入口 → 浮窗挂在 body 上，点外面关闭
+  (scopeBtn as any).click();
+  const pop = () => document.querySelector(".lss-scope-pop") as any;
+  check("点范围入口弹出浮窗", !!pop());
+  check("浮窗不在侧栏内容里", !view.contentEl.querySelector(".lss-scope-pop"));
+  await new Promise((r) => setTimeout(r, 0));
+  document.body.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true }));
+  check("点浮窗以外关闭", !pop());
+  check("浮窗关掉后范围入口仍在原位", !!q(".lsb-search .lsb-scope-btn"));
 
   // 搜索页：输入 + 回车即全文检索
   input.value = "神";
@@ -732,6 +888,17 @@ async function testSidebarSearch() {
   // Esc 直接回书库
   input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
   check("搜索页按 Esc 回书库", tabs[0].classList.contains("is-active") && !!q(".lsb-tree"));
+
+  // 一键清空：有内容才亮，点一下清空并让目录回到全量
+  check("有筛选词时清空按钮亮起", clearBtn.classList.contains("is-shown"));
+  clearBtn.click();
+  check("点清空后输入框为空", input.value === "", JSON.stringify(input.value));
+  check("点清空后清空按钮隐藏", !clearBtn.classList.contains("is-shown"));
+  check(
+    "点清空后目录恢复全量",
+    ["书报", "圣经"].every((t) => (q(".lsb-tree")?.textContent || "").includes(t)),
+    (q(".lsb-tree")?.textContent || "").slice(0, 40)
+  );
 }
 
 // ============================================================ 1d. 启动扫描：半截结果不能覆盖缓存
@@ -928,9 +1095,23 @@ async function testIgnoreFolders() {
       (r: any) => (r.querySelector(".lsb-dir-name")?.textContent || "") === name
     );
   const catRow = findDir("07 书报");
-  check("目录行带忽略按钮", !!catRow?.querySelector(".lsb-dir-ignore"));
+  check("目录行带更多按钮", !!catRow?.querySelector(".lsb-dir-more"));
 
-  (catRow.querySelector(".lsb-dir-ignore") as any).click();
+  catRow.querySelector(".lsb-dir-more").click();
+  const catMenu = document.querySelector(".ls-pop");
+  check("目录行的更多菜单有整包分享与忽略", !!catMenu &&
+    (catMenu.textContent || "").includes("分享整个分类") &&
+    (catMenu.textContent || "").includes("忽略此文件夹"), catMenu?.textContent ?? "无菜单");
+  check(
+    "分类也能一次加入正在阅读",
+    (catMenu?.textContent || "").includes("加入「正在阅读」"),
+    catMenu?.textContent ?? ""
+  );
+  (
+    Array.from(catMenu.querySelectorAll(".ls-pop-item")).find((i: any) =>
+      (i.textContent || "").includes("忽略此文件夹")
+    ) as any
+  ).click();
   await waitUntil(() => ui.plugin.settings.ignoreFolders.length === 1);
   check(
     "点忽略写入设置",
@@ -1054,18 +1235,26 @@ async function testIgnoreBooks() {
       (r: any) => (r.querySelector(".lsb-book-title")?.textContent || "") === title
     );
   const targetRow = rowOf("03利未记");
-  check("书行带单本忽略按钮", !!targetRow?.querySelector(".lsb-book-ignore"));
+  const bookMore = targetRow?.querySelector(".lsb-book-more");
+  check("书行带更多按钮", !!bookMore);
+  check("书行更多按钮用 ⋯ 图标", !!bookMore?.querySelector("svg"));
+
+  bookMore.click();
+  const bookMenu = document.querySelector(".ls-pop");
   check(
-    "书行忽略按钮与目录行同一套样式",
-    targetRow?.querySelector(".lsb-book-ignore")?.classList.contains("lsb-dir-ignore") === true
+    "书行更多菜单含加入正在阅读 / 分享 / 忽略",
+    ["正在阅读", "分享 md 文档", "忽略这本书"].every((t) =>
+      (bookMenu?.textContent || "").includes(t)
+    ),
+    bookMenu?.textContent ?? "无菜单"
   );
-  check(
-    "书行忽略按钮用原生 eye-off 图标",
-    !!targetRow?.querySelector(".lsb-book-ignore svg")
-  );
-  (targetRow.querySelector(".lsb-book-ignore") as any).click();
+  (
+    Array.from(bookMenu.querySelectorAll(".ls-pop-item")).find((i: any) =>
+      (i.textContent || "").includes("忽略这本书")
+    ) as any
+  ).click();
   await waitUntil(() => ui.plugin.settings.ignoreBooks.length === 1);
-  check("点单本忽略写入设置", ui.plugin.settings.ignoreBooks[0] === target, ui.plugin.settings.ignoreBooks[0]);
+  check("菜单里的忽略会写进设置", ui.plugin.settings.ignoreBooks[0] === target, ui.plugin.settings.ignoreBooks[0]);
   check("点忽略不会打开书", ui.plugin.opened === null && ui.plugin.newTabOpened === null);
   check("侧栏里这本书消失", !rowOf("03利未记"));
   check(
@@ -1205,12 +1394,19 @@ async function testEmptyDirs() {
   check("空文件夹带 is-empty 标记", !!emptyRow && emptyRow.classList.contains("lsb-dir-empty"));
   check("空文件夹数量显示 0", emptyRow?.querySelector(".lsb-count")?.textContent === "0");
   check("空文件夹没有展开箭头", !!emptyRow && !emptyRow.querySelector(".lsb-caret"));
-  check("空文件夹带隐藏按钮", !!emptyRow?.querySelector(".lsb-dir-ignore"));
+  check("空文件夹带更多按钮", !!emptyRow?.querySelector(".lsb-dir-more"));
   (emptyRow as any).click();
   check("点空文件夹不会展开出内容", !!emptyRow && !emptyRow.classList.contains("is-open"));
 
   // 隐藏空文件夹 → 进忽略清单；恢复后重新出现
-  (emptyRow.querySelector(".lsb-dir-ignore") as any).click();
+  emptyRow.querySelector(".lsb-dir-more").click();
+  const emptyMenu = document.querySelector(".ls-pop");
+  check("空文件夹的菜单只有隐藏", (emptyMenu?.textContent || "").includes("隐藏这个空文件夹"));
+  (
+    Array.from(emptyMenu.querySelectorAll(".ls-pop-item")).find((i: any) =>
+      (i.textContent || "").includes("隐藏")
+    ) as any
+  ).click();
   await waitUntil(() => ui.plugin.settings.ignoreFolders.includes("05 领域/空目录"));
   check("空文件夹可隐藏", ui.plugin.settings.ignoreFolders.includes("05 领域/空目录"));
   const goneRow = (Array.from(view.contentEl.querySelectorAll(".lsb-dir")) as any[]).find(
@@ -1265,14 +1461,65 @@ async function testLibPanel() {
   (document.body as any).appendChild(view.contentEl);
   await view.onOpen();
 
+  // 别的用例可能留下就地补全列表，这里记个基线只比增量
+  const baseSug = document.body.querySelectorAll(".ls-path-ac").length;
   const btn = view.contentEl.querySelector(".lsb-lib-btn") as any;
   check("侧栏头有书库设置按钮", !!btn);
   btn.click();
-  check("点开后出现书库管理面板", !!view.contentEl.querySelector(".lsb-libpanel"));
-  const panel = () => view.contentEl.querySelector(".lsb-libpanel") as any;
+  check("点开后出现书库管理面板", !!document.querySelector(".lsb-libpanel"));
+  const panel = () => document.querySelector(".lsb-libpanel") as any;
+  check("面板挂在 body 上（浮窗，不占侧栏高度）", panel()?.parentElement === document.body);
+  check("侧栏里不再内联这块面板", !view.contentEl.querySelector(".lsb-libpanel"));
+  check("浮窗按齿轮位置 fixed 定位", !!panel()?.style.left && !!panel()?.style.top, `${panel()?.style.left}/${panel()?.style.top}`);
   check("面板列出当前书库", panel().querySelectorAll(".lsb-libpanel-row").length === 1);
   check("面板有完整设置入口", (panel().textContent || "").includes("完整设置"));
   check("第一个书库不能上移", panel().querySelector(".lsb-libpanel-btn").disabled === true);
+
+  // 路径补全：聚焦即列出库内目录，输入即过滤，选中填进输入框
+  const sugField = panel().querySelector(".lsb-libpanel-add-field") as any;
+  const sugInput = sugField.querySelector("input") as any;
+  // 侧栏面板会裁切，补全列表浮在 body 上，取最后一个（同一次测试里可能建过多次面板）
+  const sugBox = () => (Array.from(document.body.querySelectorAll(".ls-path-ac")) as any[]).pop();
+  const sugTexts = () => Array.from(sugBox().querySelectorAll(".ls-path-ac-path")).map((e: any) => e.textContent);
+  sugInput.dispatchEvent(new window.Event("focus"));
+  check(
+    "聚焦路径框就列出库内目录",
+    !sugBox().classList.contains("lsr-hidden") &&
+      sugBox().classList.contains("is-floating") &&
+      sugTexts().includes("书库/07 书报/1000福音类"),
+    sugTexts().join("|")
+  );
+  check(
+    "补全项带篇数 / 已添加标记",
+    Array.from(sugBox().querySelectorAll(".ls-path-ac-count")).some((e: any) =>
+      /篇|已添加/.test(e.textContent || "")
+    )
+  );
+  sugInput.value = "福音";
+  sugInput.dispatchEvent(new window.Event("input"));
+  check(
+    "输入关键字过滤补全项",
+    sugTexts().length === 1 && sugTexts()[0] === "书库/07 书报/1000福音类",
+    sugTexts().join("|")
+  );
+  (sugBox().querySelector(".ls-path-ac-item") as any).dispatchEvent(
+    new window.Event("mousedown", { bubbles: true, cancelable: true })
+  );
+  check("点补全项填入路径", sugInput.value === "书库/07 书报/1000福音类", sugInput.value);
+  check("选完自动收起补全列表", sugBox().classList.contains("lsr-hidden"));
+
+  // 键盘：↓ 选中、Enter 填入，且不会顺手把书库提交出去
+  sugInput.value = "";
+  sugInput.dispatchEvent(new window.Event("focus"));
+  const sugKey = (k: string) => {
+    const e = new window.Event("keydown", { bubbles: true, cancelable: true }) as any;
+    e.key = k;
+    sugInput.dispatchEvent(e);
+  };
+  sugKey("ArrowDown");
+  sugKey("Enter");
+  check("键盘也能选中补全项", sugInput.value.startsWith("书库/"), sugInput.value);
+  check("回车只填路径、不误提交", ui.plugin.settings.dataRoots.length === 1);
 
   // 改名
   const nameInput = panel().querySelector(".lsb-libpanel-name") as any;
@@ -1322,13 +1569,83 @@ async function testLibPanel() {
 
   // 关闭
   (panel().querySelector(".lsb-libpanel-close") as any).click();
-  check("关闭按钮收起面板", !view.contentEl.querySelector(".lsb-libpanel"));
+  check("关闭按钮收起面板", !document.querySelector(".lsb-libpanel"));
+
   check("关闭后书库设置按钮不再高亮", !view.contentEl.querySelector(".lsb-lib-btn.is-active"));
+
+  // 设置入口只要一个齿轮：带 clickable-icon，才不会套上 Obsidian 的按钮方框（iPad 上也被挤掉）
+  const libBtn = view.contentEl.querySelector(".lsb-lib-btn") as any;
+  check("书库设置按钮是纯图标", !!libBtn && libBtn.classList.contains("clickable-icon"));
+  check(
+    "书库设置按钮里不显示文字",
+    !!libBtn && (!!libBtn.querySelector("svg") || libBtn.textContent === "⚙"),
+    libBtn?.textContent
+  );
+
+  // 浮窗行为：点外面 / Esc 关闭、点补全列表不算外面、矮窗口撑满
+  libBtn.click();
+  check("再点齿轮能重新打开面板", !!document.querySelector(".lsb-libpanel"));
+
+  await new Promise((r) => setTimeout(r, 0));
+  document.body.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true }));
+  check("点面板以外的区域关闭面板", !document.querySelector(".lsb-libpanel"));
+
+  check(
+    "关闭面板时路径补全浮层一起撤掉",
+    document.body.querySelectorAll(".ls-path-ac").length === baseSug,
+    `${document.body.querySelectorAll(".ls-path-ac").length} / 基线 ${baseSug}`
+  );
+
+  libBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  activeDocument.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  check("按 Esc 关闭书库面板", !document.querySelector(".lsb-libpanel"));
+
+  // 补全列表挂在 body 上，但它是面板的一部分：点它不该把面板关掉
+  libBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  const addInput = document.querySelector(".lsb-libpanel-add-path") as any;
+  addInput.dispatchEvent(new window.Event("focus"));
+  const sug = () => (Array.from(document.body.querySelectorAll(".ls-path-ac.is-floating")) as any[]).pop();
+  sug().dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true }));
+  check("点路径补全列表不会关掉面板", !!document.querySelector(".lsb-libpanel"));
+
+  // 手机横屏：按钮上下都放不下 200px 时改成撑满窗口的浮层
+  const vhOwn = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  libBtn.getBoundingClientRect = () =>
+    ({ top: 160, bottom: 188, left: 200, right: 228, width: 28, height: 28, x: 200, y: 160 }) as any;
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
+  const popup = () => document.querySelector(".lsb-libpanel") as any;
+  // 重新按新尺寸贴一次：改窗口大小会触发 reposition
+  window.dispatchEvent(new window.Event("resize"));
+  check("矮窗口里书库面板改成撑满窗口", popup()?.classList.contains("is-sheet"), popup()?.className);
+  check(
+    "书库面板高度不超过窗口（上下各留 8px）",
+    parseFloat(popup()?.style.maxHeight || "0") === 344,
+    popup()?.style.maxHeight
+  );
+  delete (libBtn as any).getBoundingClientRect;
+  if (vhOwn) Object.defineProperty(window, "innerHeight", vhOwn);
+  else delete (window as any).innerHeight;
+  (popup().querySelector(".lsb-libpanel-close") as any).click();
+  check("矮窗口下面板也能正常关掉", !document.querySelector(".lsb-libpanel"));
+
+  // 加入/移出「正在阅读」会整块重绘，不该把书库滚回顶部
+  const tree = view.contentEl.querySelector(".lsb-tree") as any;
+  tree.scrollTop = 123;
+  view.refresh();
+  const tree2 = view.contentEl.querySelector(".lsb-tree") as any;
+  check("重绘保留书库滚动位置", tree2.scrollTop === 123, String(tree2.scrollTop));
+
+  // 视图关闭：挂在 body 上的浮窗不随 contentEl 清掉，得自己收
+  libBtn.click();
+  check("关闭前面板还在", !!document.querySelector(".lsb-libpanel"));
+  await view.onClose();
+  check("视图关闭时收掉书库浮窗", !document.querySelector(".lsb-libpanel"));
 }
 
 // ============================================================ 1h. 书报文档说明与更新
-function settingByName(tab: any, name: string) {
-  return (Array.from(tab.containerEl.querySelectorAll(".setting-item")) as any[]).find(
+function settingByName(tab: any, name: string) {  return (Array.from(tab.containerEl.querySelectorAll(".setting-item")) as any[]).find(
     (s: any) => (s.querySelector(".setting-item-name")?.textContent || "").trim() === name
   );
 }
@@ -1336,6 +1653,10 @@ function settingByName(tab: any, name: string) {
 function testDocBannerAndUpdateSettings() {
   const plugin: any = mkIgnorePlugin(PATHS).plugin;
   plugin.manifest = { id: "living-stone", version: "1.1.0" };
+  let onboardCalls = 0;
+  plugin.showOnboarding = () => {
+    onboardCalls++;
+  };
   const tab: any = new LibrarySettingTab(
     { workspace: { getLeavesOfType: () => [] } } as any,
     plugin
@@ -1352,6 +1673,16 @@ function testDocBannerAndUpdateSettings() {
   );
   check("提供「复制群号」按钮", btns.includes("复制群号 1128049033"), btns.join("|"));
   check("提供「MD文档制作说明」按钮", btns.includes("MD文档制作说明"), btns.join("|"));
+
+  // 新手引导入口：设置页自己也得能重新打开
+  const onboardRow = settingByName(tab, "新手引导");
+  check("设置页顶部有新手引导入口", !!onboardRow);
+  const onboardBtn = (Array.from(onboardRow?.querySelectorAll("button") || []) as any[]).find(
+    (b: any) => b.textContent === "查看新手引导"
+  );
+  check("新手引导行带「查看新手引导」按钮", !!onboardBtn);
+  onboardBtn?.click();
+  check("点按钮能重新打开引导", onboardCalls === 1, String(onboardCalls));
 
   (global as any).__modals = [];
   const guideBtn = (Array.from(banner?.querySelectorAll("button") || []) as any[]).find(
@@ -1520,10 +1851,11 @@ async function testUpdateFlow() {
     (m1?.contentEl?.textContent || "").includes("这条来自远端日志"),
     m1?.contentEl?.textContent || ""
   );
-  const dlBtn = (Array.from(m1?.contentEl?.querySelectorAll("button") || []) as any[]).find(
-    (b: any) => b.textContent === "前往下载"
+  const updBtns = (Array.from(m1?.contentEl?.querySelectorAll("button") || []) as any[]).map(
+    (b: any) => b.textContent
   );
-  check("更新说明里提供「前往下载」", !!dlBtn);
+  check("更新说明里能直接更新", updBtns.includes("立即更新"), updBtns.join("|"));
+  check("更新说明里保留 Release 页面入口", updBtns.includes("打开 Release 页面"), updBtns.join("|"));
   m1?.close();
 
   // ---- 自动检查：右上角通知，且「不再提醒」会记住版本
@@ -1591,8 +1923,9 @@ async function testDebugLogOff() {
   check("初始化注册了两个全局错误钩子", hooked === 2, String(hooked));
 
   const logs: string[] = [];
-  const origLog = console.log;
-  console.log = (...a: any[]) => {
+  // dlog 走 console.debug（审核允许 debug，不允许 log）
+  const origDebug = console.debug;
+  console.debug = (...a: unknown[]) => {
     logs.push(a.map(String).join(" "));
   };
   try {
@@ -1607,7 +1940,7 @@ async function testDebugLogOff() {
     dlog("再次关闭后无输出");
     check("再次关闭后 dlog 不输出", !logs.join("|").includes("再次关闭后无输出"), logs.join("|"));
   } finally {
-    console.log = origLog;
+    console.debug = origDebug;
   }
 }
 
@@ -1671,6 +2004,18 @@ async function testReaderLayout() {
     !!findInput && findInput.getAttribute("type") === "text",
     findInput?.getAttribute("type") ?? "未找到"
   );
+
+  // 一键清空：输入后亮起，点一下把检索词与高亮一起清掉
+  const findClear = view.contentEl.querySelector(".lsr-find .ls-input-clear") as any;
+  check("本文检索框带清空按钮（默认隐藏）", !!findClear && !findClear.classList.contains("is-shown"));
+  findInput.value = "神";
+  findInput.dispatchEvent(new window.Event("input"));
+  check("输入检索词后清空按钮亮起", findClear.classList.contains("is-shown"));
+  check("检索词命中正文", view.contentEl.querySelectorAll("mark.lsr-mark").length > 0);
+  findClear.click();
+  check("点清空后检索词为空", findInput.value === "", findInput.value);
+  check("点清空后按钮隐藏", !findClear.classList.contains("is-shown"));
+  check("点清空后高亮被清除", view.contentEl.querySelectorAll("mark.lsr-mark").length === 0);
 
   view.openLayoutPanel(btnByLabel("阅读设置"));
   const popText = (view.contentEl.querySelector(".lsr-pop") as any)?.textContent || "";
@@ -2225,6 +2570,9 @@ async function testReadingFeatures() {
     activateReader(b: any) {
       this.opened = b;
     },
+    openInNewTab(b: any) {
+      this.newTabOpened = b;
+    },
     saveSettings: async () => {},
     bumpFont: () => {},
     bumpLineHeight: () => {},
@@ -2427,12 +2775,58 @@ async function testReadingFeatures() {
   check("历史显示阅读百分比", (pop?.textContent || "").includes("读到 50%"), pop?.textContent);
   const items = Array.from(pop.querySelectorAll(".lsr-hist-item")) as any[];
   check("历史条目数量正确", items.length === 2, String(items.length));
+  check(
+    "历史里只标出当前在读的那本",
+    items.filter((i) => i.classList.contains("is-current")).length === 1 &&
+      items[0].classList.contains("is-current"),
+    items.map((i) => i.className).join(" | ")
+  );
   items[1].click();
   check("点历史条目会打开对应书", plugin.opened?.path === other.path);
+
+  // 长按（桌面等价于右键）另开一个标签页
+  items[1].dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  check("长按/右键历史条目在新标签页打开", plugin.newTabOpened?.path === other.path);
 
   view.showHistory();
   (view.contentEl.querySelector(".lsr-hist-clear") as any).click();
   check("清空历史生效", plugin.history.length === 0);
+
+  // 历史条目行末的「更多」：和书库书行用的是同一套操作
+  plugin.history = [
+    { path: book.path, at: Date.now(), scroll: 0, maxScroll: 10, heading: "", headingDy: 0 },
+    { path: other.path, at: Date.now(), scroll: 0, maxScroll: 10, heading: "", headingDy: 0 },
+  ];
+  view.showHistory();
+  const histPop: any = view.contentEl.querySelector(".lsr-hist");
+  const histItems = Array.from(histPop.querySelectorAll(".lsr-hist-item")) as any[];
+  check(
+    "历史每条都有更多按钮",
+    histItems.length === 2 && histItems.every((i) => !!i.querySelector(".lsr-hist-more")),
+    String(histItems.length)
+  );
+  check(
+    "更多按钮没有把书名和进度挤掉",
+    !!histItems[0].querySelector(".lsr-hist-title") && !!histItems[0].querySelector(".lsr-hist-meta")
+  );
+  plugin.forgetHistory = (p: string) => {
+    plugin.history = plugin.history.filter((r: any) => r.path !== p);
+  };
+  (histItems[1].querySelector(".lsr-hist-more") as any).click();
+  const histMenu: any = document.querySelector(".ls-pop");
+  check("历史更多菜单可以分享", (histMenu?.textContent || "").includes("分享 md 文档"), histMenu?.textContent);
+  check(
+    "历史更多菜单有「从历史中移除」",
+    (histMenu?.textContent || "").includes("从历史中移除"),
+    histMenu?.textContent
+  );
+  const forgetItem = (Array.from(histMenu.querySelectorAll(".ls-pop-item")) as any[]).find((i: any) =>
+    (i.textContent || "").includes("从历史中移除")
+  ) as any;
+  forgetItem.click();
+  check("移除后历史记录少一条", plugin.history.length === 1 && plugin.history[0].path === book.path);
+  check("移除后列表里也删掉这一行", histPop.querySelectorAll(".lsr-hist-item").length === 1);
+  histPop.remove();
 
   // 插件侧的记录模型（真实方法）与样式
   const p: any = Object.create(LivingStonePlugin.prototype);
@@ -2444,6 +2838,15 @@ async function testReadingFeatures() {
   p.rememberRecent("y.md");
   check("插件按路径回读进度", p.getReading("x.md").scroll === 10);
   check("最近阅读置顶", p.history[0].path === "y.md");
+  p.rememberReading("z.md", {});
+  const beforeAt = p.getReading("x.md").at;
+  p.rememberRecent("x.md");
+  check(
+    "从历史点开旧书不会把条目顶到第一",
+    p.history.map((r: any) => r.path).join(",") === "z.md,y.md,x.md",
+    p.history.map((r: any) => r.path).join(",")
+  );
+  check("点开旧书不改它的「上次阅读」时间", p.getReading("x.md").at === beforeAt);
   p.clearHistory();
   check("插件可清空历史", p.history.length === 0);
 
@@ -2465,6 +2868,260 @@ async function testReadingFeatures() {
       !css.includes(".ls-tablet") &&
       css.includes(".ls-icon-fallback")
   );
+}
+
+
+// ============================================================ 4b. 书库里的「当前这本」
+async function testCurrentBookMark() {
+  const ui = mkIgnorePlugin(PATHS);
+  const view: any = new LibrarySidebarView({ app: ui.app } as any, ui.plugin);
+  ui.attach(view);
+  (document.body as any).appendChild(view.contentEl);
+  await view.onOpen();
+
+  // 用「筛选书名」的平铺列表，一次拿到多行，不用逐层展开目录
+  view.libFilter = "0";
+  view.render();
+
+  const rows = Array.from(view.contentEl.querySelectorAll(".lsb-book[data-path]")) as any[];
+  check("书行带 data-path", rows.length >= 2, String(rows.length));
+  const first = rows[0].getAttribute("data-path");
+  const second = rows[1].getAttribute("data-path");
+
+  ui.plugin.activeReaderPath = () => first;
+  view.syncCurrent();
+  check(
+    "当前这本在书库里高亮",
+    rows[0].classList.contains("is-current") && !rows[1].classList.contains("is-current")
+  );
+  check("高亮行标了 aria-current", rows[0].getAttribute("aria-current") === "true");
+
+  ui.plugin.activeReaderPath = () => second;
+  view.syncCurrent();
+  check(
+    "切书后高亮跟着走",
+    !rows[0].classList.contains("is-current") && rows[1].classList.contains("is-current")
+  );
+  check(
+    "只切 class，没有重绘整棵树",
+    view.contentEl.querySelectorAll(".lsb-book[data-path]")[0] === rows[0]
+  );
+
+  ui.plugin.activeReaderPath = () => "";
+  view.syncCurrent();
+  check(
+    "没有在读的书时谁都不要高亮",
+    rows.every((r: any) => !r.classList.contains("is-current") && !r.getAttribute("aria-current"))
+  );
+
+  const css = fs.readFileSync("styles.css", "utf8");
+  check(
+    "当前书目与历史高亮都有样式",
+    css.includes(".lsb-book.is-current") && css.includes(".lsr-hist-item.is-current")
+  );
+  check("插件角标与统计信息改上下两行", /\.lsb-title\s*\{[^}]*flex-direction:\s*column/.test(css));
+}
+
+
+// ============================================================ 4c. 正在阅读书架 + 更多菜单
+async function testReadingNowShelf() {
+  const ui = mkIgnorePlugin(PATHS);
+  const [book, other] = ui.plugin.library.books;
+  ui.plugin.settings.readingNow = [book.path, other.path];
+  ui.plugin.settings.coverSize = "m";
+
+  const touched: string[] = [];
+  ui.plugin.toggleReadingNow = async (path: string) => {
+    touched.push(path);
+    return false;
+  };
+  // 一本给正文预览、一本给封面图
+  ui.plugin.library.read = async (b: any) =>
+    b.path === other.path ? "![[封面图.png]]\n\n正文。" : "# 第一章\n\n这是正文的开头一段话，用来当封面。";
+  (ui.app as any).metadataCache.getFirstLinkpathDest = () => ({ path: "封面图.png" });
+  (ui.app.vault as any).adapter = { getResourcePath: (p: string) => "app://local/" + p };
+
+  const view: any = new LibrarySidebarView({ app: ui.app } as any, ui.plugin);
+  ui.attach(view);
+  (document.body as any).appendChild(view.contentEl);
+  await view.onOpen();
+
+  const shelf = () => view.contentEl.querySelector(".lsb-now") as any;
+  const cards = () => Array.from(view.contentEl.querySelectorAll(".lsb-now-card")) as any[];
+  check("书库上方有「正在阅读」书架", !!shelf());
+  check("默认展开", !!shelf() && !shelf().classList.contains("is-collapsed"));
+  check("书架按加入顺序排列", cards().length === 2 && cards()[0].getAttribute("data-path") === book.path);
+  check(
+    "书架显示书名",
+    (cards()[0].querySelector(".lsb-now-name")?.textContent || "") === book.title,
+    cards()[0].querySelector(".lsb-now-name")?.textContent
+  );
+  check("封面尺寸默认中号", shelf()?.classList.contains("lsb-now-m"));
+
+  await waitUntil(() => !!cards()[0].querySelector(".lsb-now-cover-text"));
+  check(
+    "没有封面图时用正文开头当封面",
+    (cards()[0].querySelector(".lsb-now-cover-text")?.textContent || "").includes("这是正文的开头一段话"),
+    cards()[0].querySelector(".lsb-now-cover-text")?.textContent
+  );
+  await waitUntil(() => !!cards()[1].querySelector("img"));
+  check(
+    "书里有图就用图当封面",
+    cards()[1].querySelector("img")?.getAttribute("src") === "app://local/封面图.png",
+    cards()[1].querySelector("img")?.getAttribute("src")
+  );
+
+  // 收起 / 展开
+  (shelf().querySelector(".lsb-now-head") as any).click();
+  check("点标题可收起书架", shelf().classList.contains("is-collapsed"));
+  (shelf().querySelector(".lsb-now-head") as any).click();
+  check("再点一次展开", !shelf().classList.contains("is-collapsed"));
+
+  // 单击切换、右键（长按）另开
+  (cards()[0] as any).click();
+  check("点封面在当前标签页打开", ui.plugin.opened?.path === book.path);
+  await new Promise((r) => setTimeout(r, 10));
+  cards()[1].dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  check("长按封面在新标签页打开", ui.plugin.newTabOpened?.path === other.path);
+
+  // 移出书架
+  (cards()[0].querySelector(".lsb-now-x") as any).click();
+  check("封面上的 × 把书移出书架", touched.includes(book.path), touched.join("|"));
+
+  // 尺寸三档
+  ui.plugin.settings.coverSize = "l";
+  view.render();
+  check("封面可切成大号", shelf()?.classList.contains("lsb-now-l"));
+  ui.plugin.settings.coverSize = "s";
+  view.render();
+  check("封面可切成小号", shelf()?.classList.contains("lsb-now-s"));
+
+  // 书被删掉/忽略后不再挂在书架上
+  ui.plugin.settings.readingNow = [book.path, "书库/已删除.md"];
+  view.render();
+  check(
+    "书架自动清掉失效的书",
+    ui.plugin.settings.readingNow.length === 1 && ui.plugin.settings.readingNow[0] === book.path,
+    JSON.stringify(ui.plugin.settings.readingNow)
+  );
+
+  // 书行的「更多」菜单：加入正在阅读
+  const rowOf = (title: string) =>
+    (Array.from(view.contentEl.querySelectorAll(".lsb-book")) as any[]).find(
+      (r: any) => (r.querySelector(".lsb-book-title")?.textContent || "") === title
+    );
+  view.libFilter = "到底";
+  view.render();
+  const row = rowOf("1001 到底有没有神");
+  check("筛选后能拿到书行", !!row, rowOf("")?.textContent ?? "");
+  (row.querySelector(".lsb-book-more") as any).click();
+  const menu = document.querySelector(".ls-pop");
+  check("更多菜单已弹出", !!menu);
+  check(
+    "菜单里是「加入正在阅读」",
+    (menu?.textContent || "").includes("加入「正在阅读」"),
+    menu?.textContent
+  );
+  (
+    Array.from(menu.querySelectorAll(".ls-pop-item")).find((i: any) =>
+      (i.textContent || "").includes("加入「正在阅读」")
+    ) as any
+  ).click();
+  check("点菜单项会调用加入书架", touched.includes(book.path));
+
+  // 点外面关掉菜单
+  (row.querySelector(".lsb-book-more") as any).click();
+  await new Promise((r) => setTimeout(r, 10));
+  document.body.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
+  check("点外面关掉菜单", !document.querySelector(".ls-pop"));
+}
+
+
+// ============================================================ 4d. 封面提取 / 打包 / 分享
+async function testShareAndZip() {
+  check("frontmatter 里的封面优先", coverLink("---\ncover: 图/封面.png\n---\n正文") === "图/封面.png");
+  check("frontmatter 支持 wikilink", coverLink("---\n封面: \"[[甲.png]]\"\n---\n") === "甲.png");
+  check("没有 frontmatter 时取正文第一张图", coverLink("# 一\n\n![x](img/a.jpg)\n") === "img/a.jpg");
+  check("wikilink 形式的图也认", coverLink("![[图/乙.png|200]]") === "图/乙.png");
+  check("非图片的嵌入不算封面", coverLink("![[另一篇笔记]]") === null);
+
+  const preview = plainPreview("---\ntitle: x\n---\n# 第一章\n\n**加粗**的正文，带 [链接](http://a.com)。\n", 40);
+  check("正文预览去掉 markdown 记号", !preview.includes("#") && !preview.includes("**") && preview.includes("加粗"), preview);
+  check("预览会截断到指定长度", preview.length <= 40, String(preview.length));
+
+  // ---- zip：只存储，不压缩
+  check("crc32 对得上标准值", crc32(new TextEncoder().encode("123456789")) === 0xcbf43926);
+  const single = zipStore([{ name: "a.md", data: new TextEncoder().encode("# 甲\n") }]);
+  check("zip 以本地文件头开头", single[0] === 0x50 && single[1] === 0x4b && single[2] === 0x03 && single[3] === 0x04);
+  const tail = single.slice(single.length - 22);
+  check(
+    "zip 以中央目录结束记录收尾",
+    tail[0] === 0x50 && tail[1] === 0x4b && tail[2] === 0x05 && tail[3] === 0x06
+  );
+  const count = new DataView(tail.buffer, tail.byteOffset).getUint16(10, true);
+  check("zip 记录了条目数", count === 1, String(count));
+  const nameLen = new DataView(single.buffer, single.byteOffset).getUint16(26, true);
+  const name = new TextDecoder().decode(single.slice(30, 30 + nameLen));
+  check("zip 里保留文件名", name === "a.md", name);
+
+  const packed = packZip(
+    [
+      { name: "甲.md", data: "# 甲", mime: "text/markdown" },
+      { name: "乙.md", data: "# 乙", mime: "text/markdown" },
+    ],
+    "书报打包.zip"
+  );
+  const packedCount = new DataView(
+    (packed.data as Uint8Array).buffer,
+    (packed.data as Uint8Array).byteOffset
+  );
+  check("整类打包成一个 zip", packed.name === "书报打包.zip" && packed.mime === "application/zip");
+  check(
+    "zip 里有两条记录",
+    packedCount.getUint16((packed.data as Uint8Array).length - 12, true) === 2
+  );
+
+  // ---- 文件名清洗
+  check("文件名去掉非法字符", safeName('a/b:c*?"d|e.md') === "abcde.md", safeName('a/b:c*?"d|e.md'));
+  check("文件名过长会截断", safeName("x".repeat(200)).length === 80);
+  check("空文件名有兜底", safeName("///") === "未命名");
+
+  // ---- 分享：没有系统分享、也没有 Node 时退回复制正文
+  let copied = "";
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (text: string) => void (copied = text) },
+  });
+  const res = await deliverFiles([{ name: "a.md", data: "# 正文", mime: "text/markdown" }], "a");
+  check("退回复制正文", res === "clipboard-text" && copied === "# 正文", `${res}|${copied}`);
+  const res2 = await deliverFiles([{ name: "包.zip", data: new Uint8Array([1, 2, 3]), mime: "application/zip" }], "包");
+  check("zip 没法复制正文时明确失败", res2 === "failed", res2);
+
+  // ---- 手机端：WebView 里基本没有 navigator.share，要能退回到「复制正文 / 存进库里」
+  (Platform as any).isMobile = true;
+  (Platform as any).isDesktop = false;
+  copied = "";
+  const res4 = await deliverFiles([{ name: "a.md", data: "# 移动", mime: "text/markdown" }], "a");
+  check("手机端单本退回复制正文", res4 === "clipboard-text" && copied === "# 移动", `${res4}|${copied}`);
+  let saved: string | null = null;
+  const res3 = await deliverFiles(
+    [{ name: "包.zip", data: new Uint8Array([1, 2, 3]), mime: "application/zip" }],
+    "包",
+    {
+      saveToVault: async (f) => {
+        saved = f.name;
+        return "Living Stone 分享/包.zip";
+      },
+    }
+  );
+  check("手机端整包退回存进库里", res3 === "saved-to-vault" && saved === "包.zip", `${res3}|${saved}`);
+  const res5 = await deliverFiles(
+    [{ name: "包.zip", data: new Uint8Array([1, 2, 3]), mime: "application/zip" }],
+    "包"
+  );
+  check("手机端存不进库时明确失败", res5 === "failed", res5);
+  (Platform as any).isMobile = false;
+  (Platform as any).isDesktop = true;
 }
 
 
@@ -2538,11 +3195,260 @@ function testIcons() {
   check("多字兜底也完整写入", multi.textContent === "在 Obsidian 中打开原文");
 }
 
+// ============================================================ 1b-4. 声明式设置（Obsidian 1.13+）
+function testSettingDefinitions() {
+  const { plugin } = mkIgnorePlugin(["书库/01 圣经/创世记.md"], { dataRoots: ["书库"] });
+  const tab: any = new LibrarySettingTab({ workspace: { getLeavesOfType: () => [] } } as any, plugin);
+  const defs: any[] = tab.getSettingDefinitions();
+  check("声明式设置返回非空定义", Array.isArray(defs) && defs.length > 0, String(defs?.length));
+
+  const flat: any[] = [];
+  const walk = (items: any[]) => {
+    for (const d of items) {
+      flat.push(d);
+      if (d.items) walk(d.items);
+    }
+  };
+  walk(defs);
+  check(
+    "每个定义都有名称（设置搜索按名称/说明索引）",
+    flat.filter((d) => d.type !== "group").every((d) => typeof d.name === "string" && d.name.length > 0)
+  );
+  const groups = flat.filter((d) => d.type === "group").map((g) => g.heading);
+  check("分组标题齐全", groups.join("|") === "书库|忽略的文件夹与书|排版|阅读|更新", groups.join("|"));
+
+  const rows = flat.filter((d) => typeof d.render === "function");
+  check("设置行都通过 render 建控件", rows.length >= 11, String(rows.length));
+
+  // 真拿一条定义渲染一遍，确认控件确实建出来了（字号 → 滑块 + ↺）
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const fontDef = rows.find((d) => d.name === "正文字号");
+  const setting: any = new Setting(host);
+  fontDef.render(setting, null);
+  check("「正文字号」渲染出滑块", !!setting.controlEl.querySelector("input"));
+  check("「正文字号」带恢复默认按钮", setting.controlEl.querySelectorAll("button").length === 1);
+
+  // 书库卡片：整行转成块级容器，卡片塞进去
+  const cardDef = rows.find((d) => d.name === "书库位置");
+  const cardHost = document.createElement("div");
+  document.body.appendChild(cardHost);
+  const cardSetting: any = new Setting(cardHost);
+  cardDef.render(cardSetting, null);
+  check("「书库位置」渲染出书库卡片", !!cardSetting.settingEl.querySelector(".ls-roots"));
+  check("书库行带块级类名", cardSetting.settingEl.classList.contains("ls-def-card"));
+}
+
+// ============================================================ 1m. 新手引导
+async function testOnboarding() {
+  // ---- 是否「需要引导」：老用户升级不该被拦
+  check("全新安装需要引导", !onboardingSeenBefore({}));
+  check("有索引就算看过", onboardingSeenBefore({ index: { books: [{ path: "a.md" }] } }));
+  check("有版本记录就算看过", onboardingSeenBefore({ settings: { lastVersion: "1.0.0" } }));
+  check("有阅读历史就算看过", onboardingSeenBefore({ reading: [{ path: "a.md" }] }));
+  check("有 recent 就算看过", onboardingSeenBefore({ recent: ["a.md"] }));
+
+  const dirs = [
+    { path: "书库/07 书报", count: 2 },
+    { path: "书库/01 圣经", count: 3 },
+  ];
+  const applied: string[] = [];
+  let done = 0;
+  let started = 0;
+  const modal: any = new OnboardingModal({} as any, {
+    firstRun: true,
+    dirs: () => dirs,
+    roots: () => ["书库"],
+    bookCount: () => 5,
+    applyRoot: async (p: string) => {
+      applied.push(p);
+      return true;
+    },
+    onDone: () => done++,
+    onStart: () => started++,
+  });
+  (global as any).__modals = [];
+  modal.open();
+  const root = modal.contentEl as any;
+  const footBtns = () => Array.from(root.querySelectorAll(".ls-onb-foot-right button")) as any[];
+  const next = () => footBtns()[footBtns().length - 1];
+
+  check("引导分四步", root.querySelectorAll(".ls-onb-step-chip").length === 4);
+  check("首次安装的文案", (root.textContent || "").includes("第一次使用"));
+  check("第一步有左右两块示意", !!root.querySelector(".ls-onb-mock-side") && !!root.querySelector(".ls-onb-mock-main"));
+  check("第一步默认高亮侧栏", root.querySelector(".ls-onb-mock-side")?.classList.contains("is-lit"));
+
+  (root.querySelector(".ls-onb-mock-main") as any).click();
+  check("点阅读区后高亮换边", root.querySelector(".ls-onb-mock-main")?.classList.contains("is-lit"));
+  check(
+    "说明条跟着换成阅读器的说明",
+    (root.querySelector(".ls-onb-note")?.textContent || "").includes("阅读器标签页"),
+    root.querySelector(".ls-onb-note")?.textContent || ""
+  );
+
+  // ---- 第二步：添加书库（真的调 applyRoot）
+  next().click();
+  check("第二步讲「一个 .md 文件就是一本书」", (root.textContent || "").includes("一个 .md 文件，就是一本书"));
+  const pathInput = root.querySelector(".ls-onb-input") as any;
+  check("输入框预填现有书库", pathInput?.value === "书库", pathInput?.value);
+  const chips = Array.from(root.querySelectorAll(".ls-onb-chip")) as any[];
+  check("列出检测到的目录", chips.length === 2, String(chips.length));
+  check("候选条目带篇数", /· 3 篇/.test(chips[0]?.textContent || ""), chips[0]?.textContent || "");
+  check("候选按篇数从多到少", /01 圣经/.test(chips[0]?.textContent || ""), chips[0]?.textContent || "");
+  const pick = chips[0]?.textContent?.split(" · ")[0] || "";
+  chips[0].click();
+  check("点候选即填进输入框", pathInput.value === pick, pathInput.value);
+  (root.querySelector(".ls-onb-add") as any).click();
+  await new Promise((r) => setTimeout(r, 0));
+  check("点「添加书库」写进设置", applied.length === 1 && applied[0] === pick, applied.join("|"));
+  check(
+    "添加成功报出篇数",
+    (root.querySelector(".ls-onb-note")?.textContent || "").includes("共 5 篇"),
+    root.querySelector(".ls-onb-note")?.textContent || ""
+  );
+  check(
+    "添加过的候选从列表里去掉",
+    (root.querySelectorAll(".ls-onb-chip") as any[]).length === chips.length - 1,
+    String((root.querySelectorAll(".ls-onb-chip") as any[]).length)
+  );
+  (root.querySelector(".ls-onb-add") as any).click();
+  await new Promise((r) => setTimeout(r, 0));
+  check("重复添加不再写第二次", applied.length === 1, String(applied.length));
+
+  // ---- 第三步：浏览与检索
+  next().click();
+  check("第三步有书库/搜索两个子页", root.querySelectorAll(".ls-onb-browse-tab").length === 2);
+  const tabs = Array.from(root.querySelectorAll(".ls-onb-browse-tab")) as any[];
+  tabs[1].click();
+  check("切到搜索子页", tabs[1].classList.contains("is-active"));
+  const find = root.querySelector(".ls-onb-pane:not(.is-hidden) .ls-onb-input") as any;
+  check("搜索子页有输入框", !!find);
+  find.value = "神";
+  find.dispatchEvent(new window.Event("input", { bubbles: true }));
+  check("检索命中并高亮关键词", root.querySelectorAll(".ls-onb-hit mark").length > 0);
+  check(
+    "统计显示命中篇数与处数",
+    /2 篇 · \d+ 处/.test(root.querySelector(".ls-onb-sum")?.textContent || ""),
+    root.querySelector(".ls-onb-sum")?.textContent || ""
+  );
+
+  // ---- 第四步：阅读器演示
+  next().click();
+  const readerBody = root.querySelector(".ls-onb-reader-body") as any;
+  const tocBtn = root.querySelector(".ls-onb-reader-top .ls-onb-icbtn") as any;
+  tocBtn.click();
+  check("目录按钮能收起目录", readerBody.classList.contains("no-toc"));
+  tocBtn.click();
+  check("再点能展开目录", !readerBody.classList.contains("no-toc"));
+  const fonts = Array.from(root.querySelectorAll(".ls-onb-fonts .ls-onb-icbtn")) as any[];
+  const page = root.querySelector(".ls-onb-reader-page") as any;
+  const before = page.style.fontSize;
+  fonts[1].click();
+  check("A+ 能放大演示正文", page.style.fontSize !== before, `${before} → ${page.style.fontSize}`);
+  const dots = Array.from(root.querySelectorAll(".ls-onb-dot")) as any[];
+  check("滑轨上有三个纲目圆点", dots.length === 3, String(dots.length));
+  dots[2].click();
+  check("点圆点切到对应章节", dots[2].classList.contains("is-active") && !dots[0].classList.contains("is-active"));
+  check(
+    "最后一步的主按钮是「完成」",
+    (next().textContent || "") === "完成",
+    next().textContent || ""
+  );
+  check("最后一步能直接打开书库", !!root.querySelector(".ls-onb-extra .mod-cta"));
+
+  // ---- 关闭即算看过
+  (root.querySelector(".ls-onb-skip") as any).click();
+  check("关掉引导只记一次「已看过」", done === 1, String(done));
+  check("引导浮层已从文档里移除", !document.querySelector(".ls-onb"));
+
+  // ---- 底部「打开书库与阅读器」：关窗后回调宿主
+  const modal2: any = new OnboardingModal({} as any, {
+    dirs: () => [],
+    roots: () => [],
+    onDone: () => done++,
+    onStart: () => started++,
+  });
+  modal2.open();
+  const r2 = modal2.contentEl as any;
+  for (let i = 0; i < 3; i++) {
+    (Array.from(r2.querySelectorAll(".ls-onb-foot-right button")) as any[]).pop().click();
+  }
+  (r2.querySelector(".ls-onb-extra .mod-cta") as any).click();
+  check("「打开书库」触发宿主回调", started === 1, String(started));
+  check("「打开书库」同时算看过", done === 2, String(done));
+
+  // ---- 空库：没有候选目录时给出别的出口
+  const modal3: any = new OnboardingModal({} as any, { dirs: () => [], roots: () => [] });
+  modal3.open();
+  const r3 = modal3.contentEl as any;
+  (Array.from(r3.querySelectorAll(".ls-onb-foot-right button")) as any[]).pop().click();
+  check(
+    "没有 md 时提示先放书进来",
+    (r3.querySelector(".ls-onb-note")?.textContent || "").includes("还没有 .md"),
+    r3.querySelector(".ls-onb-note")?.textContent || ""
+  );
+  const links = (Array.from(r3.querySelectorAll(".ls-onb-extra button")) as any[]).map(
+    (b: any) => b.textContent
+  );
+  check("空库也能看制作说明", links.some((t) => t.includes("制作说明")), links.join("|"));
+  modal3.close();
+
+  // ---- 宿主接线：命令/设置页调的是 showOnboarding，首次自动弹靠 onboardingDone
+  const fake: any = {
+    app: mkApp(PATHS),
+    settings: mkSettings({ onboardingDone: false }),
+    saveCount: 0,
+    openCount: 0,
+    saveNow: async () => {
+      fake.saveCount++;
+    },
+    setDataRoots: async (roots: string[], names: string[]) => {
+      fake.settings.dataRoots = roots;
+      fake.settings.dataRootNames = names;
+      fake.library.build(roots);
+      // 真实实现在这里会落盘，测试跟着记一笔，验证「改完就存」
+      fake.saveCount++;
+    },
+    openWorkspace: async () => {
+      fake.openCount++;
+    },
+  };
+  fake.library = mkLibrary(PATHS);
+  (global as any).__modals = [];
+  LivingStonePlugin.prototype.showOnboarding.call(fake, true);
+  check("宿主能打开引导", document.querySelectorAll(".ls-onb").length === 1);
+  const opened = (global as any).__modals[(global as any).__modals.length - 1];
+  check("首装文案生效", (opened?.contentEl?.textContent || "").includes("第一次使用"));
+  LivingStonePlugin.prototype.showOnboarding.call(fake, true);
+  check("已经开着不会再叠一个", document.querySelectorAll(".ls-onb").length === 1);
+
+  // 引导里配书库：真的写到宿主设置上
+  const or = opened.contentEl as any;
+  (Array.from(or.querySelectorAll(".ls-onb-foot-right button")) as any[]).pop().click();
+  const cand = (Array.from(or.querySelectorAll(".ls-onb-chip")) as any[])[0];
+  cand.click();
+  const chosen = (or.querySelector(".ls-onb-input") as any).value;
+  check("候选会跳过已经配好的目录", chosen !== "书库", chosen);
+  (or.querySelector(".ls-onb-add") as any).click();
+  await new Promise((r) => setTimeout(r, 0));
+  check(
+    "引导里加的书库落到设置里",
+    fake.settings.dataRoots.includes(chosen),
+    fake.settings.dataRoots.join("|")
+  );
+  check("配置后立刻落盘", fake.saveCount >= 1, String(fake.saveCount));
+
+  (or.querySelector(".ls-onb-skip") as any).click();
+  check("看过引导后置位", fake.settings.onboardingDone === true);
+  check("置位后也落盘", fake.saveCount >= 2, String(fake.saveCount));
+}
+
 (async () => {
   await testReader();
   testIndexCache();
   await testMultiRoot();
   await testRootNamesAndOrder();
+  testSettingDefinitions();
   await testRootGroups();
   await testPathAutocomplete();
   await testMultiBookOpening();
@@ -2556,17 +3462,21 @@ function testIcons() {
   await testTocAnchor();
   await testLayoutSettings();
   testDocBannerAndUpdateSettings();
+  await testOnboarding();
   testVersionCompare();
   await testUpdateFlow();
   await testDebugLogOff();
   testToolbarCss();
-  testScopes();
+  await testScopes();
   await testSidebarSearch();
   await testMultiKeyword();
   await testSearch();
   await testSearchRestart();
   await testCollapseAll();
   await testReadingFeatures();
+  await testCurrentBookMark();
+  await testReadingNowShelf();
+  await testShareAndZip();
   testTocUnescape();
   testIcons();
   console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);

@@ -17,12 +17,12 @@ export function setPluginIcon(el: HTMLElement, name: string, fallback: string): 
   let hasIcon = false;
   try {
     setIcon(el, name);
-  } catch (_e) {
+  } catch {
     /* 取不到图标时走文字兜底 */
   }
   try {
-    hasIcon = !!(el.querySelector && el.querySelector("svg"));
-  } catch (_e) {
+    hasIcon = el.getElementsByTagName("svg").length > 0;
+  } catch {
     /* 忽略：没有 DOM 查询能力时按无图标处理 */
   }
   if (!hasIcon) {

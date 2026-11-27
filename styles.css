@@ -14,8 +14,9 @@
   background: var(--background-primary);
 }
 
-.lsr-hidden {
-  display: none !important;
+/* 双写类名提高特异性，避免用 !important 去压各处的 display:flex */
+.lsr-hidden.lsr-hidden {
+  display: none;
 }
 
 /* ============================================================
@@ -45,21 +46,31 @@
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
-  align-items: baseline;
-  gap: 7px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
   overflow: hidden;
 }
 
 .lsb-brand {
+  max-width: 100%;
   font-size: 14px;
   font-weight: 700;
+  line-height: 1.25;
   letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .lsb-sub {
+  max-width: 100%;
   font-size: 11.5px;
+  line-height: 1.3;
   color: var(--text-faint);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .lsb-icon-btn,
@@ -115,61 +126,140 @@
   flex: 0 0 auto;
   max-height: 46vh;
   margin: 0 10px 8px;
-  padding: 8px;
+  padding: 0;
   overflow: auto;
   border: 1px solid var(--background-modifier-border);
   border-radius: 8px;
   background: var(--background-primary);
 }
 
+/* 书库管理做成浮窗：挂在 body 上、按齿轮定位，侧栏再矮也不占它的高度。
+   高度由 float.ts 写的内联 max-height 决定，头/中/底三段自己分配。 */
+.lsb-libpanel.lsb-libpop {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: var(--shadow-l, 0 8px 28px rgba(0, 0, 0, 0.28));
+}
+
+/* 中间的书库列表自己滚：上方的标题与下方的封面尺寸 / 添加书库始终在框内 */
+.lsb-libpop .lsb-libpanel-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.lsb-libpop .lsb-libpanel-head,
+.lsb-libpop .lsb-libpanel-size,
+.lsb-libpop .lsb-libpanel-add {
+  flex: 0 0 auto;
+}
+
+/* 窗口矮（手机横屏）：把留白压小，优先给书库列表留行数 */
+@media (max-height: 620px) {
+  .lsb-libpop .lsb-libpanel-row {
+    padding: 5px 0;
+  }
+
+  .lsb-libpop .lsb-libpanel-size {
+    padding: 6px 10px 2px;
+  }
+
+  .lsb-libpop .lsb-libpanel-add {
+    gap: 4px;
+    padding: 6px 10px 8px;
+  }
+}
+
+/* 面板会滚动，标题行钉在顶部，滚下去也知道自己在哪 */
 .lsb-libpanel-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
+  gap: 4px;
+  padding: 6px 6px 6px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
 }
 
 .lsb-libpanel-title {
   flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
 }
 
-.lsb-libpanel-link {
+/* 双类名压过 Obsidian 的 button:not(.clickable-icon)：这两个是「文字入口 / 关闭」，不该有按钮底色 */
+.lsb-libpanel-link.lsb-libpanel-link {
   flex: 0 0 auto;
-  padding: 0 4px;
+  height: 22px;
+  padding: 0 6px;
   border: none;
+  border-radius: 4px;
   background: transparent;
+  box-shadow: none;
   color: var(--text-accent);
   font-size: 11px;
+  line-height: 1;
   cursor: pointer;
-  box-shadow: none;
 }
 
-.lsb-libpanel-close {
+.lsb-libpanel-link.lsb-libpanel-link:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-accent);
+}
+
+.lsb-libpanel-close.lsb-libpanel-close {
   width: 22px;
   height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
   font-size: 15px;
   line-height: 1;
+  cursor: pointer;
+}
+
+.lsb-libpanel-close.lsb-libpanel-close:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.lsb-libpanel-list {
+  padding: 2px 10px;
 }
 
 .lsb-libpanel-row {
   display: flex;
   align-items: flex-start;
-  gap: 5px;
-  padding: 6px 0;
+  gap: 6px;
+  padding: 8px 0;
   border-top: 1px solid var(--background-modifier-border);
 }
 
 .lsb-libpanel-row:first-child {
+  padding-top: 6px;
   border-top: none;
 }
 
 .lsb-libpanel-idx {
   flex: 0 0 auto;
-  padding-top: 5px;
+  padding-top: 7px;
   font-size: 10px;
+  line-height: 1;
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
@@ -179,13 +269,14 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .lsb-libpanel-name {
   width: 100%;
-  height: 24px;
-  padding: 0 6px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
   font-size: 12px;
   border: 1px solid var(--background-modifier-border);
   border-radius: 5px;
@@ -198,60 +289,100 @@
 }
 
 .lsb-libpanel-meta {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
   font-size: 10px;
+  line-height: 1.4;
   color: var(--text-faint);
 }
 
+.lsb-libpanel-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsb-libpanel-count {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 三个符号按钮和输入框同高、贴顶对齐，↑↓ 一组，× 用细线隔开 */
 .lsb-libpanel-actions {
   flex: 0 0 auto;
   display: flex;
-  gap: 1px;
+  align-items: center;
+  height: 26px;
 }
 
-.lsb-libpanel-btn {
-  width: 20px;
-  height: 22px;
+.lsb-libpanel-btn.lsb-libpanel-btn {
+  width: 22px;
+  height: 26px;
   padding: 0;
   border: none;
   border-radius: 4px;
   background: transparent;
+  box-shadow: none;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
   cursor: pointer;
-  box-shadow: none;
 }
 
-.lsb-libpanel-btn:hover {
+.lsb-libpanel-btn.lsb-libpanel-btn:hover {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.lsb-libpanel-btn:disabled {
-  opacity: 0.3;
-  cursor: default;
+.lsb-libpanel-btn.lsb-libpanel-btn:disabled {
+  opacity: 0.28;
   background: transparent;
+  color: var(--text-faint);
+  cursor: default;
 }
 
-.lsb-libpanel-btn.is-danger:hover {
+.lsb-libpanel-btn.lsb-libpanel-btn.is-danger {
+  position: relative;
+  margin-left: 7px;
+}
+
+.lsb-libpanel-btn.lsb-libpanel-btn.is-danger::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--background-modifier-border);
+}
+
+.lsb-libpanel-btn.lsb-libpanel-btn.is-danger:hover {
   color: var(--text-error, #e5534b);
 }
 
 .lsb-libpanel-add {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin-top: 4px;
-  padding-top: 8px;
+  gap: 6px;
+  margin-top: 2px;
+  padding: 8px 10px 10px;
   border-top: 1px dashed var(--background-modifier-border);
 }
 
+.lsb-libpanel-add-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
 .lsb-libpanel-add input {
-  height: 24px;
-  padding: 0 6px;
+  height: 26px;
+  padding: 0 7px;
   font-size: 12px;
   border: 1px solid var(--background-modifier-border);
   border-radius: 5px;
@@ -263,9 +394,22 @@
   border-color: var(--interactive-accent);
 }
 
+/* 路径补全：面板贴在输入框上方弹出，免得撑高面板、把「添加」挤出可视区 */
+.lsb-libpanel-add-field {
+  position: relative;
+  display: flex;
+}
+
+.lsb-libpanel-add-field input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+
 .lsb-libpanel-add-row {
   display: flex;
-  gap: 5px;
+  align-items: center;
+  gap: 6px;
 }
 
 .lsb-libpanel-add-row input {
@@ -273,22 +417,24 @@
   min-width: 0;
 }
 
-.lsb-libpanel-add-btn {
+/* 添加是这一步唯一的主动作，给强调色，别和上方的排序符号混成一片 */
+.lsb-libpanel-add-btn.lsb-libpanel-add-btn {
   flex: 0 0 auto;
-  height: 24px;
-  padding: 0 9px;
-  font-size: 11px;
-  border: 1px solid var(--background-modifier-border);
+  height: 26px;
+  padding: 0 12px;
+  border: none;
   border-radius: 5px;
-  background: var(--background-primary);
-  color: var(--text-normal);
-  cursor: pointer;
+  background: var(--interactive-accent);
   box-shadow: none;
+  color: var(--text-on-accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
 }
 
-.lsb-libpanel-add-btn:hover {
-  border-color: var(--interactive-accent);
-  color: var(--text-accent);
+.lsb-libpanel-add-btn.lsb-libpanel-add-btn:hover {
+  background: var(--interactive-accent-hover);
+  color: var(--text-on-accent);
 }
 
 .lsb-libpanel-empty {
@@ -352,6 +498,7 @@
 }
 
 .lsb-search {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -374,6 +521,95 @@
 .lsb-search .lsb-filter-input {
   flex: 1 1 auto;
   min-width: 0;
+  /* 给右侧的清空按钮留出位置，文字不会压到 × 底下 */
+  padding-inline-end: 28px;
+}
+
+/* 输入框 + 清空按钮：单独包一层，右边还要放「检索范围」图标 */
+.lsb-search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 检索范围：只要一个符号，不画方框；选中过范围时图标变强调色、右上角带数量 */
+.lsb-scope-btn {
+  position: relative;
+}
+
+.lsb-scope-btn.is-active {
+  color: var(--text-accent);
+  background: var(--background-modifier-hover);
+}
+
+.lsb-scope-badge {
+  position: absolute;
+  top: -1px;
+  inset-inline-end: -1px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.lsb-scope-badge.is-empty {
+  display: none;
+}
+
+/* 输入框的「清空」按钮：只留符号，不要边框和底色。
+   双类名是为了压过 Obsidian 自带的 `button:not(.clickable-icon)`（特异性 0,1,1） */
+.ls-input-clear.ls-input-clear {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-faint);
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+}
+
+.ls-input-clear.ls-input-clear.is-shown {
+  opacity: 1;
+  visibility: visible;
+}
+
+.ls-input-clear.ls-input-clear:hover,
+.ls-input-clear.ls-input-clear:active {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+}
+
+.ls-input-clear.ls-input-clear .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+/* 书库/检索栏的输入框是 30px 高，按钮绝对定位在框内右下角 */
+.lsb-search-field .ls-input-clear {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 0;
+  width: 22px;
+  height: 30px;
 }
 
 .lsb-filter-input:focus,
@@ -720,6 +956,12 @@
   appearance: none;
 }
 
+/* 本文检索框里的清空按钮：与右侧的计数、上下箭头排在同一行 */
+.lsr-find .ls-input-clear {
+  width: 18px;
+  height: 22px;
+}
+
 .lsr-find-n {
   flex: 0 0 auto;
   font-size: 11px;
@@ -815,6 +1057,11 @@
   user-select: text;
   -webkit-user-select: text;
   scrollbar-width: thin;
+}
+
+/* 瞬时定位：临时关掉平滑滚动，避免「跳转/补偿」被动画拖成慢慢滑 */
+.lsr-reader.lsr-instant {
+  scroll-behavior: auto;
 }
 
 .lsr-reader::-webkit-scrollbar {
@@ -1224,6 +1471,12 @@
   box-shadow: var(--shadow-l);
 }
 
+/* 没有锚点按钮时（命令面板打开）贴在右上角 */
+.lsr-pop.lsr-pop-pin {
+  top: 6px;
+  right: 8px;
+}
+
 /* 阅读历史浮层 */
 .lsr-hist {
   width: 300px;
@@ -1266,13 +1519,75 @@
 }
 
 .lsr-hist-item {
-  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 4px 6px 8px;
   border-radius: 5px;
   cursor: pointer;
 }
 
+.lsr-hist-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 行末「更多」：和书库书行一样常驻显示，平时淡、悬停加深 */
+.lsr-hist-more {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  opacity: 0.85;
+  cursor: pointer;
+}
+
+.lsr-hist-more:hover {
+  opacity: 1;
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.lsr-hist-more .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+@media (hover: none) {
+  .lsr-hist-more {
+    opacity: 1;
+  }
+}
+
 .lsr-hist-item:hover {
   background: var(--background-modifier-hover);
+}
+
+.lsr-hist-item:hover .lsr-hist-more {
+  opacity: 1;
+  color: var(--text-normal);
+}
+
+/* 当前在读的那本：左侧竖条 + 强调色标题，与书库的 is-current 呼应 */
+.lsr-hist-item.is-current {
+  background: var(--background-modifier-active-hover, var(--background-modifier-hover));
+  box-shadow: inset 2px 0 0 var(--interactive-accent);
+}
+
+.lsr-hist-item.is-current .lsr-hist-title {
+  color: var(--text-accent);
+}
+
+.lsr-hist-item.is-current .lsr-hist-meta {
+  color: var(--text-muted);
 }
 
 .lsr-hist-item.is-missing {
@@ -1304,17 +1619,18 @@
   flex: 0 0 auto;
 }
 
-.lsr-hist-clear {
+.lsr-hist-clear.lsr-hist-clear {
+  padding: 2px 0;
   border: none;
+  border-radius: 4px;
   background: transparent;
+  box-shadow: none;
   color: var(--text-faint);
   font-size: 11.5px;
   cursor: pointer;
-  padding: 2px 0;
-  box-shadow: none;
 }
 
-.lsr-hist-clear:hover {
+.lsr-hist-clear.lsr-hist-clear:hover {
   color: var(--text-error);
 }
 
@@ -1476,45 +1792,105 @@
   white-space: nowrap;
 }
 
-/* 范围：已选 chips + 展开按钮（chips 可单个 × 掉） */
-.lss-scope {
+/* 挂在 body 上的浮层（float.ts）：不参与侧栏布局，也不会被侧栏的 overflow 裁掉 */
+.ls-float {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+}
+
+/* 范围选择浮窗：挂在 body 上 fixed 定位，侧栏再矮也不占它一分高度 */
+.lss-scope-pop {
+  position: fixed;
+  z-index: 1000;
   display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 0 10px 8px;
-  flex: 0 0 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-width: calc(100vw - 16px);
+  padding: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  background: var(--background-primary);
+  box-shadow: var(--shadow-l, 0 8px 28px rgba(0, 0, 0, 0.28));
+  overflow: hidden;
+}
+
+/* 撑满窗口的形态：底部没有可贴的边，阴影收一点，边界靠描边交代 */
+.lss-scope-pop.is-sheet {
+  box-shadow: var(--shadow-l, 0 6px 22px rgba(0, 0, 0, 0.34));
+}
+
+/* 窗口矮（手机横屏）：留白压到最小，行高与内边距都让位给目录列表，
+   保证「已选范围」和「完成」始终在框内看得到 */
+@media (max-height: 620px) {
+  .lss-scope-pop {
+    border-radius: 8px;
+  }
+
+  .lss-scope-head {
+    padding: 6px 8px 4px 9px;
+  }
+
+  .lss-scope-search {
+    margin: 0 8px 4px;
+  }
+
+  .lss-scope-picked {
+    max-height: 56px;
+    padding: 5px 9px 6px;
+  }
+
+  .lss-scope-foot {
+    padding: 5px 9px 6px;
+  }
+
+  .lss-scope-row {
+    padding: 4px 6px;
+  }
+}
+
+@media (max-height: 440px) {
+  /* 极矮时提示文案先让位，它只是解释性文字 */
+  .lss-scope-tip {
+    display: none;
+  }
+
+  .lss-scope-picked {
+    max-height: 44px;
+  }
 }
 
 .lss-chips {
-  flex: 1 1 auto;
-  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  max-height: 52px;
-  overflow-y: auto;
+}
+
+/* 全库时没有可摘的标签，整行收起，别留一段空白 */
+.lss-chips.is-empty {
+  display: none;
 }
 
 .lss-chip {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   max-width: 100%;
   height: 22px;
-  padding: 0 7px;
-  border-radius: 11px;
+  padding: 0 3px 0 7px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-primary);
+  color: var(--text-normal);
   font-size: 11.5px;
   line-height: 1;
-  color: var(--text-muted);
-  background: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
+  cursor: default;
 }
 
-.lss-chip.is-on {
-  color: var(--text-accent);
-  border-color: var(--interactive-accent);
-  font-weight: 600;
+.lss-chip:hover {
+  border-color: var(--background-modifier-border-hover, var(--background-modifier-border));
 }
 
 .lss-chip-name {
@@ -1524,128 +1900,206 @@
   white-space: nowrap;
 }
 
-.lss-chip-x {
+.lss-chip-x.lss-chip-x {
   flex: 0 0 auto;
-  padding: 0 1px;
-  font-size: 13px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  box-shadow: none;
   color: var(--text-faint);
+  --icon-size: 12px;
   cursor: pointer;
 }
 
-.lss-chip-x:hover {
-  color: var(--text-error, #e5534b);
+.lss-chip-x.lss-chip-x:hover,
+.lss-chip-x.lss-chip-x:active {
+  border: none;
+  background: var(--background-modifier-hover);
+  box-shadow: none;
+  color: var(--text-error);
 }
 
-.lss-chip-note {
+.lss-scope-head {
   flex: 0 0 auto;
-  padding-left: 2px;
-  font-size: 11px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 6px 10px;
+}
+
+.lss-scope-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
 }
 
-.lss-scope-toggle {
+.lss-scope-reset.lss-scope-reset {
   flex: 0 0 auto;
-  height: 22px;
-  padding: 0 8px;
-  font-size: 11.5px;
-  line-height: 1;
-  border-radius: 11px;
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
-  color: var(--text-normal);
-  white-space: nowrap;
-}
-
-.lss-scope-toggle:hover,
-.lss-scope-toggle.is-open {
-  border-color: var(--interactive-accent);
+  height: 20px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
   color: var(--text-accent);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
 }
 
-/* 范围面板：在侧栏里就地展开，不用浮层，不怕被裁切也不用算位置 */
-.lss-scope-panel {
+.lss-scope-reset.lss-scope-reset:hover {
+  background: var(--background-modifier-hover);
+}
+
+.lss-scope-reset.lss-scope-reset:disabled {
+  color: var(--text-faint);
+  opacity: 0.6;
+  background: transparent;
+  cursor: default;
+}
+
+/* 筛选框：图标 + 输入 + 清空，做成一个整体输入框，别让三段各带边框 */
+.lss-scope-search {
+  position: relative;
   flex: 0 0 auto;
-  margin: 0 10px 8px;
-  padding: 6px;
-  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  margin: 0 10px 6px;
+  padding-left: 24px;
   border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
+  border-radius: 6px;
+  background: var(--background-secondary);
 }
 
-.lss-scope-top {
-  flex: 0 0 auto;
-  display: flex;
-  gap: 6px;
-  margin-bottom: 6px;
+.lss-scope-search:focus-within {
+  border-color: var(--interactive-accent);
 }
 
-.lss-scope-filter {
+.lss-scope-search-ic {
+  position: absolute;
+  left: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.lss-scope-search-ic .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.lss-scope-search .lss-scope-filter {
   flex: 1 1 auto;
   min-width: 0;
   height: 26px;
-  padding: 0 7px;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
   font-size: 12px;
-  border-radius: 5px;
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-secondary);
   color: var(--text-normal);
 }
 
-.lss-scope-reset {
-  flex: 0 0 auto;
-  height: 26px;
-  padding: 0 8px;
-  font-size: 11.5px;
-  border-radius: 5px;
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-secondary);
-  color: var(--text-muted);
+.lss-scope-search .lss-scope-filter:focus {
+  border: none;
+  box-shadow: none;
+  outline: none;
 }
 
-.lss-scope-reset:hover {
-  color: var(--text-accent);
-  border-color: var(--interactive-accent);
+.lss-scope-search .ls-input-clear {
+  width: 20px;
+  height: 20px;
+  margin-right: 3px;
+}
+
+.lss-scope-search:not(:focus-within) .ls-input-clear:not(.is-shown) {
+  display: none;
 }
 
 .lss-scope-list {
   flex: 1 1 auto;
   min-height: 0;
-  max-height: 42vh;
   overflow-y: auto;
+  padding: 2px 4px 4px;
+  border-top: 1px solid var(--background-modifier-border);
 }
 
 .lss-scope-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
+  gap: 4px;
+  padding: 5px 6px;
   border-radius: 5px;
-  cursor: pointer;
   color: var(--text-normal);
+  font-size: 12.5px;
+  cursor: pointer;
 }
 
 .lss-scope-row:hover {
   background: var(--background-modifier-hover);
 }
 
-.lss-scope-box {
+/* 子目录：字号与颜色都降一档，层级一眼能看出来 */
+.lss-scope-row.is-child {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.lss-scope-caret {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 14px;
   height: 14px;
+  border-radius: 3px;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.lss-scope-caret:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.lss-scope-caret .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.lss-scope-box {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 3px;
-  border: 1px solid var(--background-modifier-border);
+  border: 1px solid var(--background-modifier-border-hover, var(--background-modifier-border));
+  border-radius: 4px;
+  background: var(--background-primary);
+  color: var(--text-on-accent);
   font-size: 10px;
   line-height: 1;
-  color: var(--text-on-accent);
-  background: var(--background-primary);
+}
+
+.lss-scope-row.is-child .lss-scope-box {
+  width: 14px;
+  height: 14px;
 }
 
 .lss-scope-row.is-checked .lss-scope-box {
@@ -1661,47 +2115,84 @@
   white-space: nowrap;
 }
 
-.lss-scope-count {
-  flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
-
 .lss-scope-row.is-checked .lss-scope-name {
   color: var(--text-accent);
   font-weight: 600;
 }
 
-.lss-scope-sep {
-  height: 1px;
-  margin: 5px 4px;
-  background: var(--background-modifier-border);
+.lss-scope-count {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.lss-scope-row.is-checked .lss-scope-count {
+  color: var(--text-muted);
+}
+
+/* 已选范围：浮窗下方单独一条，标签多了自己滚，不把「完成」顶出去 */
+.lss-scope-picked {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 104px;
+  overflow-y: auto;
+  padding: 7px 10px 8px;
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.lss-scope-sum {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lss-scope-foot {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 6px 4px 2px;
+  padding: 7px 10px 8px;
   border-top: 1px solid var(--background-modifier-border);
 }
 
 .lss-scope-tip {
-  font-size: 11px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
   color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.lss-scope-done {
-  height: 24px;
-  padding: 0 10px;
-  font-size: 12px;
+.lss-scope-done.lss-scope-done {
+  flex: 0 0 auto;
+  /* 提示文案在极矮窗口里会被藏起来，按钮自己贴右，不跟着往左跑 */
+  margin-left: auto;
+  height: 26px;
+  padding: 0 14px;
+  border: none;
   border-radius: 5px;
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-secondary);
-  color: var(--text-normal);
+  background: var(--interactive-accent);
+  box-shadow: none;
+  color: var(--text-on-accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.lss-scope-done.lss-scope-done:hover,
+.lss-scope-done.lss-scope-done:active {
+  border: none;
+  background: var(--interactive-accent-hover);
+  color: var(--text-on-accent);
 }
 
 .lss-bar {
@@ -1742,10 +2233,15 @@
   padding: 0 6px 60px;
 }
 
-/* 结果统计 + 翻页：固定在结果列表上方，滚列表时不会跑掉 */
+/* 结果统计 + 排序 + 翻页：固定在结果列表上方，滚列表时不会跑掉 */
 .lss-fixed {
+  position: relative;
+  /* 盖住输入框那一层：清空按钮是绝对定位的，会画到浮层外面来 */
+  z-index: 2;
   flex: 0 0 auto;
-  background: var(--background-primary);
+  padding: 3px 8px 5px;
+  /* 与侧栏同色，才不像一块悬空的浅色板；不透明，下面滚过去的内容不会透字 */
+  background: var(--background-secondary);
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
@@ -1756,101 +2252,120 @@
 .lss-results-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 4px 2px 6px;
   font-size: 11px;
   color: var(--text-faint);
-  letter-spacing: 0.02em;
 }
 
 .lss-results-info {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: baseline;
-  gap: 6px;
-  min-width: 0;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
 .lss-results-n {
   font-weight: 600;
-  color: var(--text-muted);
+  color: var(--text-normal);
+  font-variant-numeric: tabular-nums;
 }
 
 .lss-results-extra {
   color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
+.lss-results-warn {
+  padding: 0 2px 5px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+/* 排序：两个选项做成一小段分段控件，当前项填强调色 */
 .lss-sort {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  flex: 0 0 auto;
+  gap: 0;
+  padding: 1px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
 }
 
-.lss-sort-label {
-  margin-right: 2px;
-}
-
-.lss-sort-btn {
-  padding: 2px 6px;
-  font-size: 10.5px;
-  color: var(--text-faint);
+/* 双类名压过 Obsidian 自带的 `button:not(.clickable-icon)` 皮肤 */
+.lss-sort-btn.lss-sort-btn {
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  cursor: pointer;
   box-shadow: none;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.lss-sort-btn:hover {
-  color: var(--text-normal);
+.lss-sort-btn.lss-sort-btn:hover {
   background: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 
-.lss-sort-btn.is-active {
-  color: var(--text-on-accent);
+.lss-sort-btn.lss-sort-btn.is-active {
   background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 500;
 }
 
+/* 翻页：紧贴统计行下面，去掉一圈方框，只留数字和当前页的色块 */
 .lss-pager {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 3px;
-  padding: 2px 6px 8px;
+  gap: 2px;
+  padding: 0 2px 3px;
 }
 
-.lss-page-btn,
-.lss-page-step {
-  min-width: 24px;
-  height: 24px;
-  padding: 0 6px;
-  font-size: 11.5px;
-  color: var(--text-muted);
-  background: transparent;
-  border: 1px solid var(--background-modifier-border);
+.lss-page-btn.lss-page-btn,
+.lss-page-step.lss-page-step {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border: none;
   border-radius: 4px;
-  cursor: pointer;
+  background: transparent;
   box-shadow: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
 }
 
-.lss-page-btn:hover,
-.lss-page-step:hover {
+.lss-page-btn.lss-page-btn:hover,
+.lss-page-step.lss-page-step:hover {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.lss-page-btn.is-active {
-  color: var(--text-on-accent);
+.lss-page-btn.lss-page-btn.is-active {
   background: var(--interactive-accent);
-  border-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
 }
 
-.lss-page-step.is-disabled {
-  opacity: 0.4;
+.lss-page-step.lss-page-step.is-disabled {
+  color: var(--text-faint);
+  opacity: 0.5;
   cursor: default;
+  background: transparent;
 }
 
 .lss-page-gap {
@@ -2368,14 +2883,24 @@
   max-height: 220px;
   overflow-y: auto;
   padding: 3px;
-  border: 1px solid var(--background-modifier-border);
+  border: 1px solid var(--background-modifier-border-hover, var(--background-modifier-border));
   border-radius: 6px;
-  background: var(--background-primary);
-  box-shadow: 0 6px 18px var(--background-modifier-border);
+  /* 比面板底色亮/暗一档，叠在面板上才分得清边界 */
+  background: var(--background-primary-alt, var(--background-primary));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
 }
 
 .ls-path-ac.lsr-hidden {
   display: none;
+}
+
+/* 挂到 body 上按视口定位的版本（侧栏面板会裁切，用这个） */
+.ls-path-ac.is-floating {
+  position: fixed;
+  top: auto;
+  left: auto;
+  right: auto;
+  z-index: 1000;
 }
 
 .ls-path-ac-item {
@@ -2397,6 +2922,21 @@
 
 .ls-path-ac-item.is-configured .ls-path-ac-path {
   color: var(--text-accent);
+}
+
+.ls-path-ac-ic {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--text-faint);
+}
+
+.ls-path-ac-ic .svg-icon {
+  width: 13px;
+  height: 13px;
 }
 
 .ls-path-ac-path {
@@ -2540,6 +3080,20 @@
 .ls-settings .setting-item-heading:first-of-type {
   border-top: none;
   margin-top: 0;
+}
+
+/* 声明式设置（1.13+）：书库 / 忽略清单这两行要整行放卡片，不能按左右两栏排 */
+.setting-item.ls-def-card {
+  display: block;
+  padding-bottom: 4px;
+}
+
+.setting-item.ls-def-card .setting-item-description {
+  max-width: 52em;
+}
+
+.setting-item.ls-def-card .ls-card {
+  margin-top: 10px;
 }
 
 .ls-ignore-chip {
@@ -2861,4 +3415,1498 @@
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--text-muted);
+}
+
+/* --------------------------------------------------------------- 正在阅读书架 */
+
+.lsb-now {
+  --lsb-cover-w: 84px;
+  flex: 0 0 auto;
+  padding: 6px 10px 4px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.lsb-now-s {
+  --lsb-cover-w: 62px;
+}
+
+.lsb-now-l {
+  --lsb-cover-w: 112px;
+}
+
+.lsb-now-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 2px 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.lsb-now-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+
+.lsb-now-count {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.lsb-now.is-collapsed .lsb-now-rail {
+  display: none;
+}
+
+/* 横向书架：鼠标滚轮横向滚、触屏左右滑动 */
+.lsb-now-rail {
+  display: flex;
+  gap: 10px;
+  padding: 2px 2px 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+}
+
+.lsb-now-rail::-webkit-scrollbar {
+  height: 5px;
+}
+
+.lsb-now-rail::-webkit-scrollbar-thumb {
+  background: var(--background-modifier-border);
+  border-radius: 3px;
+}
+
+.lsb-now-card {
+  position: relative;
+  flex: 0 0 auto;
+  width: calc(var(--lsb-cover-w) + 6px);
+  scroll-snap-align: start;
+  cursor: pointer;
+}
+
+.lsb-now-cover {
+  display: flex;
+  width: var(--lsb-cover-w);
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  background: var(--background-secondary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+.lsb-now-card:hover .lsb-now-cover {
+  border-color: var(--interactive-accent);
+}
+
+.lsb-now-card.is-current .lsb-now-cover {
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+}
+
+.lsb-now-cover.has-img img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* 没有封面图时：正文开头几行当「内页」，下方渐隐，像摊开的书 */
+.lsb-now-cover.is-text {
+  padding: 6px 5px;
+  background: linear-gradient(
+    180deg,
+    var(--background-primary) 0%,
+    var(--background-secondary) 100%
+  );
+}
+
+.lsb-now-cover-text {
+  font-size: 8.5px;
+  line-height: 1.55;
+  color: var(--text-faint);
+  word-break: break-all;
+  overflow: hidden;
+  mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
+}
+
+.lsb-now-name {
+  width: var(--lsb-cover-w);
+  margin-top: 4px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsb-now-card.is-current .lsb-now-name {
+  color: var(--text-accent);
+  font-weight: 600;
+}
+
+.lsb-now-x {
+  position: absolute;
+  top: -6px;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--background-primary);
+  box-shadow: 0 0 0 1px var(--background-modifier-border);
+  color: var(--text-faint);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.lsb-now-card:hover .lsb-now-x,
+.lsb-now-x:focus-visible {
+  opacity: 1;
+}
+
+.lsb-now-x:hover {
+  color: var(--text-error);
+}
+
+.lsb-now-x .svg-icon {
+  width: 11px;
+  height: 11px;
+}
+
+@media (hover: none) {
+  .lsb-now-x {
+    opacity: 1;
+  }
+}
+
+/* --------------------------------------------------------------- 更多按钮 */
+
+.lsb-dir-more,
+.lsb-book-more {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  /* 常驻可见：淡色用 muted + 0.85，浅色/深色主题下都认得出是三个点 */
+  color: var(--text-muted);
+  opacity: 0.85;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.lsb-book-more {
+  margin-left: auto;
+  /* 书行是两行文字，按钮跟整行居中对齐 */
+  align-self: center;
+}
+
+.lsb-dir:hover .lsb-dir-more,
+.lsb-book:hover .lsb-book-more {
+  opacity: 1;
+  color: var(--text-normal);
+}
+
+.lsb-dir-more:hover,
+.lsb-book-more:hover {
+  opacity: 1;
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.lsb-dir-more .svg-icon,
+.lsb-book-more .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* 触屏没有悬停，直接给足对比度，点击区域也放大一点 */
+@media (hover: none) {
+  .lsb-dir-more,
+  .lsb-book-more {
+    opacity: 1;
+    width: 24px;
+    height: 24px;
+  }
+
+  /* 检索结果上的排序、翻页在手机上要按得中 */
+  .lss-page-btn.lss-page-btn,
+  .lss-page-step.lss-page-step {
+    min-width: 28px;
+    height: 28px;
+  }
+
+  .lss-sort-btn.lss-sort-btn {
+    height: 24px;
+    padding: 0 9px;
+  }
+
+  /* 范围浮窗的目录行同样加高，手指不容易点错 */
+  .lss-scope-row {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .lss-scope-caret {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+/* --------------------------------------------------------------- 行内菜单 */
+
+.ls-pop {
+  position: fixed;
+  z-index: 1000;
+  min-width: 200px;
+  max-width: 292px;
+  padding: 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-primary);
+  box-shadow: var(--shadow-l, 0 8px 24px rgba(0, 0, 0, 0.24));
+}
+
+/* 菜单头：操作对象（书名 / 分类名）+ 来路（分类 / 路径），两行都省略 */
+.ls-pop-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.ls-pop-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-normal);
+}
+
+.ls-pop-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--text-faint);
+}
+
+.ls-pop-list {
+  padding-top: 3px;
+}
+
+.ls-pop-hr {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--background-modifier-border);
+}
+
+/* 双类名压过 Obsidian 的 button:not(.clickable-icon)：菜单项要是平铺的行，不是一排按钮 */
+.ls-pop-item.ls-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: 12.5px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ls-pop-item.ls-pop-item:hover {
+  background: var(--background-modifier-hover);
+}
+
+.ls-pop-item.ls-pop-item.is-danger {
+  color: var(--text-error);
+}
+
+.ls-pop-ic {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+}
+
+.ls-pop-item.is-danger .ls-pop-ic {
+  color: var(--text-error);
+}
+
+.ls-pop-ic .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.ls-pop-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 数量这类次要信息靠右，和标题分开，不跟着书名一起被截断 */
+.ls-pop-hint {
+  flex: 0 0 auto;
+  margin-left: 2px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-pop-item.is-danger .ls-pop-hint {
+  color: var(--text-error);
+  opacity: 0.85;
+}
+
+/* --------------------------------------------------------------- 书库设置里的封面尺寸 */
+
+.lsb-libpanel-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 2px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.lsb-libpanel-size-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 小 / 中 / 大 做成一个分段控件，别三个各自带边框 */
+.lsb-libpanel-size-opts {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-secondary);
+}
+
+.lsb-libpanel-size-btn.lsb-libpanel-size-btn {
+  min-width: 30px;
+  height: 20px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lsb-libpanel-size-btn.lsb-libpanel-size-btn:hover {
+  color: var(--text-normal);
+}
+
+.lsb-libpanel-size-btn.lsb-libpanel-size-btn.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.lsb-libpanel-size-btn.lsb-libpanel-size-btn.is-active:hover {
+  color: var(--text-on-accent);
+}
+
+/* ============================================================ 新手引导 */
+
+.ls-onb.ls-onb {
+  padding: 16px 18px 12px;
+  /* 演示区的底色/描边统一走变量：浅色深色都不需要另写一套 */
+  --ls-onb-bg: var(--background-primary-alt, var(--background-primary));
+  --ls-onb-line: var(--background-modifier-border);
+}
+
+.ls-onb-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ls-onb-brand {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ls-onb-brand-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: var(--text-normal);
+}
+
+.ls-onb-brand-tag {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ls-onb-close.ls-onb-close {
+  margin-left: auto;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ls-onb-close.ls-onb-close:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+/* 步骤条：四个可点的短标签，当前项描边、已过项填色 */
+.ls-onb-progress {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 10px 0 12px;
+}
+
+.ls-onb-step-chip.ls-onb-step-chip {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ls-onb-step-chip.ls-onb-step-chip:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.ls-onb-step-chip.ls-onb-step-chip.is-active {
+  border-color: var(--ls-onb-line);
+  background: var(--ls-onb-bg);
+  color: var(--text-normal);
+  font-weight: 600;
+}
+
+.ls-onb-chip-n {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ls-onb-step-chip.is-active .ls-onb-chip-n {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.ls-onb-step-chip.is-done .ls-onb-chip-n {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  opacity: 0.62;
+}
+
+/* 内容区自己滚：矮窗口里页脚（跳过 / 下一步）永远在框内 */
+.ls-onb-stage {
+  max-height: min(56vh, 520px);
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.ls-onb-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ls-onb-step-title {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--text-normal);
+}
+
+.ls-onb-step-lead {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
+
+.ls-onb-demo {
+  margin-top: 2px;
+}
+
+.ls-onb-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--background-secondary);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.ls-onb-note-ic {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  color: var(--text-accent);
+}
+
+.ls-onb-note-ic .svg-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.ls-onb-note-text {
+  min-width: 0;
+}
+
+.ls-onb-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.ls-onb-extra:empty {
+  display: none;
+}
+
+.ls-onb-extra-tip {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.ls-onb .is-hidden {
+  display: none !important;
+}
+
+/* 通用按钮：双类名压过 Obsidian 的 button:not(.clickable-icon) 皮肤 */
+.ls-onb-btn.ls-onb-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--ls-onb-line);
+  border-radius: 6px;
+  background: var(--background-primary);
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ls-onb-btn.ls-onb-btn:hover {
+  background: var(--background-modifier-hover);
+}
+
+.ls-onb-btn.ls-onb-btn.mod-cta {
+  border-color: transparent;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.ls-onb-btn.ls-onb-btn.mod-cta:hover {
+  background: var(--interactive-accent-hover, var(--interactive-accent));
+  color: var(--text-on-accent);
+}
+
+.ls-onb-btn.ls-onb-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ls-onb-link.ls-onb-link {
+  height: 22px;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-accent);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ls-onb-link.ls-onb-link:hover {
+  text-decoration: underline;
+}
+
+.ls-onb-skip.ls-onb-skip {
+  height: 26px;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ls-onb-skip.ls-onb-skip:hover {
+  color: var(--text-normal);
+}
+
+.ls-onb-stepno {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-onb-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ls-onb-line);
+}
+
+.ls-onb-foot-right {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+/* -------------------------------------------------- 第 1 步：界面示意 */
+
+.ls-onb-mock {
+  position: relative;
+  display: flex;
+  height: 188px;
+  border: 1px solid var(--ls-onb-line);
+  border-radius: 10px;
+  background: var(--background-primary);
+  overflow: hidden;
+}
+
+.ls-onb-hintrow {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 5px;
+}
+
+.ls-onb-try {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: 9.5px;
+  line-height: 1.4;
+  opacity: 0.9;
+}
+
+.ls-onb-mock-side {
+  flex: 0 0 40%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-right: 1px solid var(--ls-onb-line);
+  background: var(--background-secondary);
+  cursor: pointer;
+  transition: box-shadow 0.14s ease, background 0.14s ease;
+}
+
+.ls-onb-mock-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  cursor: pointer;
+  transition: box-shadow 0.14s ease, background 0.14s ease;
+}
+
+.ls-onb-mock-side.is-lit,
+.ls-onb-mock-main.is-lit {
+  box-shadow: inset 0 0 0 1.5px var(--interactive-accent);
+  background: var(--background-modifier-hover);
+}
+
+.ls-onb-mock-brand {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-normal);
+}
+
+.ls-onb-mock-sub {
+  margin-left: auto;
+  font-size: 9px;
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.ls-onb-mock-tabs {
+  display: flex;
+  gap: 3px;
+}
+
+.ls-onb-mock-tab {
+  flex: 1 1 0;
+  padding: 3px 0;
+  border-radius: 4px;
+  background: var(--background-primary);
+  color: var(--text-faint);
+  font-size: 9.5px;
+  text-align: center;
+}
+
+.ls-onb-mock-tab.is-active {
+  color: var(--text-normal);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--interactive-accent);
+}
+
+.ls-onb-mock-input {
+  padding: 3px 6px;
+  border: 1px solid var(--ls-onb-line);
+  border-radius: 4px;
+  background: var(--background-primary);
+  color: var(--text-faint);
+  font-size: 9.5px;
+}
+
+.ls-onb-mock-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 3px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ls-onb-mock-row.is-leaf {
+  padding-left: 14px;
+  color: var(--text-normal);
+}
+
+.ls-onb-mock-caret {
+  flex: 0 0 auto;
+  display: inline-flex;
+  width: 10px;
+  height: 10px;
+  color: var(--text-faint);
+}
+
+.ls-onb-mock-caret .svg-icon {
+  width: 10px;
+  height: 10px;
+}
+
+.ls-onb-mock-n {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: 9px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-onb-mock-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ls-onb-mock-topic {
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  color: var(--text-faint);
+}
+
+.ls-onb-mock-topic .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.ls-onb-mock-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ls-onb-mock-article {
+  min-height: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 9.5px;
+  line-height: 1.75;
+}
+
+.ls-onb-mock-article h6 {
+  margin: 4px 0 2px;
+  color: var(--text-normal);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* 窄侧栏里正文会多折几行：超过两行就省略，别把最后一行切一半 */
+.ls-onb-mock-article > div {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ls-onb-mock-status {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+  border-top: 1px solid var(--ls-onb-line);
+  color: var(--text-faint);
+  font-size: 9px;
+}
+
+/* -------------------------------------------------- 第 2 步：放书进来 */
+
+.ls-onb-setup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.ls-onb-tree {
+  flex: 1 1 44%;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--ls-onb-line);
+  border-radius: 10px;
+  background: var(--background-secondary);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.ls-onb-tree-cap {
+  margin-bottom: 2px;
+  font-size: 9.5px;
+  color: var(--text-faint);
+}
+
+.ls-onb-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ls-onb-tree-row.is-file {
+  padding-left: 12px;
+  color: var(--text-normal);
+}
+
+.ls-onb-tree-ic {
+  flex: 0 0 auto;
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  color: var(--text-faint);
+}
+
+.ls-onb-tree-ic .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.ls-onb-tree-n {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: 9px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-onb-tree-tip {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--ls-onb-line);
+  font-size: 9.5px;
+  color: var(--text-faint);
+  white-space: normal;
+  line-height: 1.5;
+}
+
+.ls-onb-form {
+  flex: 1 1 44%;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--ls-onb-line);
+  border-radius: 10px;
+  background: var(--background-primary);
+}
+
+.ls-onb-form-cap {
+  font-size: 9.5px;
+  color: var(--text-faint);
+}
+
+.ls-onb-input.ls-onb-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--ls-onb-line);
+  border-radius: 5px;
+  background: var(--background-primary);
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: 11.5px;
+}
+
+.ls-onb-input.ls-onb-input:focus {
+  border-color: var(--interactive-accent);
+}
+
+.ls-onb-add.ls-onb-btn {
+  align-self: flex-start;
+  height: 26px;
+  font-size: 11.5px;
+}
+
+.ls-onb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+}
+
+.ls-onb-chips-cap,
+.ls-onb-chips-empty {
+  font-size: 9.5px;
+  color: var(--text-faint);
+}
+
+.ls-onb-chip.ls-onb-chip {
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--ls-onb-line);
+  border-radius: 4px;
+  background: var(--background-secondary);
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.5;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ls-onb-chip.ls-onb-chip:hover {
+  border-color: var(--background-modifier-border-hover, var(--ls-onb-line));
+  color: var(--text-normal);
+}
+
+.ls-onb-chip.ls-onb-chip.is-in {
+  color: var(--text-faint);
+  text-decoration: line-through;
+  cursor: default;
+}
+
+/* -------------------------------------------------- 第 3 步：浏览与检索 */
+
+.ls-onb-browse {
+  border: 1px solid var(--ls-onb-line);
+  border-radius: 10px;
+  background: var(--background-primary);
+  overflow: hidden;
+}
+
+.ls-onb-browse-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px 0;
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--ls-onb-line);
+}
+
+.ls-onb-browse-tab.ls-onb-browse-tab {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 5px 5px 0 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ls-onb-browse-tab.ls-onb-browse-tab:hover {
+  color: var(--text-normal);
+}
+
+.ls-onb-browse-tab.ls-onb-browse-tab.is-active {
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-weight: 600;
+}
+
+.ls-onb-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 128px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px;
+}
+
+.ls-onb-cat {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 4px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.ls-onb-cat:hover {
+  background: var(--background-modifier-hover);
+}
+
+.ls-onb-caret {
+  flex: 0 0 auto;
+  display: inline-flex;
+  width: 10px;
+  height: 10px;
+  color: var(--text-faint);
+  transition: transform 0.14s ease;
+}
+
+.ls-onb-caret .svg-icon {
+  width: 10px;
+  height: 10px;
+}
+
+.ls-onb-cat.is-open .ls-onb-caret {
+  transform: rotate(90deg);
+}
+
+.ls-onb-book {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 20px;
+  border-radius: 4px;
+  color: var(--text-normal);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.ls-onb-book:hover {
+  background: var(--background-modifier-hover);
+}
+
+.ls-onb-book.is-current {
+  background: var(--background-modifier-hover);
+  box-shadow: inset 2px 0 0 var(--interactive-accent);
+}
+
+.ls-onb-searchfield {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  border: 1px solid var(--ls-onb-line);
+  border-radius: 6px;
+  background: var(--background-primary);
+}
+
+.ls-onb-searchfield:focus-within {
+  border-color: var(--interactive-accent);
+}
+
+.ls-onb-searchic {
+  flex: 0 0 auto;
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  color: var(--text-faint);
+}
+
+.ls-onb-searchic .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.ls-onb-searchfield .ls-onb-input.ls-onb-input {
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.ls-onb-sum {
+  font-size: 9.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-onb-results {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ls-onb-hit {
+  padding: 5px 6px;
+  border-radius: 5px;
+  background: var(--background-secondary);
+}
+
+.ls-onb-hit-title {
+  color: var(--text-normal);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.ls-onb-hit-snip {
+  margin-top: 1px;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.ls-onb-hit mark,
+.ls-onb-hit-title mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: var(--text-highlight-bg, rgba(255, 208, 0, 0.35));
+  color: inherit;
+}
+
+.ls-onb-empty {
+  padding: 6px 2px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+
+/* -------------------------------------------------- 第 4 步：开始阅读 */
+
+.ls-onb-reader {
+  border: 1px solid var(--ls-onb-line);
+  border-radius: 10px;
+  background: var(--background-primary);
+  overflow: hidden;
+}
+
+.ls-onb-reader-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ls-onb-line);
+  background: var(--background-secondary);
+}
+
+.ls-onb-icbtn.ls-onb-icbtn {
+  flex: 0 0 auto;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ls-onb-icbtn.ls-onb-icbtn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.ls-onb-icbtn.ls-onb-icbtn.is-on {
+  color: var(--text-accent);
+}
+
+.ls-onb-reader-title {
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ls-onb-fonts {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ls-onb-fontval {
+  min-width: 16px;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-onb-reader-body {
+  display: flex;
+  height: 172px;
+}
+
+.ls-onb-reader-toc {
+  flex: 0 0 92px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border-right: 1px solid var(--ls-onb-line);
+  background: var(--background-secondary);
+  overflow: hidden;
+}
+
+.ls-onb-reader-body.no-toc .ls-onb-reader-toc {
+  display: none;
+}
+
+.ls-onb-toc-cap {
+  margin-bottom: 2px;
+  color: var(--text-faint);
+  font-size: 9px;
+}
+
+.ls-onb-toc-row {
+  display: flex;
+  gap: 4px;
+  padding: 2px 3px;
+  border-radius: 3px;
+  color: var(--text-muted);
+  font-size: 9.5px;
+  line-height: 1.4;
+  overflow: hidden;
+}
+
+.ls-onb-toc-row.is-active {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.ls-onb-toc-n {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-onb-toc-t {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ls-onb-reader-page {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 12px 10px;
+  overflow: auto;
+  font-size: 15px;
+  line-height: 1.8;
+}
+
+.ls-onb-reader-page h5 {
+  margin: 0.55em 0 0.25em;
+  color: var(--text-normal);
+  font-size: 1em;
+  font-weight: 650;
+}
+
+.ls-onb-reader-page h5.is-flash {
+  color: var(--text-accent);
+}
+
+.ls-onb-p {
+  margin-bottom: 0.4em;
+  color: var(--text-muted);
+}
+
+.ls-onb-reader-rail {
+  flex: 0 0 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 4px;
+  border-left: 1px solid var(--ls-onb-line);
+}
+
+.ls-onb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--background-modifier-border);
+  cursor: pointer;
+}
+
+.ls-onb-dot:hover {
+  background: var(--text-faint);
+}
+
+.ls-onb-dot.is-active {
+  background: var(--interactive-accent);
+  box-shadow: 0 0 0 3px var(--background-modifier-hover);
+}
+
+.ls-onb-reader-status {
+  display: flex;
+  gap: 10px;
+  padding: 4px 8px;
+  border-top: 1px solid var(--ls-onb-line);
+  background: var(--background-secondary);
+  color: var(--text-faint);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 窄屏：步骤字藏掉只留数字，演示区压缩，页脚仍然贴底 */
+@media (max-width: 520px) {
+  .ls-onb.ls-onb {
+    padding: 12px 12px 10px;
+  }
+
+  .ls-onb-chip-label {
+    display: none;
+  }
+
+  .ls-onb-step-chip.ls-onb-step-chip {
+    padding: 0 4px;
+  }
+
+  .ls-onb-mock {
+    height: 168px;
+  }
+
+  .ls-onb-mock-side {
+    flex-basis: 44%;
+  }
+
+  .ls-onb-reader-body {
+    height: 156px;
+  }
+
+  .ls-onb-reader-toc {
+    flex-basis: 76px;
+  }
+
+  .ls-onb-stage {
+    max-height: 54vh;
+  }
+}
+
+@media (max-height: 560px) {
+  .ls-onb-stage {
+    max-height: 44vh;
+  }
 }

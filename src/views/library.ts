@@ -1,8 +1,13 @@
 import { ItemView, Notice, WorkspaceLeaf, debounce } from "obsidian";
 import { setPluginIcon } from "../icons";
-import { BookMeta, TreeNode } from "../types";
+import { BookMeta, CoverSize, TreeNode } from "../types";
 import { Library, normalizeRoot, rootDisplayName } from "../library";
 import { SearchPane } from "./search-pane";
+import { attachClearButton } from "../ui";
+import { showPopup, PopupItem } from "../menu";
+import { attachPathSuggest, foldersFromFiles, PathSuggestHandle } from "../suggest";
+import { openFloat, FloatPanel } from "../float";
+import { coverLink, plainPreview } from "../cover";
 import type LivingStonePlugin from "../main";
 
 export const VIEW_TYPE_LIBRARY = "living-stone-library";
@@ -16,6 +21,12 @@ const TAB_META: Record<Tab, { label: string; icon: string }> = {
   library: { label: "书库", icon: "library" },
   search: { label: "搜索", icon: "search" },
 };
+
+/** 设置面板的内部 API：没有公开类型，只探测用得到的两三个方法 */
+interface SettingPanel {
+  open?: () => void;
+  openTabById?: (id: string) => void;
+}
 
 export class LibrarySidebarView extends ItemView {
   plugin: LivingStonePlugin;
@@ -32,15 +43,34 @@ export class LibrarySidebarView extends ItemView {
   /** 头部副标题：书库页显示篇数/分类数，搜索页显示检索范围 */
   private subEl: HTMLElement | null = null;
   private inputEl: HTMLInputElement | null = null;
+  /** 代码里改输入框内容后，用它刷新「清空」按钮的显隐 */
+  private syncClear: (() => void) | null = null;
   private tabsEl: HTMLElement | null = null;
   /** 「全部折叠」只在书库页有意义，搜索页隐藏 */
   private collapseBtn: HTMLElement | null = null;
+  /** 搜索框右边的「检索范围」图标按钮：只用来开合浮窗，状态由检索面板同步 */
+  private scopeBtn: HTMLButtonElement | null = null;
+  private scopeBadge: HTMLElement | null = null;
   private expanded: Set<string>;
   private treeEl: HTMLElement | null = null;
   /** 「已忽略」区块是否展开：默认折叠，只留一行计数，点开才列出被拿掉的目录 */
   private ignoreOpen = false;
-  /** 书库管理面板：排序 / 添加 / 删除书库，就地操作不跳设置页 */
+  /** 书库管理面板：排序 / 添加 / 删除书库，点齿轮在侧栏之上弹浮窗 */
   private libPanelOpen = false;
+  /** 齿轮按钮：浮窗贴着它弹，重绘后要重新绑 */
+  private libBtn: HTMLButtonElement | null = null;
+  private libFloat: FloatPanel | null = null;
+  /** 「添加书库」路径补全的句柄：面板关掉时要把挂 body 的列表一起撤掉 */
+  private pathSuggest: PathSuggestHandle | null = null;
+  /** 「正在阅读」书架是否展开：默认展开，收起只是临时状态，不写进设置 */
+  private nowOpen = true;
+  /** 封面缓存：path|mtime → 图片地址或正文预览，重绘时不再重读书 */
+  private covers = new Map<string, { img?: string; preview?: string }>();
+  /**
+   * 重绘前记下滚动位置。加入/移出「正在阅读」也要整块重绘，
+   * 不记的话书库会跳回顶部（书架是横滑的，高度不变，按像素还原就够准）。
+   */
+  private scrollMemo = { tree: 0, rail: 0 };
 
   /** 书库分组在展开清单里的键，和目录 rel 分开存，避免撞名 */
   private rootKey(i: number): string {
@@ -109,6 +139,9 @@ export class LibrarySidebarView extends ItemView {
   }
 
   async onClose() {
+    // 浮窗挂在 body 上，不随 contentEl 一起清掉，得自己收
+    this.libFloat?.close();
+    this.pane?.unmount();
     this.contentEl.empty();
   }
 
@@ -131,10 +164,28 @@ export class LibrarySidebarView extends ItemView {
     this.render();
   }
 
+  /**
+   * 只把「当前这本」的高亮挪一下，不重绘整棵树。
+   * 切书很频繁（每次点书行、每次走历史），整棵重绘会丢滚动位置、把展开的分类收回去。
+   */
+  syncCurrent() {
+    const current = this.plugin.activeReaderPath?.() ?? "";
+    const rows = this.contentEl.querySelectorAll<HTMLElement>(
+      ".lsb-book[data-path], .lsb-now-card[data-path]"
+    );
+    for (const row of Array.from(rows)) {
+      const on = !!current && row.getAttribute("data-path") === current;
+      row.toggleClass("is-current", on);
+      if (on) row.setAttr("aria-current", "true");
+      else row.removeAttribute("aria-current");
+    }
+  }
+
   // ------------------------------------------------------------------ 渲染
 
   private render() {
     const root = this.contentEl;
+    this.rememberScroll();
     root.empty();
     root.addClass("lsb");
 
@@ -171,25 +222,31 @@ export class LibrarySidebarView extends ItemView {
       attr: { "aria-label": "重建索引", title: "重建索引" },
     });
     setPluginIcon(refreshBtn, "refresh-cw", "重建");
-    refreshBtn.addEventListener("click", async (e) => {
+    refreshBtn.addEventListener("click", (e) => {
       e.preventDefault();
-      await this.plugin.rebuildIndex();
-      this.refresh();
+      void this.plugin.rebuildIndex().then(() => this.refresh());
     });
 
-    // 书库设置：在侧栏里直接排序、添加、删除书库
+    // 书库设置：在浮窗里排序、添加、删除书库。只要一个齿轮，不要按钮底色
     const libBtn = head.createEl("button", {
-      cls: "lsb-icon-btn lsb-lib-btn" + (this.libPanelOpen ? " is-active" : ""),
-      attr: { "aria-label": "书库设置", title: "书库设置：排序、添加、删除书库" },
+      cls:
+        "lsb-icon-btn lsb-lib-btn clickable-icon" + (this.libPanelOpen ? " is-active" : ""),
+      attr: {
+        "aria-label": "书库设置",
+        title: "书库设置：排序、添加、删除书库",
+        "aria-expanded": this.libPanelOpen ? "true" : "false",
+      },
     });
-    setPluginIcon(libBtn, "settings", "书库");
+    setPluginIcon(libBtn, "settings", "⚙");
+    this.libBtn = libBtn;
     libBtn.addEventListener("click", (e) => {
       e.preventDefault();
-      this.libPanelOpen = !this.libPanelOpen;
-      this.render();
+      if (this.libPanelOpen) this.closeLibPanel();
+      else this.openLibPanel();
     });
 
-    if (this.libPanelOpen) this.renderLibPanel(root);
+    // 面板是挂 body 上的浮窗：重绘换了新按钮，就按新按钮的位置重新开一次
+    if (this.libPanelOpen) this.openLibPanel();
 
     // 子分页：书库（目录树）/ 搜索（全文检索）。两个子页共用一个输入框，
     // 但各自保留自己的内容与结果，来回切不会丢。
@@ -208,7 +265,9 @@ export class LibrarySidebarView extends ItemView {
     }
 
     const searchWrap = root.createDiv({ cls: "lsb-search" });
-    const input = searchWrap.createEl("input", {
+    // 输入框单独包一层：清空按钮绝对定位在它右下角，后面再加「范围」图标也不会打架
+    const field = searchWrap.createDiv({ cls: "lsb-search-field" });
+    const input = field.createEl("input", {
       cls: "lsb-filter-input",
       attr: { type: "text", spellcheck: "false" },
     });
@@ -232,17 +291,83 @@ export class LibrarySidebarView extends ItemView {
         this.setTab("library");
       }
     });
+    this.syncClear = attachClearButton(field, input);
+
+    // 检索范围：只留一个符号按钮，点开浮窗在侧边栏之上选目录（矮窗口里也挤不掉）
+    const scopeBtn = searchWrap.createEl("button", {
+      cls: "lsb-icon-btn lsb-scope-btn clickable-icon",
+      attr: { type: "button", "aria-label": "检索范围", title: "检索范围" },
+    });
+    setPluginIcon(scopeBtn, "list-tree", "范");
+    const scopeBadge = scopeBtn.createSpan({ cls: "lsb-scope-badge is-empty" });
+    this.scopeBtn = scopeBtn;
+    this.scopeBadge = scopeBadge;
+    scopeBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.pane?.toggleScopePanel(scopeBtn);
+    });
 
     this.bodyEl = root.createDiv({ cls: "lsb-body" });
     this.syncChrome();
     this.renderBody();
   }
 
-  /** 书库管理面板：就地排序、改名、删除、添加，改动立即重建索引 */
-  private renderLibPanel(parent: HTMLElement) {
+  /** 「添加书库」的候选目录：库里含 Markdown 的目录，篇数口径与侧栏一致 */
+  private folderDirs() {
+    const vault = this.app.vault as unknown as {
+      getFiles?: () => { path: string; extension: string }[];
+    };
+    return foldersFromFiles(vault.getFiles?.() ?? [], true);
+  }
+
+  /** 点齿轮：在侧栏之上弹一个浮窗，侧栏再矮也不占它的高度 */
+  private openLibPanel() {
+    const anchor = this.libBtn;
+    if (!anchor || !anchor.isConnected) return;
+    // 重绘后重开：先收旧的（onClose 只清引用），再按新位置建一个
+    this.libFloat?.close();
+    const float = openFloat({
+      anchor,
+      cls: "lsb-libpanel lsb-libpop",
+      label: "书库管理",
+      width: 320,
+      // 路径补全列表挂 body，点它不算「点外面」
+      inside: () => Array.from(activeDocument.querySelectorAll(".ls-path-ac")),
+      onClose: () => {
+        this.libFloat = null;
+        this.libPanelOpen = false;
+        this.pathSuggest?.destroy();
+        this.pathSuggest = null;
+        this.syncLibButton();
+      },
+    });
+    this.libFloat = float;
+    this.libPanelOpen = true;
+    this.renderLibPanel(float.el);
+    float.reposition();
+    this.syncLibButton();
+  }
+
+  private closeLibPanel() {
+    this.libPanelOpen = false;
+    this.libFloat?.close();
+    this.syncLibButton();
+  }
+
+  /** 齿轮的选中态与展开状态：面板开合后统一刷这里 */
+  private syncLibButton() {
+    const btn = this.libBtn;
+    if (!btn) return;
+    btn.toggleClass("is-active", this.libPanelOpen);
+    btn.setAttr("aria-expanded", this.libPanelOpen ? "true" : "false");
+  }
+
+  /** 书库管理面板的内容：就地排序、改名、删除、添加，改动立即重建索引 */
+  private renderLibPanel(panel: HTMLElement) {
     const roots = this.plugin.settings.dataRoots ?? [];
     const names = this.plugin.settings.dataRootNames ?? [];
-    const panel = parent.createDiv({ cls: "lsb-libpanel" });
+    panel.empty();
 
     const head = panel.createDiv({ cls: "lsb-libpanel-head" });
     head.createSpan({ cls: "lsb-libpanel-title", text: "书库管理" });
@@ -252,9 +377,8 @@ export class LibrarySidebarView extends ItemView {
       attr: { title: "打开 Living Stone 设置页" },
     });
     full.addEventListener("click", () => {
-      // Obsidian 没有公开的「跳到某个插件设置」API，拿不到就提示手动进入
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const setting = (this.app as any).setting;
+      // Obsidian 没有公开的「跳到某个插件设置」API，这里探测内部设置面板，拿不到就提示手动进入
+      const setting = (this.app as unknown as { setting?: SettingPanel }).setting;
       if (setting?.open) {
         setting.open();
         setting.openTabById?.(this.plugin.manifest.id);
@@ -263,13 +387,12 @@ export class LibrarySidebarView extends ItemView {
       }
     });
     const close = head.createEl("button", {
-      cls: "lsb-icon-btn lsb-libpanel-close",
+      cls: "lsb-icon-btn lsb-libpanel-close clickable-icon",
       text: "×",
       attr: { "aria-label": "收起书库设置", title: "收起" },
     });
     close.addEventListener("click", () => {
-      this.libPanelOpen = false;
-      this.render();
+      this.closeLibPanel();
     });
 
     const commit = async (nextRoots: string[], nextNames: string[]) => {
@@ -311,11 +434,10 @@ export class LibrarySidebarView extends ItemView {
         next[i] = name.value.trim();
         void commit(roots, next);
       });
-      fields.createSpan({
-        cls: "lsb-libpanel-meta",
-        text: `${root} · ${countOf(i)} 篇`,
-        attr: { title: root },
-      });
+      // 路径可能很长，篇数单独靠右：窄侧栏里至少还能看见「多少篇」
+      const meta = fields.createDiv({ cls: "lsb-libpanel-meta", attr: { title: root } });
+      meta.createSpan({ cls: "lsb-libpanel-path", text: root });
+      meta.createSpan({ cls: "lsb-libpanel-count", text: `${countOf(i)} 篇` });
 
       const actions = row.createDiv({ cls: "lsb-libpanel-actions" });
       const up = actions.createEl("button", {
@@ -355,10 +477,38 @@ export class LibrarySidebarView extends ItemView {
       list.createDiv({ cls: "lsb-libpanel-empty", text: "还没有书库，先在下面添加一个。" });
     }
 
+    // 封面大小：小 / 中 / 大，点一下立刻重绘书架
+    const sizeRow = panel.createDiv({ cls: "lsb-libpanel-size" });
+    sizeRow.createSpan({ cls: "lsb-libpanel-size-label", text: "正在阅读封面" });
+    const sizeOpts = sizeRow.createDiv({ cls: "lsb-libpanel-size-opts" });
+    const coverSize = this.plugin.settings.coverSize ?? "m";
+    for (const item of [
+      { key: "s", label: "小" },
+      { key: "m", label: "中" },
+      { key: "l", label: "大" },
+    ] as { key: CoverSize; label: string }[]) {
+      const b = sizeOpts.createEl("button", {
+        cls: "lsb-libpanel-size-btn" + (coverSize === item.key ? " is-active" : ""),
+        text: item.label,
+        attr: { "aria-label": `正在阅读封面：${item.label}` },
+      });
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        void this.plugin.setCoverSize(item.key);
+      });
+    }
+
     const add = panel.createDiv({ cls: "lsb-libpanel-add" });
-    const pathInput = add.createEl("input", {
+    add.createDiv({ cls: "lsb-libpanel-add-title", text: "＋ 添加书库" });
+    const pathField = add.createDiv({ cls: "lsb-libpanel-add-field" });
+    const pathInput = pathField.createEl("input", {
       cls: "lsb-libpanel-add-path",
-      attr: { type: "text", placeholder: "库内路径，如 02 资源/03 书库", spellcheck: "false" },
+      attr: {
+        type: "text",
+        placeholder: "库内路径，如 02 资源/03 书库",
+        spellcheck: "false",
+        autocomplete: "off",
+      },
     });
     const addRow = add.createDiv({ cls: "lsb-libpanel-add-row" });
     const nameInput = addRow.createEl("input", {
@@ -366,6 +516,13 @@ export class LibrarySidebarView extends ItemView {
       attr: { type: "text", placeholder: "书库名（可选）", spellcheck: "false" },
     });
     const addBtn = addRow.createEl("button", { cls: "lsb-libpanel-add-btn", text: "添加" });
+    // 路径补全：列库里真实存在、且有 Markdown 的目录，选中即填好，顺手把焦点送到书名框
+    this.pathSuggest?.destroy();
+    this.pathSuggest = attachPathSuggest(pathInput, pathField, this.folderDirs(), roots, {
+      onPick: () => nameInput.focus(),
+      // 面板是浮窗但内容区可滚，列表挂 body 上才不会被裁掉
+      floating: true,
+    });
     const submit = () => {
       const path = normalizeRoot(pathInput.value.trim());
       if (!path) return;
@@ -407,7 +564,7 @@ export class LibrarySidebarView extends ItemView {
   /** 分页高亮、输入框内容/占位、头部副标题、折叠按钮显隐，全部按当前子页同步 */
   private syncChrome() {
     if (this.tabsEl) {
-      for (const b of Array.from(this.tabsEl.querySelectorAll(".lsb-tab")) as HTMLElement[]) {
+      for (const b of Array.from(this.tabsEl.querySelectorAll<HTMLElement>(".lsb-tab"))) {
         const on = b.getAttribute("data-tab") === this.tab;
         b.toggleClass("is-active", on);
         b.setAttr("aria-selected", on ? "true" : "false");
@@ -419,8 +576,12 @@ export class LibrarySidebarView extends ItemView {
       this.inputEl.placeholder = search
         ? "检索正文，空格分隔多个关键词…"
         : "筛选书名…";
+      // 换页时词是代码塞进去的，不会触发 input，清空按钮得手动同步
+      this.syncClear?.();
     }
     this.collapseBtn?.toggleClass("lsr-hidden", this.tab !== "library");
+    // 范围只对全文检索有意义，书库页不显示这个按钮
+    this.scopeBtn?.toggleClass("lsr-hidden", this.tab !== "search");
     if (this.subEl) {
       const groups = this.rootGroups();
       this.subEl.setText(
@@ -435,6 +596,7 @@ export class LibrarySidebarView extends ItemView {
   private renderBody() {
     const body = this.bodyEl;
     if (!body) return;
+    this.rememberScroll();
     body.empty();
 
     if (this.tab === "search") {
@@ -442,12 +604,194 @@ export class LibrarySidebarView extends ItemView {
       // 面板自己保留关键词与结果，重挂即恢复（有词但没结果时会自动重跑）
       this.pane.unmount();
       this.pane.mount(body);
+      // 挂载后重新认领按钮：徽标数字与选中态跟着范围走
+      if (this.scopeBtn) this.pane.bindScopeButton(this.scopeBtn, this.scopeBadge);
       return;
     }
 
     this.pane?.unmount();
+    // 筛选书名时让列表占满：正在阅读先收起来，免得结果被挤到下面
+    if (!this.libFilter) this.renderReadingNow(body);
     this.treeEl = body.createDiv({ cls: "lsb-tree" });
     this.renderTree();
+    this.restoreScroll();
+  }
+
+  /** 重绘前记录纵向（书库树）与横向（正在阅读书架）的滚动位置 */
+  private rememberScroll() {
+    const tree = this.contentEl.querySelector<HTMLElement>(".lsb-tree");
+    if (tree) this.scrollMemo.tree = tree.scrollTop;
+    const rail = this.contentEl.querySelector<HTMLElement>(".lsb-now-rail");
+    if (rail) this.scrollMemo.rail = rail.scrollLeft;
+  }
+
+  /** 新 DOM 建好后把位置放回去；元素不存在（如搜索页）就跳过 */
+  private restoreScroll() {
+    if (this.treeEl && this.scrollMemo.tree) this.treeEl.scrollTop = this.scrollMemo.tree;
+    const rail = this.bodyEl?.querySelector<HTMLElement>(".lsb-now-rail");
+    if (rail && this.scrollMemo.rail) rail.scrollLeft = this.scrollMemo.rail;
+  }
+
+  // ------------------------------------------------------------ 正在阅读
+
+  /** 正在阅读：横向书架，封面 + 书名；点开切换，长按另开标签页 */
+  private renderReadingNow(parent: HTMLElement) {
+    const all = this.plugin.settings.readingNow ?? [];
+    // 只清理「文件真的没了」的条目：索引还没建好（启动瞬间）或书被临时忽略时都要留着
+    const exists = (path: string) => {
+      if (this.library.byPath.has(path)) return true;
+      const vault = this.app.vault as unknown as { getAbstractFileByPath?: (p: string) => unknown };
+      return !!vault.getAbstractFileByPath?.(path);
+    };
+    const keep = all.filter(exists);
+    if (keep.length !== all.length) {
+      this.plugin.settings.readingNow = keep;
+      void this.plugin.saveSettings();
+    }
+    const books = keep
+      .map((path) => this.library.byPath.get(path))
+      .filter((b): b is BookMeta => !!b);
+    if (!books.length) return;
+
+    const size = this.plugin.settings.coverSize ?? "m";
+    const wrap = parent.createDiv({ cls: `lsb-now lsb-now-${size}` });
+    const head = wrap.createDiv({ cls: "lsb-now-head" });
+    const caret = head.createSpan({ cls: "lsb-caret" + (this.nowOpen ? " is-open" : "") });
+    setPluginIcon(caret, "chevron-right", "▸");
+    head.createSpan({ cls: "lsb-now-title", text: "正在阅读" });
+    head.createSpan({ cls: "lsb-now-count", text: String(books.length) });
+
+    const rail = wrap.createDiv({ cls: "lsb-now-rail" });
+    // 鼠标滚轮上下滚也要能横向移动书架（触控板的横向手势浏览器自己会处理）
+    rail.addEventListener(
+      "wheel",
+      (e: WheelEvent) => {
+        if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+        if (rail.scrollWidth <= rail.clientWidth) return;
+        e.preventDefault();
+        rail.scrollLeft += e.deltaY;
+      },
+      { passive: false }
+    );
+    const apply = (open: boolean) => {
+      wrap.toggleClass("is-collapsed", !open);
+      caret.toggleClass("is-open", open);
+    };
+    head.addEventListener("click", () => {
+      this.nowOpen = !this.nowOpen;
+      apply(this.nowOpen);
+    });
+    apply(this.nowOpen);
+
+    for (const book of books) this.renderNowCard(rail, book);
+  }
+
+  private renderNowCard(rail: HTMLElement, book: BookMeta) {
+    const card = rail.createDiv({
+      cls: "lsb-now-card",
+      attr: { "data-path": book.path, title: `${book.title}\n单击阅读 · 长按在新标签页打开` },
+    });
+    const cover = card.createDiv({ cls: "lsb-now-cover" });
+    card.createDiv({ cls: "lsb-now-name", text: book.title, attr: { title: book.title } });
+    // 正在读的那本在书架上也要标出来
+    if ((this.plugin.activeReaderPath?.() ?? "") === book.path) card.addClass("is-current");
+
+    const x = card.createEl("button", {
+      cls: "lsb-now-x clickable-icon",
+      attr: { "aria-label": `移出「正在阅读」：${book.title}`, title: "移出正在阅读" },
+    });
+    setPluginIcon(x, "x", "×");
+    for (const evt of ["pointerdown", "pointerup", "click"]) {
+      x.addEventListener(evt, (e: Event) => e.stopPropagation());
+    }
+    x.addEventListener("click", (e) => {
+      e.preventDefault();
+      void this.plugin.toggleReadingNow(book.path);
+    });
+
+    this.bindLongPress(
+      card,
+      () => void this.plugin.openInNewTab(book),
+      () => void this.plugin.activateReader(book)
+    );
+    void this.fillCover(cover, book);
+  }
+
+  /** 封面：书里有图就用图，没有就拿开头几行当预览 */
+  private async fillCover(cover: HTMLElement, book: BookMeta) {
+    const key = `${book.path}|${book.mtime}`;
+    let info = this.covers.get(key);
+    if (!info) {
+      info = {};
+      try {
+        const raw = await this.plugin.library.read(book);
+        const link = coverLink(raw);
+        if (link) {
+          const file = this.app.metadataCache.getFirstLinkpathDest(link, book.path);
+          if (file) info.img = this.app.vault.adapter.getResourcePath(file.path);
+        }
+        if (!info.img) info.preview = plainPreview(raw);
+      } catch {
+        info.preview = "";
+      }
+      this.covers.set(key, info);
+    }
+    // 读完可能已经重绘过，别往废弃的节点里塞
+    if (!cover.isConnected) return;
+    if (info.img) {
+      cover.addClass("has-img");
+      cover.createEl("img", { attr: { src: info.img, alt: "" } });
+      return;
+    }
+    cover.addClass("is-text");
+    cover.createDiv({ cls: "lsb-now-cover-text", text: info.preview || book.title });
+  }
+
+  /**
+   * 长按 = 另开标签页，单击 = 回调；鼠标右键等价于长按。
+   * 滑动超过 10px 视为滚动，取消长按（触屏横向滑动书架时不会误触）。
+   */
+  private bindLongPress(el: HTMLElement, onLong: () => void, onTap: () => void) {
+    let timer = 0;
+    let fired = false;
+    let startX = 0;
+    let startY = 0;
+    const clear = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = 0;
+    };
+    el.addEventListener("pointerdown", (e) => {
+      if ((e.target as HTMLElement | null)?.closest?.("button")) return;
+      fired = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      clear();
+      timer = window.setTimeout(() => {
+        timer = 0;
+        fired = true;
+        onLong();
+      }, 450);
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (timer && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) > 10) clear();
+    });
+    el.addEventListener("pointerup", clear);
+    el.addEventListener("pointercancel", clear);
+    el.addEventListener("pointerleave", clear);
+    el.addEventListener("contextmenu", (e) => {
+      if ((e.target as HTMLElement | null)?.closest?.("button")) return;
+      e.preventDefault();
+      clear();
+      fired = true;
+      onLong();
+    });
+    el.addEventListener("click", () => {
+      if (fired) {
+        fired = false;
+        return;
+      }
+      onTap();
+    });
   }
 
   /**
@@ -643,82 +987,109 @@ export class LibrarySidebarView extends ItemView {
   }
 
   private decorateBookRow(row: HTMLElement, book: BookMeta) {
+    row.setAttr("data-path", book.path);
     row.createSpan({ cls: "lsb-book-icon" }).setText("•");
     const main = row.createDiv({ cls: "lsb-book-main" });
     main.createDiv({ cls: "lsb-book-title", text: book.title });
     if (book.group) main.createDiv({ cls: "lsb-book-meta", text: book.group });
     row.setAttribute("title", "单击切换书籍 · 长按在新标签页打开");
 
-    // 单本忽略：与目录行的忽略按钮同一套样式与操作（eye-off 图标，低调常在）
-    const ignoreBtn = row.createEl("button", {
-      cls: "lsb-dir-ignore lsb-book-ignore clickable-icon",
-      attr: {
-        "aria-label": `忽略「${book.title}」`,
-        title: "忽略这本书（不在书库显示，也不参与检索）",
-      },
+    // 右侧「更多」：加入正在阅读 / 分享 / 另开 / 忽略，都收在这一个入口里
+    const moreBtn = row.createEl("button", {
+      cls: "lsb-book-more clickable-icon",
+      attr: { "aria-label": `更多操作：${book.title}`, title: "更多操作" },
     });
-    setPluginIcon(ignoreBtn, "eye-off", "忽略");
+    setPluginIcon(moreBtn, "more-horizontal", "⋯");
     for (const evt of ["pointerdown", "pointerup", "click", "contextmenu"]) {
-      ignoreBtn.addEventListener(evt, (e: Event) => e.stopPropagation());
+      moreBtn.addEventListener(evt, (e: Event) => e.stopPropagation());
     }
-    ignoreBtn.addEventListener("click", (e) => {
+    moreBtn.addEventListener("click", (e) => {
       e.preventDefault();
-      void this.ignoreBook(book);
+      this.openBookMenu(moreBtn, book);
     });
 
     // 多标签时标出当前正在看的那本（侧栏重绘后也能认出来）
     const current = this.plugin.activeReaderPath?.() ?? "";
     row.toggleClass("is-current", !!current && current === book.path);
 
-    // 长按 = 另外开一个标签页；鼠标和触屏都走 pointer 事件，滑动超过阈值视为滚动
-    let timer = 0;
-    let fired = false;
-    let startX = 0;
-    let startY = 0;
-    const clear = () => {
-      if (timer) window.clearTimeout(timer);
-      timer = 0;
-    };
-    const openAnother = () => {
-      fired = true;
-      void this.plugin.openInNewTab(book);
-      row.addClass("is-open");
-      window.setTimeout(() => row.removeClass("is-open"), 600);
-    };
-    row.addEventListener("pointerdown", (e) => {
-      if ((e.target as HTMLElement | null)?.closest?.("button")) return;
-      fired = false;
-      startX = e.clientX;
-      startY = e.clientY;
-      clear();
-      timer = window.setTimeout(() => {
-        timer = 0;
-        openAnother();
-      }, 450);
-    });
-    row.addEventListener("pointermove", (e) => {
-      if (timer && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) > 10) clear();
-    });
-    row.addEventListener("pointerup", clear);
-    row.addEventListener("pointercancel", clear);
-    row.addEventListener("pointerleave", clear);
-    // 桌面右键也提供同样的入口，免得只有触屏才能发现长按
-    row.addEventListener("contextmenu", (e) => {
-      if ((e.target as HTMLElement | null)?.closest?.("button")) return;
-      e.preventDefault();
-      clear();
-      openAnother();
-    });
-
-    row.addEventListener("click", () => {
-      if (fired) {
-        fired = false;
-        return;
+    this.bindLongPress(
+      row,
+      () => {
+        void this.plugin.openInNewTab(book);
+        row.addClass("is-open");
+        window.setTimeout(() => row.removeClass("is-open"), 600);
+      },
+      () => {
+        void this.plugin.activateReader(book);
+        row.addClass("is-open");
+        window.setTimeout(() => row.removeClass("is-open"), 600);
       }
-      void this.plugin.activateReader(book);
-      row.addClass("is-open");
-      window.setTimeout(() => row.removeClass("is-open"), 600);
+    );
+  }
+
+  /** 书行的「更多」菜单 */
+  private openBookMenu(anchor: HTMLElement, book: BookMeta) {
+    const inShelf = (this.plugin.settings.readingNow ?? []).includes(book.path);
+    const items: PopupItem[] = [
+      {
+        icon: inShelf ? "book-minus" : "book-plus",
+        label: inShelf ? "移出「正在阅读」" : "加入「正在阅读」",
+        onClick: () => void this.plugin.toggleReadingNow(book.path),
+      },
+      {
+        icon: "share",
+        label: "分享 md 文档",
+        onClick: () => void this.plugin.shareBooks([book], book.title),
+      },
+      {
+        icon: "external-link",
+        label: "在新标签页打开",
+        onClick: () => void this.plugin.openInNewTab(book),
+      },
+      {
+        icon: "eye-off",
+        label: "忽略这本书",
+        danger: true,
+        onClick: () => void this.ignoreBook(book),
+      },
+    ];
+    showPopup(anchor, items, book.title, book.group || book.path);
+  }
+
+  /** 分类下的全部书（含子分类），打包分享用 */
+  private booksOf(node: TreeNode): BookMeta[] {
+    const out: BookMeta[] = [...node.books];
+    for (const child of node.children) out.push(...this.booksOf(child));
+    return out;
+  }
+
+  /** 分类行的「更多」菜单：整包分享 + 忽略 */
+  private openDirMenu(anchor: HTMLElement, node: TreeNode) {
+    const books = this.booksOf(node);
+    const items: PopupItem[] = [];
+    if (books.length) {
+      items.push({
+        icon: "book-plus",
+        label: "加入「正在阅读」",
+        hint: `${books.length} 篇`,
+        onClick: () => void this.plugin.addReadingNow(books.map((b) => b.path)),
+      });
+      items.push({
+        icon: "share",
+        label: "分享整个分类",
+        hint: `${books.length} 篇打包`,
+        onClick: () => void this.plugin.shareBooks(books, node.name),
+      });
+    }
+    items.push({
+      icon: "eye-off",
+      label: "忽略此文件夹",
+      danger: true,
+      sep: true,
+      onClick: () => void this.ignoreDir(node.rel),
     });
+    // 顶层目录的 rel 和名字一样，就别在菜单头里重复一遍
+    showPopup(anchor, items, node.name, node.rel === node.name ? "" : node.rel);
   }
 
   private renderNode(parent: HTMLElement, node: TreeNode, depth: number) {
@@ -734,18 +1105,30 @@ export class LibrarySidebarView extends ItemView {
       row.setAttribute("title", "空文件夹（没有 Markdown 文档）");
 
       // 空文件夹也可以隐藏，操作与普通目录一致：从书库拿掉，可在「已忽略」里恢复
-      const hideBtn = row.createEl("button", {
-        cls: "lsb-dir-ignore clickable-icon",
+      const moreBtn = row.createEl("button", {
+        cls: "lsb-dir-more clickable-icon",
         attr: {
-          "aria-label": `隐藏空文件夹「${node.name}」`,
-          title: "隐藏这个空文件夹（可在「已忽略」里恢复）",
+          "aria-label": `更多操作：空文件夹「${node.name}」`,
+          title: "更多操作",
         },
       });
-      setPluginIcon(hideBtn, "eye-off", "隐藏");
-      hideBtn.addEventListener("click", (e) => {
+      setPluginIcon(moreBtn, "more-horizontal", "⋯");
+      moreBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        void this.ignoreDir(node.rel);
+        showPopup(
+          moreBtn,
+          [
+            {
+              icon: "eye-off",
+              label: "隐藏这个空文件夹",
+              danger: true,
+              onClick: () => void this.ignoreDir(node.rel),
+            },
+          ],
+          node.name,
+          node.rel === node.name ? "" : node.rel
+        );
       });
       return;
     }
@@ -755,18 +1138,20 @@ export class LibrarySidebarView extends ItemView {
     row.createSpan({ cls: "lsb-dir-name", text: node.name });
     row.createSpan({ cls: "lsb-count", text: String(node.count) });
 
-    const ignoreBtn = row.createEl("button", {
-      cls: "lsb-dir-ignore clickable-icon",
+    const moreBtn = row.createEl("button", {
+      cls: "lsb-dir-more clickable-icon",
       attr: {
-        "aria-label": `忽略「${node.name}」`,
-        title: "忽略此文件夹（不在书库显示，也不参与检索）",
+        "aria-label": `更多操作：${node.name}`,
+        title: "更多操作：整包分享 / 忽略",
       },
     });
-    setPluginIcon(ignoreBtn, "eye-off", "忽略");
-    ignoreBtn.addEventListener("click", (e) => {
+    setPluginIcon(moreBtn, "more-horizontal", "⋯");
+    for (const evt of ["pointerdown", "pointerup", "click", "contextmenu"]) {
+      moreBtn.addEventListener(evt, (e: Event) => e.stopPropagation());
+    }
+    moreBtn.addEventListener("click", (e) => {
       e.preventDefault();
-      e.stopPropagation();
-      void this.ignoreDir(node.rel);
+      this.openDirMenu(moreBtn, node);
     });
 
     const kids = parent.createDiv({ cls: "lsb-kids" });
