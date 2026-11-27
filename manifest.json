@@ -1,7 +1,7 @@
 {
   "id": "living-stone",
   "name": "Living Stone",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "minAppVersion": "1.4.0",
   "description": "书库在左栏、阅读器在标签页：按目录树浏览与全文检索，记住阅读进度和历史，纲目在滑轨上以圆点定位。",
   "author": "ViaCai",

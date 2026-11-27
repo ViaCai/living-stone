@@ -17,6 +17,7 @@ import { buildSnippet, fullTextSearch, parseTerms, searchTitles, snippetToHtml }
 import { prepare } from "../src/markdown";
 import { setPluginIcon } from "../src/icons";
 import { compareVersion } from "../src/update";
+import { dlog, initDebug, isDebugEnabled, setDebugEnabled } from "../src/debug";
 
 declare const document: any;
 declare const window: any;
@@ -1513,6 +1514,37 @@ async function testUpdateFlow() {
   delete (global as any).__requestUrlHandler;
 }
 
+// ============================================================ 1i. 调试日志默认关闭
+async function testDebugLogOff() {
+  check("默认不开启调试日志", isDebugEnabled() === false);
+
+  const wrote: string[] = [];
+  const adapter = {
+    stat: async () => null,
+    append: async (_p: string, t: string) => {
+      wrote.push(t);
+    },
+    write: async (_p: string, t: string) => {
+      wrote.push(t);
+    },
+  };
+  initDebug({ vault: { adapter } } as any);
+
+  dlog("这条不该落盘");
+  await new Promise((r) => setTimeout(r, 320));
+  check("关闭时不写日志文件", wrote.length === 0, wrote.join("|"));
+
+  setDebugEnabled(true);
+  dlog("这条要落盘");
+  await new Promise((r) => setTimeout(r, 320));
+  check(
+    "手动开启后才写日志",
+    wrote.join("").includes("这条要落盘"),
+    wrote.join("|")
+  );
+  setDebugEnabled(false);
+}
+
 // ============================================================ 1f. 限宽与行号
 async function testReaderLayout() {
   const library = mkLibrary(PATHS);
@@ -2455,6 +2487,7 @@ function testIcons() {
   testDocBannerAndUpdateSettings();
   testVersionCompare();
   await testUpdateFlow();
+  await testDebugLogOff();
   testToolbarCss();
   testScopes();
   await testSidebarSearch();

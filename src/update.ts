@@ -20,6 +20,14 @@ export const MD_DOC_TIP =
 /* 更新日志的离线兜底：联网失败时也能看到当前版本改了什么。
    完整历史请查看插件设置里的「历史更新」（读仓库 CHANGELOG.md）。 */
 export const CHANGELOG_CONTENT: Record<string, string> = {
+  "1.1.1": `## [1.1.1] - 2026-11-27
+
+### 修复
+- **仓库根目录多出「Living Stone-调试.log」**：调试日志改为默认关闭，不再生成、不再写入日志文件；已生成的旧文件可直接删除，不影响插件。
+
+### 说明
+- 需要排查问题时在开发者工具 Console 执行 \`localStorage.setItem("living-stone-debug", "1")\` 并重载 Obsidian 即可开启；日志超过 256KB 自动清空重写，排查完执行 \`removeItem\` 恢复安静。
+`,
   "1.1.0": `## [1.1.0] - 2026-11-27
 
 ### 新增

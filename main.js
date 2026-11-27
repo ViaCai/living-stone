@@ -2186,10 +2186,19 @@ var import_obsidian4 = require("obsidian");
 
 // src/debug.ts
 var LOG_PATH = "Living Stone-\u8C03\u8BD5.log";
+var DEBUG_FLAG = "living-stone-debug";
+var MAX_BYTES = 256 * 1024;
 var app = null;
 var queue = [];
 var timer = 0;
-var enabled = true;
+var enabled = readFlag();
+function readFlag() {
+  try {
+    return window.localStorage.getItem(DEBUG_FLAG) === "1";
+  } catch (e) {
+    return false;
+  }
+}
 function initDebug(a) {
   app = a;
   window.addEventListener("unhandledrejection", (ev) => {
@@ -2203,28 +2212,28 @@ function initDebug(a) {
   dlog("========= \u4F1A\u8BDD\u5F00\u59CB =========");
 }
 function dlog(msg) {
+  if (!enabled) return;
   const line = `${(/* @__PURE__ */ new Date()).toISOString().slice(11, 23)}  ${msg}`;
   console.log("[Living Stone]", msg);
-  if (!enabled) return;
   queue.push(line);
   if (!timer) timer = window.setTimeout(flush, 250);
 }
-function flush() {
+async function flush() {
   timer = 0;
   if (!app || !queue.length) return;
   const text = queue.join("\n") + "\n";
   queue = [];
-  void (async () => {
+  try {
+    const stat = await app.vault.adapter.stat(LOG_PATH);
+    if (stat && stat.size + text.length > MAX_BYTES) await app.vault.adapter.write(LOG_PATH, "");
+    await app.vault.adapter.append(LOG_PATH, text);
+  } catch (e) {
     try {
-      await app.vault.adapter.append(LOG_PATH, text);
-    } catch (e) {
-      try {
-        await app.vault.adapter.write(LOG_PATH, text);
-      } catch (e2) {
-        console.warn("[Living Stone] \u65E5\u5FD7\u5199\u5165\u5931\u8D25", e2);
-      }
+      await app.vault.adapter.write(LOG_PATH, text);
+    } catch (e2) {
+      console.warn("[Living Stone] \u65E5\u5FD7\u5199\u5165\u5931\u8D25", e2);
     }
-  })();
+  }
 }
 function describeEl(el) {
   if (!el) return "null";
@@ -3415,6 +3424,14 @@ var UPDATE_BASE = `https://raw.githubusercontent.com/${UPDATE_REPO}/${UPDATE_BRA
 var QQ_GROUP = "1128049033";
 var MD_DOC_TIP = "\u672C\u63D2\u4EF6\u9700\u8981 md \u683C\u5F0F\u7684\u4E66\u62A5\u6587\u6863\u3002\u7531\u4E8E\u6587\u4EF6\u8F83\u5927\uFF0C\u8BF7\u52A0 QQ \u7FA4 " + QQ_GROUP + " \u4E0B\u8F7D 800+ \u4EFD md \u6587\u6863\uFF0C\u89E3\u538B\u540E\u653E\u8FDB Obsidian \u4ED3\u5E93\u7684\u4EFB\u610F\u76EE\u5F55\uFF0C\u518D\u5230\u4E0B\u65B9\u300C\u4E66\u5E93\u300D\u91CC\u586B\u5199\u8BE5\u76EE\u5F55\u5373\u53EF\u3002";
 var CHANGELOG_CONTENT = {
+  "1.1.1": `## [1.1.1] - 2026-11-27
+
+### \u4FEE\u590D
+- **\u4ED3\u5E93\u6839\u76EE\u5F55\u591A\u51FA\u300CLiving Stone-\u8C03\u8BD5.log\u300D**\uFF1A\u8C03\u8BD5\u65E5\u5FD7\u6539\u4E3A\u9ED8\u8BA4\u5173\u95ED\uFF0C\u4E0D\u518D\u751F\u6210\u3001\u4E0D\u518D\u5199\u5165\u65E5\u5FD7\u6587\u4EF6\uFF1B\u5DF2\u751F\u6210\u7684\u65E7\u6587\u4EF6\u53EF\u76F4\u63A5\u5220\u9664\uFF0C\u4E0D\u5F71\u54CD\u63D2\u4EF6\u3002
+
+### \u8BF4\u660E
+- \u9700\u8981\u6392\u67E5\u95EE\u9898\u65F6\u5728\u5F00\u53D1\u8005\u5DE5\u5177 Console \u6267\u884C \`localStorage.setItem("living-stone-debug", "1")\` \u5E76\u91CD\u8F7D Obsidian \u5373\u53EF\u5F00\u542F\uFF1B\u65E5\u5FD7\u8D85\u8FC7 256KB \u81EA\u52A8\u6E05\u7A7A\u91CD\u5199\uFF0C\u6392\u67E5\u5B8C\u6267\u884C \`removeItem\` \u6062\u590D\u5B89\u9759\u3002
+`,
   "1.1.0": `## [1.1.0] - 2026-11-27
 
 ### \u65B0\u589E
