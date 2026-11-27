@@ -40,7 +40,7 @@ export class LibrarySettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     containerEl.addClass("ls-settings");
-    containerEl.createEl("h2", { text: "Living Stone" });
+    // 设置页不加插件名这类顶级标题（Obsidian 规范），开场直接是一段说明
     this.desc(
       containerEl,
       "左侧栏分「书库」「搜索」两个子页：书库按目录浏览、输入即筛选书名；搜索页默认全文检索正文（空格分隔多个关键词）。阅读器在标签页。命令面板里搜「Living Stone」可以随时单独打开。"
