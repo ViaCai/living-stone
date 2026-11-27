@@ -24,9 +24,9 @@ export const MD_DOC_TIP =
   QQ_GROUP +
   " 下载 800+ 份 md 文档，解压后放进 Obsidian 仓库的任意目录，再到下方「书库」里填写该目录即可。";
 
-/* 下一版（还没发版）的更新说明：发版时把版本号加进 CHANGELOG_CONTENT 的键里即可，
-   措辞与仓库 CHANGELOG.md 保持一致。 */
-export const UNRELEASED_CHANGELOG = `## [未发布]
+/* 1.1.0 的更新说明：措辞与仓库 CHANGELOG.md 保持一致。
+   发下一版时，照这个样子再加一段，键用新的版本号。 */
+const CHANGELOG_1_1_0 = `## [1.1.0] - 2026-11-27
 
 这次主要是把用起来别扭的地方修顺，书库里的 md 文件一个都不用动，覆盖安装即可。
 
@@ -49,6 +49,7 @@ export const UNRELEASED_CHANGELOG = `## [未发布]
 /* 更新日志的离线兜底：联网失败时也能看到当前版本改了什么。
    完整历史请查看插件设置里的「历史更新」（读仓库 CHANGELOG.md）。 */
 export const CHANGELOG_CONTENT: Record<string, string> = {
+  "1.1.0": CHANGELOG_1_1_0,
   "1.0.0": `## [1.0.0] - 2026-11-27
 
 第一个公开发布的版本。装好之后，你可以：
