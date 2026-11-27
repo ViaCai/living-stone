@@ -103,7 +103,7 @@ function ignoreBooksKey(list) {
   return normalizeIgnoreBooks(list).slice().sort().join("\0");
 }
 var Library = class {
-  constructor(app2) {
+  constructor(app) {
     /** 书库根目录（可多个）。rel 一律相对它命中的那个根目录计算。 */
     this.roots = [];
     this.books = [];
@@ -118,7 +118,7 @@ var Library = class {
     this.tree = null;
     /** 每个根目录下的空目录（递归没有任何 Markdown），按根索引缓存 */
     this.emptyDirsCache = null;
-    this.app = app2;
+    this.app = app;
   }
   /** 兼容旧调用方：单根时等价于 roots[0]，多根时取第一个 */
   get root() {
@@ -845,17 +845,16 @@ function buildSnippet(flat, queryOrTerms, radius = 48) {
   }));
   return { snippet, offset: primary, windowStart: start, ranges, count, term: primaryTerm };
 }
-function snippetToHtml(snippet, ranges) {
-  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  let out = "";
+function snippetParts(snippet, ranges) {
+  const out = [];
   let last = 0;
   for (const r of ranges) {
     if (r.start < last || r.start >= snippet.length) continue;
-    out += esc(snippet.slice(last, r.start));
-    out += "<mark>" + esc(snippet.slice(r.start, r.start + r.length)) + "</mark>";
+    if (r.start > last) out.push({ text: snippet.slice(last, r.start), mark: false });
+    out.push({ text: snippet.slice(r.start, r.start + r.length), mark: true });
     last = r.start + r.length;
   }
-  out += esc(snippet.slice(last));
+  if (last < snippet.length) out.push({ text: snippet.slice(last), mark: false });
   return out;
 }
 function lineOfOffset(text, offset) {
@@ -1397,7 +1396,10 @@ var SearchPane = class {
       }
       if (h.snippet && h.ranges.length) {
         const sn = row.createDiv({ cls: "lss-snippet" });
-        sn.innerHTML = snippetToHtml(h.snippet, h.ranges);
+        for (const part of snippetParts(h.snippet, h.ranges)) {
+          if (part.mark) sn.createEl("mark", { text: part.text });
+          else sn.appendText(part.text);
+        }
       }
       row.addEventListener("click", () => {
         const first = h.ranges[0];
@@ -2042,13 +2044,13 @@ var LibrarySidebarView = class extends import_obsidian3.ItemView {
     });
     const current = (_c = (_b = (_a = this.plugin).activeReaderPath) == null ? void 0 : _b.call(_a)) != null ? _c : "";
     row.toggleClass("is-current", !!current && current === book.path);
-    let timer2 = 0;
+    let timer = 0;
     let fired = false;
     let startX = 0;
     let startY = 0;
     const clear = () => {
-      if (timer2) window.clearTimeout(timer2);
-      timer2 = 0;
+      if (timer) window.clearTimeout(timer);
+      timer = 0;
     };
     const openAnother = () => {
       fired = true;
@@ -2063,13 +2065,13 @@ var LibrarySidebarView = class extends import_obsidian3.ItemView {
       startX = e.clientX;
       startY = e.clientY;
       clear();
-      timer2 = window.setTimeout(() => {
-        timer2 = 0;
+      timer = window.setTimeout(() => {
+        timer = 0;
         openAnother();
       }, 450);
     });
     row.addEventListener("pointermove", (e) => {
-      if (timer2 && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) > 10) clear();
+      if (timer && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) > 10) clear();
     });
     row.addEventListener("pointerup", clear);
     row.addEventListener("pointercancel", clear);
@@ -2185,12 +2187,7 @@ var LibrarySidebarView = class extends import_obsidian3.ItemView {
 var import_obsidian4 = require("obsidian");
 
 // src/debug.ts
-var LOG_PATH = "Living Stone-\u8C03\u8BD5.log";
 var DEBUG_FLAG = "living-stone-debug";
-var MAX_BYTES = 256 * 1024;
-var app = null;
-var queue = [];
-var timer = 0;
 var enabled = readFlag();
 function readFlag() {
   try {
@@ -2199,41 +2196,20 @@ function readFlag() {
     return false;
   }
 }
-function initDebug(a) {
-  app = a;
-  window.addEventListener("unhandledrejection", (ev) => {
+function initDebug(plugin) {
+  plugin.registerDomEvent(window, "unhandledrejection", (ev) => {
     var _a, _b;
     const r = ev.reason;
     dlog(`UNHANDLED REJECTION: ${(_b = (_a = r == null ? void 0 : r.stack) != null ? _a : r == null ? void 0 : r.message) != null ? _b : String(r)}`);
   });
-  window.addEventListener("error", (ev) => {
+  plugin.registerDomEvent(window, "error", (ev) => {
     dlog(`WINDOW ERROR: ${ev.message} @ ${ev.filename}:${ev.lineno}`);
   });
   dlog("========= \u4F1A\u8BDD\u5F00\u59CB =========");
 }
 function dlog(msg) {
   if (!enabled) return;
-  const line = `${(/* @__PURE__ */ new Date()).toISOString().slice(11, 23)}  ${msg}`;
   console.log("[Living Stone]", msg);
-  queue.push(line);
-  if (!timer) timer = window.setTimeout(flush, 250);
-}
-async function flush() {
-  timer = 0;
-  if (!app || !queue.length) return;
-  const text = queue.join("\n") + "\n";
-  queue = [];
-  try {
-    const stat = await app.vault.adapter.stat(LOG_PATH);
-    if (stat && stat.size + text.length > MAX_BYTES) await app.vault.adapter.write(LOG_PATH, "");
-    await app.vault.adapter.append(LOG_PATH, text);
-  } catch (e) {
-    try {
-      await app.vault.adapter.write(LOG_PATH, text);
-    } catch (e2) {
-      console.warn("[Living Stone] \u65E5\u5FD7\u5199\u5165\u5931\u8D25", e2);
-    }
-  }
 }
 function describeEl(el) {
   if (!el) return "null";
@@ -3421,37 +3397,27 @@ var import_obsidian6 = require("obsidian");
 var UPDATE_REPO = "ViaCai/living-stone";
 var UPDATE_BRANCH = "main";
 var UPDATE_BASE = `https://raw.githubusercontent.com/${UPDATE_REPO}/${UPDATE_BRANCH}/`;
+function releaseUrl(version) {
+  return version ? `https://github.com/${UPDATE_REPO}/releases/tag/${version}` : `https://github.com/${UPDATE_REPO}/releases`;
+}
 var QQ_GROUP = "1128049033";
 var MD_DOC_TIP = "\u672C\u63D2\u4EF6\u9700\u8981 md \u683C\u5F0F\u7684\u4E66\u62A5\u6587\u6863\u3002\u7531\u4E8E\u6587\u4EF6\u8F83\u5927\uFF0C\u8BF7\u52A0 QQ \u7FA4 " + QQ_GROUP + " \u4E0B\u8F7D 800+ \u4EFD md \u6587\u6863\uFF0C\u89E3\u538B\u540E\u653E\u8FDB Obsidian \u4ED3\u5E93\u7684\u4EFB\u610F\u76EE\u5F55\uFF0C\u518D\u5230\u4E0B\u65B9\u300C\u4E66\u5E93\u300D\u91CC\u586B\u5199\u8BE5\u76EE\u5F55\u5373\u53EF\u3002";
 var CHANGELOG_CONTENT = {
-  "1.1.1": `## [1.1.1] - 2026-11-27
-
-### \u4FEE\u590D
-- **\u4ED3\u5E93\u6839\u76EE\u5F55\u591A\u51FA\u300CLiving Stone-\u8C03\u8BD5.log\u300D**\uFF1A\u8C03\u8BD5\u65E5\u5FD7\u6539\u4E3A\u9ED8\u8BA4\u5173\u95ED\uFF0C\u4E0D\u518D\u751F\u6210\u3001\u4E0D\u518D\u5199\u5165\u65E5\u5FD7\u6587\u4EF6\uFF1B\u5DF2\u751F\u6210\u7684\u65E7\u6587\u4EF6\u53EF\u76F4\u63A5\u5220\u9664\uFF0C\u4E0D\u5F71\u54CD\u63D2\u4EF6\u3002
-
-### \u8BF4\u660E
-- \u9700\u8981\u6392\u67E5\u95EE\u9898\u65F6\u5728\u5F00\u53D1\u8005\u5DE5\u5177 Console \u6267\u884C \`localStorage.setItem("living-stone-debug", "1")\` \u5E76\u91CD\u8F7D Obsidian \u5373\u53EF\u5F00\u542F\uFF1B\u65E5\u5FD7\u8D85\u8FC7 256KB \u81EA\u52A8\u6E05\u7A7A\u91CD\u5199\uFF0C\u6392\u67E5\u5B8C\u6267\u884C \`removeItem\` \u6062\u590D\u5B89\u9759\u3002
-`,
-  "1.1.0": `## [1.1.0] - 2026-11-27
+  "1.0.0": `## [1.0.0] - 2026-11-27
 
 ### \u65B0\u589E
-- **\u81EA\u52A8\u66F4\u65B0**\uFF1A\u6BCF\u6B21\u542F\u52A8 Obsidian \u68C0\u67E5\u4E00\u6B21\u4E91\u7AEF\u7248\u672C\uFF0C\u53D1\u73B0\u65B0\u7248\u672C\u5728\u53F3\u4E0A\u89D2\u5F39\u51FA\u901A\u77E5\uFF0C\u53EF\u76F4\u63A5\u300C\u7ACB\u5373\u66F4\u65B0\u300D\uFF1B\u66F4\u65B0\u5B8C\u6210\u63D0\u793A\u91CD\u542F\u3002\u8BBE\u7F6E\u9875\u53EF\u5173\u95ED\u81EA\u52A8\u68C0\u67E5\u3001\u624B\u52A8\u68C0\u67E5\u3001\u67E5\u770B\u5F53\u524D\u7248\u672C\u8BF4\u660E\u4E0E\u5386\u53F2\u66F4\u65B0\u3002
-- **\u4E66\u5E93\u8BBE\u7F6E\u9762\u677F**\uFF1A\u5DE6\u4FA7\u680F\u9876\u90E8\u7684\u9F7F\u8F6E\u6309\u94AE\uFF0C\u5C31\u5730\u6539\u540D\u3001\u6392\u5E8F\u3001\u5220\u9664\u3001\u6DFB\u52A0\u4E66\u5E93\uFF0C\u4E0D\u7528\u8DF3\u8BBE\u7F6E\u9875\u3002
-- **\u4E66\u5E93\u6839\u76EE\u5F55\u4E0B\u7684 Markdown** \u73B0\u5728\u4E5F\u4F1A\u51FA\u73B0\u5728\u76EE\u5F55\u6811\u91CC\uFF0C\u4E0D\u518D\u53EA\u663E\u793A\u5B50\u6587\u4EF6\u5939\u4E2D\u7684\u4E66\u3002
-- **\u7A7A\u6587\u4EF6\u5939**\u4F1A\u4EE5\u300C0 \u7BC7\u300D\u5217\u51FA\uFF0C\u53EF\u50CF\u666E\u901A\u76EE\u5F55\u4E00\u6837\u70B9\u884C\u672B\u6309\u94AE\u9690\u85CF\uFF0C\u4E5F\u80FD\u5728\u300C\u5DF2\u5FFD\u7565\u300D\u91CC\u6062\u590D\u3002
-- **\u5355\u672C\u4E66\u5FFD\u7565**\uFF1A\u4E66\u884C\u672B\u5C3E\u7684\u56FE\u6807\u6309\u94AE\u4E0E\u6587\u4EF6\u5939\u5FFD\u7565\u540C\u4E00\u5957\u64CD\u4F5C\uFF0C\u4E66\u548C\u76EE\u5F55\u5206\u522B\u8BB0\u5F55\u3001\u53EF\u5206\u522B\u6062\u590D\u3002
-- **\u8BBE\u7F6E\u9875\u9876\u90E8\u8BF4\u660E**\uFF1A\u5199\u660E\u9700\u8981 md \u683C\u5F0F\u4E66\u62A5\u6587\u6863\uFF0C\u63D0\u4F9B\u300C\u590D\u5236\u7FA4\u53F7\u300D\u4E0E\u300CMD \u6587\u6863\u5236\u4F5C\u8BF4\u660E\u300D\u3002
+- **\u4E66\u5E93\u4E0E\u9605\u8BFB\u5668**\uFF1A\u5DE6\u4FA7\u680F\u6309\u76EE\u5F55\u6811\u6D4F\u89C8\u4E66\u5E93\uFF0C\u9605\u8BFB\u5668\u5728\u6807\u7B7E\u9875\uFF1B\u53EF\u6DFB\u52A0\u591A\u4E2A\u4E66\u5E93\u6839\u76EE\u5F55\uFF0C\u5206\u522B\u547D\u540D\u3001\u6392\u5E8F\u3002
+- **\u68C0\u7D22**\uFF1A\u5DE6\u4FA7\u680F\u300C\u4E66\u5E93 / \u641C\u7D22\u300D\u4E24\u4E2A\u5B50\u9875\uFF0C\u641C\u7D22\u9ED8\u8BA4\u5168\u6587\u68C0\u7D22\u6B63\u6587\uFF0C\u547D\u4E2D\u7247\u6BB5\u9AD8\u4EAE\u3002
+- **\u9605\u8BFB**\uFF1A\u76EE\u5F55\u9762\u677F\u3001\u53EF\u8C03\u5B57\u53F7/\u884C\u8DDD/\u6BB5\u8DDD/\u7248\u5FC3\u5BBD\u5EA6\u3001\u9996\u884C\u7F29\u8FDB\u3001\u884C\u53F7\uFF0C\u9605\u8BFB\u533A\u5E95\u90E8\u72B6\u6001\u680F\u663E\u793A\u5B57\u6570\u4E0E\u8FDB\u5EA6\u3002
+- **\u8FDB\u5EA6\u4E0E\u5386\u53F2**\uFF1A\u81EA\u52A8\u8BB0\u4F4F\u6BCF\u672C\u4E66\u8BFB\u5230\u54EA\uFF0C\u4FDD\u7559\u6700\u8FD1\u9605\u8BFB\u8BB0\u5F55\u3002
+- **\u6ED1\u8F68\u5706\u70B9**\uFF1A\u53F3\u4FA7\u6ED1\u8F68\u6309\u7EB2\u76EE\u6807\u9898\u6253\u70B9\uFF0C\u60AC\u505C\u663E\u793A\u7AE0\u8282\u540D\u3002
+- **\u5FFD\u7565**\uFF1A\u76EE\u5F55\u548C\u5355\u672C\u4E66\u90FD\u80FD\u5FFD\u7565\uFF0C\u968F\u65F6\u6062\u590D\uFF1B\u7A7A\u6587\u4EF6\u5939\u4E5F\u4F1A\u5217\u51FA\u5E76\u53EF\u9690\u85CF\u3002
+- **\u591A\u4E66\u6253\u5F00**\uFF1A\u5355\u51FB\u5207\u6362\u4E66\u7C4D\uFF0C\u957F\u6309\u5728\u65B0\u6807\u7B7E\u9875\u53E6\u5F00\u4E00\u672C\u3002
+- **MD \u6587\u6863\u5236\u4F5C\u8BF4\u660E**\uFF1A\u8BBE\u7F6E\u9875\u9876\u90E8\u8BF4\u660E\u6587\u6863\u8981\u6C42\uFF0C\u5E76\u63D0\u4F9B\u5236\u4F5C\u8BF4\u660E\u5F39\u7A97\u3002
 
 ### \u8BF4\u660E
-- \u521D\u6B21\u4F7F\u7528\u8BF7\u5148\u51C6\u5907\u4E66\u62A5\u6587\u6863\uFF08md\uFF09\uFF0C\u518D\u628A\u6240\u5728\u76EE\u5F55\u586B\u8FDB\u300C\u4E66\u5E93\u300D\u3002
-`,
-  "1.0.0": `## [1.0.0] - 2026-11-25
-
-### \u65B0\u589E
-- **\u4E66\u5E93\u4E0E\u9605\u8BFB\u5668**\uFF1A\u5DE6\u4FA7\u680F\u6309\u76EE\u5F55\u6811\u6D4F\u89C8\u4E66\u5E93\uFF0C\u6807\u7B7E\u9875\u9605\u8BFB\uFF1B\u5168\u6587\u68C0\u7D22\u3001\u76EE\u5F55\u8DF3\u8F6C\u3001\u53F3\u4FA7\u6ED1\u8F68\u7EB2\u76EE\u5706\u70B9\u3002
-- **\u9605\u8BFB\u8FDB\u5EA6\u4E0E\u5386\u53F2**\uFF1A\u81EA\u52A8\u8BB0\u4F4F\u6BCF\u672C\u4E66\u8BFB\u5230\u54EA\u3001\u4FDD\u7559\u6700\u8FD1\u9605\u8BFB\u8BB0\u5F55\u3002
-- **\u9605\u8BFB\u8BBE\u7F6E**\uFF1A\u5B57\u53F7\u3001\u884C\u8DDD\u3001\u6BB5\u8DDD\u3001\u7248\u5FC3\u5BBD\u5EA6\u3001\u9996\u884C\u7F29\u8FDB\u3001\u884C\u53F7\u3001\u72B6\u6001\u680F\u4E09\u9879\u8FDB\u5EA6\u72EC\u7ACB\u5F00\u5173\u3002
-- **\u591A\u4E66\u5E93**\uFF1A\u53EF\u6DFB\u52A0\u591A\u4E2A\u6839\u76EE\u5F55\uFF0C\u5206\u522B\u547D\u540D\u3001\u6392\u5E8F\uFF1B\u76EE\u5F55\u4E0E\u5355\u672C\u4E66\u90FD\u53EF\u5FFD\u7565\u3002
+- \u63D2\u4EF6\u672C\u4F53\u4E0D\u542B\u4E66\u62A5\u6587\u6863\uFF0C\u9700\u81EA\u5907 Markdown \u683C\u5F0F\u7684\u4E66\u62A5\u6587\u6863\u3002
+- \u68C0\u67E5\u66F4\u65B0\u4EC5\u8BBF\u95EE GitHub \u8BFB\u53D6\u7248\u672C\u53F7\u4E0E\u66F4\u65B0\u65E5\u5FD7\uFF0C\u4E0D\u4E0B\u8F7D\u3001\u4E0D\u4FEE\u6539\u63D2\u4EF6\u81EA\u8EAB\u6587\u4EF6\u3002
 `
 };
 function compareVersion(a, b) {
@@ -3522,13 +3488,14 @@ function renderInline(parent, text) {
   }
 }
 var UpdateModal = class extends import_obsidian6.Modal {
-  constructor(app2, plugin, version, content, opts = {}) {
-    super(app2);
+  constructor(app, plugin, version, content, opts = {}) {
+    super(app);
     this.plugin = plugin;
     this.version = version || "";
     this.content = content || "";
     this.title = opts.title || "";
     this.historyOnly = !!opts.historyOnly;
+    this.downloadVersion = opts.downloadVersion || "";
   }
   onOpen() {
     const { contentEl } = this;
@@ -3555,7 +3522,15 @@ var UpdateModal = class extends import_obsidian6.Modal {
       this.close();
       this.plugin.showUpdateHistory();
     });
-    const ok = bar.createEl("button", { cls: "mod-cta", text: "\u77E5\u9053\u4E86" });
+    const right = bar.createDiv({ cls: "ls-upd-actions-right" });
+    if (this.downloadVersion) {
+      const dl = right.createEl("button", { cls: "mod-cta", text: "\u524D\u5F80\u4E0B\u8F7D" });
+      dl.addEventListener("click", () => {
+        window.open(releaseUrl(this.downloadVersion), "_blank");
+        this.close();
+      });
+    }
+    const ok = right.createEl("button", { text: "\u5173\u95ED" });
     ok.addEventListener("click", () => this.close());
   }
   async renderHistory(container) {
@@ -3587,8 +3562,8 @@ var UpdateModal = class extends import_obsidian6.Modal {
   }
 };
 var BookDocGuideModal = class extends import_obsidian6.Modal {
-  constructor(app2) {
-    super(app2);
+  constructor(app) {
+    super(app);
   }
   onOpen() {
     const { contentEl } = this;
@@ -3680,8 +3655,8 @@ async function fetchRemote(file) {
 
 // src/settings.ts
 var LibrarySettingTab = class extends import_obsidian7.PluginSettingTab {
-  constructor(app2, plugin) {
-    super(app2, plugin);
+  constructor(app, plugin) {
+    super(app, plugin);
     this.plugin = plugin;
   }
   typography() {
@@ -3827,14 +3802,14 @@ var LibrarySettingTab = class extends import_obsidian7.PluginSettingTab {
     );
     new import_obsidian7.Setting(containerEl).setName("\u66F4\u65B0").setHeading();
     const current = (_b = (_a = this.plugin.manifest) == null ? void 0 : _a.version) != null ? _b : "";
-    new import_obsidian7.Setting(containerEl).setName("\u81EA\u52A8\u68C0\u67E5\u66F4\u65B0").setDesc("\u6BCF\u6B21\u542F\u52A8 Obsidian \u65F6\u90FD\u4F1A\u68C0\u67E5\u4E00\u6B21\u4E91\u7AEF\u7248\u672C\uFF0C\u53D1\u73B0\u65B0\u7248\u672C\u5373\u5728\u53F3\u4E0A\u89D2\u5F39\u51FA\u901A\u77E5\u3002\u5173\u95ED\u540E\u4ECD\u53EF\u5728\u4E0B\u65B9\u624B\u52A8\u68C0\u67E5\u3002").addToggle(
+    new import_obsidian7.Setting(containerEl).setName("\u81EA\u52A8\u68C0\u67E5\u66F4\u65B0").setDesc("\u6BCF\u6B21\u542F\u52A8 Obsidian \u65F6\u90FD\u4F1A\u68C0\u67E5\u4E00\u6B21\u4E91\u7AEF\u7248\u672C\uFF0C\u53D1\u73B0\u65B0\u7248\u672C\u5373\u5728\u53F3\u4E0A\u89D2\u5F39\u51FA\u901A\u77E5\uFF0C\u53EF\u524D\u5F80 GitHub \u4E0B\u8F7D\u5B89\u88C5\u3002\u5173\u95ED\u540E\u4ECD\u53EF\u5728\u4E0B\u65B9\u624B\u52A8\u68C0\u67E5\u3002").addToggle(
       (t) => t.setValue(this.plugin.settings.autoCheckUpdate !== false).onChange(async (v) => {
         this.plugin.settings.autoCheckUpdate = v;
         if (v) this.plugin.settings.dismissedVersion = "";
         await this.plugin.saveSettings();
       })
     );
-    new import_obsidian7.Setting(containerEl).setName("\u68C0\u67E5\u66F4\u65B0").setDesc(`\u5F53\u524D\u5DF2\u5B89\u88C5\u7248\u672C\uFF1Av${current}\u3002\u70B9\u51FB\u7ACB\u5373\u62C9\u53D6\u4E91\u7AEF\u6700\u65B0\u7248\u672C\u3002`).addButton(
+    new import_obsidian7.Setting(containerEl).setName("\u68C0\u67E5\u66F4\u65B0").setDesc(`\u5F53\u524D\u5DF2\u5B89\u88C5\u7248\u672C\uFF1Av${current}\u3002\u70B9\u51FB\u5373\u62C9\u53D6\u4E91\u7AEF\u6700\u65B0\u7248\u672C\u53F7\u505A\u6BD4\u5BF9\u3002`).addButton(
       (b) => b.setButtonText("\u7ACB\u5373\u68C0\u67E5\u66F4\u65B0").setCta().onClick(async () => {
         b.setDisabled(true);
         b.setButtonText("\u68C0\u67E5\u4E2D\u2026");
@@ -4293,7 +4268,7 @@ var LivingStonePlugin = class extends import_obsidian8.Plugin {
   }
   async onload() {
     var _a, _b, _c;
-    initDebug(this.app);
+    initDebug(this);
     dlog(`\u63D2\u4EF6\u52A0\u8F7D v${this.manifest.version} manifest=${this.manifest.id}`);
     const data = (_a = await this.loadData()) != null ? _a : {};
     this.persisted = data;
@@ -4798,7 +4773,8 @@ var LivingStonePlugin = class extends import_obsidian8.Plugin {
         if (manual) {
           const note = await this.getChangelogFor(latest);
           new UpdateModal(this.app, this, latest, note, {
-            title: `\u{1F4E2} Living Stone \u6709\u53EF\u7528\u66F4\u65B0 v${latest}`
+            title: `\u{1F4E2} Living Stone \u6709\u53EF\u7528\u66F4\u65B0 v${latest}`,
+            downloadVersion: latest
           }).open();
         } else if (this.settings.dismissedVersion !== latest) {
           this.showUpdateNotification(latest);
@@ -4828,7 +4804,7 @@ var LivingStonePlugin = class extends import_obsidian8.Plugin {
     bar.className = "ls-upd-notice-bar";
     const updateBtn = document.createElement("button");
     updateBtn.className = "mod-cta";
-    updateBtn.textContent = "\u7ACB\u5373\u66F4\u65B0";
+    updateBtn.textContent = "\u524D\u5F80\u4E0B\u8F7D";
     const detailBtn = document.createElement("button");
     detailBtn.textContent = "\u67E5\u770B\u8BE6\u60C5";
     const muteBtn = document.createElement("button");
@@ -4841,7 +4817,8 @@ var LivingStonePlugin = class extends import_obsidian8.Plugin {
     const openDetail = async () => {
       const note = await this.getChangelogFor(latest);
       new UpdateModal(this.app, this, latest, note, {
-        title: `\u{1F4E2} Living Stone \u6709\u53EF\u7528\u66F4\u65B0 v${latest}`
+        title: `\u{1F4E2} Living Stone \u6709\u53EF\u7528\u66F4\u65B0 v${latest}`,
+        downloadVersion: latest
       }).open();
     };
     wrap.addEventListener("click", (e) => {
@@ -4854,7 +4831,7 @@ var LivingStonePlugin = class extends import_obsidian8.Plugin {
     updateBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       notice.hide();
-      void this.performUpdate(latest);
+      this.openReleasePage(latest);
     });
     muteBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -4863,44 +4840,10 @@ var LivingStonePlugin = class extends import_obsidian8.Plugin {
       notice.hide();
     });
   }
-  /** 下载并覆盖插件本体；旧文件备份成 .old，完成后提示重启 */
-  async performUpdate(target) {
-    const tip = new import_obsidian8.Notice("\u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0\u2026", 0);
-    try {
-      const files = ["main.js", "manifest.json", "styles.css"];
-      const got = {};
-      for (const f of files) {
-        const res = await fetchRemote(f);
-        if (!res) throw new Error(`\u4E0B\u8F7D ${f} \u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5`);
-        got[f] = res.arrayBuffer;
-      }
-      const dir = this.manifest.dir || `.obsidian/plugins/${this.manifest.id}`;
-      const adapter = this.app.vault.adapter;
-      if (!await adapter.exists(dir)) await adapter.mkdir(dir);
-      for (const f of files) {
-        try {
-          if (await adapter.exists(`${dir}/${f}`)) {
-            await adapter.writeBinary(`${dir}/${f}.old`, await adapter.readBinary(`${dir}/${f}`));
-          }
-        } catch (e) {
-          console.warn(`[Living Stone] \u5907\u4EFD ${f} \u5931\u8D25:`, e);
-        }
-      }
-      for (const f of files) await adapter.writeBinary(`${dir}/${f}`, got[f]);
-      this.settings.lastVersion = target;
-      this.settings.dismissedVersion = "";
-      await this.saveNow();
-      tip.hide();
-      new import_obsidian8.Notice(`\u2705 Living Stone \u5DF2\u66F4\u65B0\u81F3 v${target}\uFF0C\u8BF7\u91CD\u542F Obsidian \u751F\u6548\u3002`, 1e4);
-      const note = await this.getChangelogFor(target);
-      new UpdateModal(this.app, this, target, note, {
-        title: `\u{1F389} Living Stone \u5DF2\u66F4\u65B0\u81F3 v${target}`
-      }).open();
-    } catch (e) {
-      tip.hide();
-      console.error("[Living Stone] \u66F4\u65B0\u5931\u8D25:", e);
-      new import_obsidian8.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${e.message}`, 8e3);
-    }
+  /** 打开 GitHub 的 Release 页面，由用户自行下载安装。
+      按 Obsidian 开发者政策，插件不得下载或覆盖自身文件，所以这里只做跳转。 */
+  openReleasePage(version) {
+    window.open(releaseUrl(version), "_blank");
   }
   /** 某个版本的说明：先用内置兜底，再读仓库 CHANGELOG.md */
   async getChangelogFor(version) {

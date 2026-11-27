@@ -117,19 +117,20 @@ export function buildSnippet(
   return { snippet, offset: primary, windowStart: start, ranges, count, term: primaryTerm };
 }
 
-/** 片段 → 可直接 innerHTML 的安全 HTML，所有关键词都加 <mark> */
-export function snippetToHtml(snippet: string, ranges: MarkRange[]): string {
-  const esc = (s: string) =>
-    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  let out = "";
+/** 片段 → 文本段与高亮段；调用方用 createEl 拼 DOM，避免 innerHTML */
+export function snippetParts(
+  snippet: string,
+  ranges: MarkRange[]
+): { text: string; mark: boolean }[] {
+  const out: { text: string; mark: boolean }[] = [];
   let last = 0;
   for (const r of ranges) {
     if (r.start < last || r.start >= snippet.length) continue;
-    out += esc(snippet.slice(last, r.start));
-    out += "<mark>" + esc(snippet.slice(r.start, r.start + r.length)) + "</mark>";
+    if (r.start > last) out.push({ text: snippet.slice(last, r.start), mark: false });
+    out.push({ text: snippet.slice(r.start, r.start + r.length), mark: true });
     last = r.start + r.length;
   }
-  out += esc(snippet.slice(last));
+  if (last < snippet.length) out.push({ text: snippet.slice(last), mark: false });
   return out;
 }
 

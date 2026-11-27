@@ -1,14 +1,19 @@
 import { App, Modal, Notice, requestUrl } from "obsidian";
 
-/* ============ 自动更新 ============
-   只更新插件本体三个文件：main.js / manifest.json / styles.css。
-   更新源是 GitHub 仓库 main 分支的原始文件，因此发版流程只有两步：
-     1. 改版本号 → npm run build → 提交并推送 main；
-     2. 打 tag（如 v1.1.0）触发 Release，便于手动下载与官方市场收录。
-   书库里的 md 文档不参与更新（体积大，且由用户自己维护）。 */
+/* ============ 版本检查 ============
+   只做「检查 + 提示」：读取仓库 main 分支的 manifest.json 比对版本，
+   发现新版本时提示用户，由用户自行到 Release 页面下载安装。
+   插件不下载、不覆盖、不修改自身文件（Obsidian 开发者政策明确禁止插件自我更新）。 */
 export const UPDATE_REPO = "ViaCai/living-stone";
 export const UPDATE_BRANCH = "main";
 export const UPDATE_BASE = `https://raw.githubusercontent.com/${UPDATE_REPO}/${UPDATE_BRANCH}/`;
+
+/** 某个版本的 Release 页面；不传版本则指向列表页 */
+export function releaseUrl(version?: string) {
+  return version
+    ? `https://github.com/${UPDATE_REPO}/releases/tag/${version}`
+    : `https://github.com/${UPDATE_REPO}/releases`;
+}
 
 /* 书报文档不随插件分发：全量 800+ 份 md 体积太大，放 QQ 群。 */
 export const QQ_GROUP = "1128049033";
@@ -20,34 +25,21 @@ export const MD_DOC_TIP =
 /* 更新日志的离线兜底：联网失败时也能看到当前版本改了什么。
    完整历史请查看插件设置里的「历史更新」（读仓库 CHANGELOG.md）。 */
 export const CHANGELOG_CONTENT: Record<string, string> = {
-  "1.1.1": `## [1.1.1] - 2026-11-27
-
-### 修复
-- **仓库根目录多出「Living Stone-调试.log」**：调试日志改为默认关闭，不再生成、不再写入日志文件；已生成的旧文件可直接删除，不影响插件。
-
-### 说明
-- 需要排查问题时在开发者工具 Console 执行 \`localStorage.setItem("living-stone-debug", "1")\` 并重载 Obsidian 即可开启；日志超过 256KB 自动清空重写，排查完执行 \`removeItem\` 恢复安静。
-`,
-  "1.1.0": `## [1.1.0] - 2026-11-27
+  "1.0.0": `## [1.0.0] - 2026-11-27
 
 ### 新增
-- **自动更新**：每次启动 Obsidian 检查一次云端版本，发现新版本在右上角弹出通知，可直接「立即更新」；更新完成提示重启。设置页可关闭自动检查、手动检查、查看当前版本说明与历史更新。
-- **书库设置面板**：左侧栏顶部的齿轮按钮，就地改名、排序、删除、添加书库，不用跳设置页。
-- **书库根目录下的 Markdown** 现在也会出现在目录树里，不再只显示子文件夹中的书。
-- **空文件夹**会以「0 篇」列出，可像普通目录一样点行末按钮隐藏，也能在「已忽略」里恢复。
-- **单本书忽略**：书行末尾的图标按钮与文件夹忽略同一套操作，书和目录分别记录、可分别恢复。
-- **设置页顶部说明**：写明需要 md 格式书报文档，提供「复制群号」与「MD 文档制作说明」。
+- **书库与阅读器**：左侧栏按目录树浏览书库，阅读器在标签页；可添加多个书库根目录，分别命名、排序。
+- **检索**：左侧栏「书库 / 搜索」两个子页，搜索默认全文检索正文，命中片段高亮。
+- **阅读**：目录面板、可调字号/行距/段距/版心宽度、首行缩进、行号，阅读区底部状态栏显示字数与进度。
+- **进度与历史**：自动记住每本书读到哪，保留最近阅读记录。
+- **滑轨圆点**：右侧滑轨按纲目标题打点，悬停显示章节名。
+- **忽略**：目录和单本书都能忽略，随时恢复；空文件夹也会列出并可隐藏。
+- **多书打开**：单击切换书籍，长按在新标签页另开一本。
+- **MD 文档制作说明**：设置页顶部说明文档要求，并提供制作说明弹窗。
 
 ### 说明
-- 初次使用请先准备书报文档（md），再把所在目录填进「书库」。
-`,
-  "1.0.0": `## [1.0.0] - 2026-11-25
-
-### 新增
-- **书库与阅读器**：左侧栏按目录树浏览书库，标签页阅读；全文检索、目录跳转、右侧滑轨纲目圆点。
-- **阅读进度与历史**：自动记住每本书读到哪、保留最近阅读记录。
-- **阅读设置**：字号、行距、段距、版心宽度、首行缩进、行号、状态栏三项进度独立开关。
-- **多书库**：可添加多个根目录，分别命名、排序；目录与单本书都可忽略。
+- 插件本体不含书报文档，需自备 Markdown 格式的书报文档。
+- 检查更新仅访问 GitHub 读取版本号与更新日志，不下载、不修改插件自身文件。
 `,
 };
 
@@ -129,6 +121,8 @@ function renderInline(parent: HTMLElement, text: string) {
 interface ModalOpts {
   title?: string;
   historyOnly?: boolean;
+  /** 传入要下载的版本号：弹窗底部出现「前往下载」，打开 GitHub Release 页面 */
+  downloadVersion?: string;
 }
 
 /** 更新说明 / 历史更新弹窗 */
@@ -138,6 +132,7 @@ export class UpdateModal extends Modal {
   content: string;
   title: string;
   historyOnly: boolean;
+  downloadVersion: string;
 
   constructor(app: App, plugin: UpdateHost, version: string, content: string, opts: ModalOpts = {}) {
     super(app);
@@ -146,6 +141,7 @@ export class UpdateModal extends Modal {
     this.content = content || "";
     this.title = opts.title || "";
     this.historyOnly = !!opts.historyOnly;
+    this.downloadVersion = opts.downloadVersion || "";
   }
 
   onOpen() {
@@ -174,7 +170,15 @@ export class UpdateModal extends Modal {
       this.close();
       this.plugin.showUpdateHistory();
     });
-    const ok = bar.createEl("button", { cls: "mod-cta", text: "知道了" });
+    const right = bar.createDiv({ cls: "ls-upd-actions-right" });
+    if (this.downloadVersion) {
+      const dl = right.createEl("button", { cls: "mod-cta", text: "前往下载" });
+      dl.addEventListener("click", () => {
+        window.open(releaseUrl(this.downloadVersion), "_blank");
+        this.close();
+      });
+    }
+    const ok = right.createEl("button", { text: "关闭" });
     ok.addEventListener("click", () => this.close());
   }
 

@@ -2739,6 +2739,13 @@
   margin-top: 20px;
 }
 
+.ls-upd-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
 /* 历史更新：按版本折叠 */
 .ls-upd-hist {
   border-bottom: 1px solid var(--background-modifier-border);

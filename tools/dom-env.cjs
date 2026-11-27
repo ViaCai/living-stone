@@ -59,6 +59,10 @@ function setupDom() {
     this.textContent = t === undefined || t === null ? "" : String(t);
     return this;
   };
+  P.appendText = function (t) {
+    this.appendChild(this.ownerDocument.createTextNode(t === undefined || t === null ? "" : String(t)));
+    return this;
+  };
   P.setAttr = function (k, v) {
     this.setAttribute(k, v);
     return this;

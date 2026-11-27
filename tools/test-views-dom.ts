@@ -13,7 +13,7 @@ import { SearchPane } from "../src/views/search-pane";
 import { DEFAULT_SETTINGS, TYPO_DEFAULTS } from "../src/types";
 import LivingStonePlugin from "../src/main";
 import { LibrarySettingTab } from "../src/settings";
-import { buildSnippet, fullTextSearch, parseTerms, searchTitles, snippetToHtml } from "../src/search";
+import { buildSnippet, fullTextSearch, parseTerms, searchTitles, snippetParts } from "../src/search";
 import { prepare } from "../src/markdown";
 import { setPluginIcon } from "../src/icons";
 import { compareVersion } from "../src/update";
@@ -1418,34 +1418,33 @@ async function testUpdateFlow() {
     return REMOTE[name] ?? { status: 404, text: "", arrayBuffer: new ArrayBuffer(0) };
   };
 
-  // ---- 下载并覆盖插件本体
-  const disk = new Map<string, any>([["/plugins/living-stone/main.js", "old-main"]]);
-  const adapter = {
-    exists: async (p: string) => disk.has(p),
-    mkdir: async () => {},
-    readBinary: async (p: string) => disk.get(p),
-    writeBinary: async (p: string, data: any) => {
-      disk.set(p, data);
-    },
+  // ---- 合规：插件不自更新，只跳转 Release 页面
+  const opened: string[] = [];
+  const globalWin: any = (global as any).window;
+  const origOpen = globalWin.open;
+  globalWin.open = (u: string) => {
+    opened.push(String(u));
+    return null;
   };
-  const p = mkUpdatePlugin({ app: { vault: { adapter } } });
-  (global as any).__requestUrlHandler = handler;
-  (global as any).__notices = [];
-  await p.performUpdate("1.2.0");
-
-  const dec = (b: any) => (typeof b === "string" ? b : new TextDecoder().decode(b));
-  check("更新写入 main.js", dec(disk.get("/plugins/living-stone/main.js")) === "new-main");
-  check("更新写入 manifest.json", dec(disk.get("/plugins/living-stone/manifest.json")) === "new-manifest");
-  check("更新写入 styles.css", dec(disk.get("/plugins/living-stone/styles.css")) === "new-css");
-  check("覆盖前备份旧 main.js", dec(disk.get("/plugins/living-stone/main.js.old")) === "old-main");
-  check("更新后记下新版本号", p.settings.lastVersion === "1.2.0");
+  const p = mkUpdatePlugin();
+  check("插件没有自我更新方法（Obsidian 政策禁止）", typeof (p as any).performUpdate !== "function");
+  p.openReleasePage("1.2.0");
   check(
-    "更新完成有提示",
-    (global as any).__notices.some((n: string) => n.includes("已更新至 v1.2.0")),
-    (global as any).__notices.join("|")
+    "「前往下载」打开对应版本的 Release 页面",
+    opened[0] === "https://github.com/ViaCai/living-stone/releases/tag/1.2.0",
+    opened.join("|")
   );
+  p.openReleasePage();
+  check(
+    "不带版本时打开 Release 列表",
+    opened[1] === "https://github.com/ViaCai/living-stone/releases",
+    opened.join("|")
+  );
+  globalWin.open = origOpen;
 
   // ---- 手动检查：发现新版本弹说明
+  (global as any).__requestUrlHandler = handler;
+  (global as any).__notices = [];
   (global as any).__modals = [];
   const p2 = mkUpdatePlugin();
   await p2.checkForUpdate(true);
@@ -1461,6 +1460,10 @@ async function testUpdateFlow() {
     (m1?.contentEl?.textContent || "").includes("这条来自远端日志"),
     m1?.contentEl?.textContent || ""
   );
+  const dlBtn = (Array.from(m1?.contentEl?.querySelectorAll("button") || []) as any[]).find(
+    (b: any) => b.textContent === "前往下载"
+  );
+  check("更新说明里提供「前往下载」", !!dlBtn);
   m1?.close();
 
   // ---- 自动检查：右上角通知，且「不再提醒」会记住版本
@@ -1469,6 +1472,11 @@ async function testUpdateFlow() {
   await p3.checkForUpdate(false);
   const title = document.querySelector(".ls-upd-notice-title")?.textContent || "";
   check("自动检查弹出右上角通知", title.includes("有新版本可更新"), title);
+  const noticeBtns = (Array.from(document.querySelectorAll(".ls-upd-notice-bar button")) as any[]).map(
+    (b: any) => b.textContent
+  );
+  check("通知提供「前往下载」", noticeBtns.includes("前往下载"), noticeBtns.join("|"));
+  check("通知不再有「立即更新」", !noticeBtns.includes("立即更新"), noticeBtns.join("|"));
   const muteBtn = (Array.from(document.querySelectorAll(".ls-upd-notice-bar button")) as any[]).find(
     (b: any) => b.textContent === "不再提醒"
   );
@@ -1514,35 +1522,34 @@ async function testUpdateFlow() {
   delete (global as any).__requestUrlHandler;
 }
 
-// ============================================================ 1i. 调试日志默认关闭
+// ============================================================ 1i. 调试日志默认关闭、且只走控制台
 async function testDebugLogOff() {
   check("默认不开启调试日志", isDebugEnabled() === false);
 
-  const wrote: string[] = [];
-  const adapter = {
-    stat: async () => null,
-    append: async (_p: string, t: string) => {
-      wrote.push(t);
-    },
-    write: async (_p: string, t: string) => {
-      wrote.push(t);
-    },
+  // 全局错误钩子走 registerDomEvent，卸载插件时自动解绑
+  let hooked = 0;
+  initDebug({ registerDomEvent: () => (hooked += 1) } as any);
+  check("初始化注册了两个全局错误钩子", hooked === 2, String(hooked));
+
+  const logs: string[] = [];
+  const origLog = console.log;
+  console.log = (...a: any[]) => {
+    logs.push(a.map(String).join(" "));
   };
-  initDebug({ vault: { adapter } } as any);
+  try {
+    dlog("这条不该输出");
+    check("关闭时 dlog 不输出到控制台", logs.length === 0, logs.join("|"));
 
-  dlog("这条不该落盘");
-  await new Promise((r) => setTimeout(r, 320));
-  check("关闭时不写日志文件", wrote.length === 0, wrote.join("|"));
+    setDebugEnabled(true);
+    dlog("开启后才有输出");
+    check("开启后 dlog 输出到控制台", logs.join("|").includes("开启后才有输出"), logs.join("|"));
 
-  setDebugEnabled(true);
-  dlog("这条要落盘");
-  await new Promise((r) => setTimeout(r, 320));
-  check(
-    "手动开启后才写日志",
-    wrote.join("").includes("这条要落盘"),
-    wrote.join("|")
-  );
-  setDebugEnabled(false);
+    setDebugEnabled(false);
+    dlog("再次关闭后无输出");
+    check("再次关闭后 dlog 不输出", !logs.join("|").includes("再次关闭后无输出"), logs.join("|"));
+  } finally {
+    console.log = origLog;
+  }
 }
 
 // ============================================================ 1f. 限宽与行号
@@ -1987,8 +1994,13 @@ async function testMultiKeyword() {
 
   const info = buildSnippet(docs["神与爱"], "神 爱");
   check("片段里两个关键词都拿到位置", !!info && info.ranges.length >= 2, `${info?.ranges.length}`);
-  const html = snippetToHtml(info!.snippet, info!.ranges);
-  check("高亮 HTML 有多处 mark", (html.match(/<mark>/g) || []).length >= 2, html);
+  const parts = snippetParts(info!.snippet, info!.ranges);
+  check("片段切成多段且有两处高亮", parts.filter((p) => p.mark).length >= 2, JSON.stringify(parts));
+  check(
+    "分段拼回原文不丢字",
+    parts.map((p) => p.text).join("") === info!.snippet,
+    parts.map((p) => p.text).join("")
+  );
 
   const multi = await fullTextSearch("神", books as any, read, {
     cancelled: () => false,

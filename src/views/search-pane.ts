@@ -1,5 +1,5 @@
 import { SearchHit } from "../types";
-import { fullTextSearch, parseTerms, snippetToHtml } from "../search";
+import { fullTextSearch, parseTerms, snippetParts } from "../search";
 import type LivingStonePlugin from "../main";
 
 type Sort = "rel" | "lib";
@@ -521,7 +521,10 @@ export class SearchPane {
 
       if (h.snippet && h.ranges.length) {
         const sn = row.createDiv({ cls: "lss-snippet" });
-        sn.innerHTML = snippetToHtml(h.snippet, h.ranges);
+        for (const part of snippetParts(h.snippet, h.ranges)) {
+          if (part.mark) sn.createEl("mark", { text: part.text });
+          else sn.appendText(part.text);
+        }
       }
 
       row.addEventListener("click", () => {

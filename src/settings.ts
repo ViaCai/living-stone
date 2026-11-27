@@ -220,7 +220,7 @@ export class LibrarySettingTab extends PluginSettingTab {
     const current = this.plugin.manifest?.version ?? "";
     new Setting(containerEl)
       .setName("自动检查更新")
-      .setDesc("每次启动 Obsidian 时都会检查一次云端版本，发现新版本即在右上角弹出通知。关闭后仍可在下方手动检查。")
+      .setDesc("每次启动 Obsidian 时都会检查一次云端版本，发现新版本即在右上角弹出通知，可前往 GitHub 下载安装。关闭后仍可在下方手动检查。")
       .addToggle((t) =>
         t.setValue(this.plugin.settings.autoCheckUpdate !== false).onChange(async (v) => {
           this.plugin.settings.autoCheckUpdate = v;
@@ -232,7 +232,7 @@ export class LibrarySettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("检查更新")
-      .setDesc(`当前已安装版本：v${current}。点击立即拉取云端最新版本。`)
+      .setDesc(`当前已安装版本：v${current}。点击即拉取云端最新版本号做比对。`)
       .addButton((b) =>
         b
           .setButtonText("立即检查更新")
