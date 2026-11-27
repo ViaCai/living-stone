@@ -1,0 +1,36 @@
+# 放到仓库的 .github/workflows/attest.yml
+# 作用：给 Release 里的 main.js / styles.css 出具 GitHub 工件证明（artifact attestation），
+# 下载的人可以密码学验证「这两个文件确实由这个仓库的这个 tag 构建」。
+# 触发：发布 Release 时自动跑；也可以在 Actions 页面手动跑一次补证。
+
+name: Attest release assets
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要出证的 tag（例如 1.0.0，不带 v）
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the released tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Attest main.js and styles.css
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            main.js
+            styles.css
