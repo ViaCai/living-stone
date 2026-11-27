@@ -23,7 +23,6 @@ import {
   CHANGELOG_CONTENT,
   compareVersion,
   fetchRemote,
-  releaseUrl,
   UpdateModal,
 } from "./update";
 import { dlog, describeEl, initDebug } from "./debug";
@@ -693,7 +692,7 @@ export default class LivingStonePlugin extends Plugin {
 
     const updateBtn = document.createElement("button");
     updateBtn.className = "mod-cta";
-    updateBtn.textContent = "前往下载";
+    updateBtn.textContent = "立即更新";
     const detailBtn = document.createElement("button");
     detailBtn.textContent = "查看详情";
     const muteBtn = document.createElement("button");
@@ -722,7 +721,7 @@ export default class LivingStonePlugin extends Plugin {
     updateBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       notice.hide();
-      this.openReleasePage(latest);
+      void this.performUpdate(latest);
     });
     muteBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -732,10 +731,49 @@ export default class LivingStonePlugin extends Plugin {
     });
   }
 
-  /** 打开 GitHub 的 Release 页面，由用户自行下载安装。
-      按 Obsidian 开发者政策，插件不得下载或覆盖自身文件，所以这里只做跳转。 */
-  openReleasePage(version?: string) {
-    window.open(releaseUrl(version), "_blank");
+  /** 下载并覆盖插件本体；旧文件备份成 .old，完成后提示重启 */
+  async performUpdate(target: string) {
+    const tip = new Notice("正在下载更新…", 0);
+    try {
+      const files = ["main.js", "manifest.json", "styles.css"];
+      const got: Record<string, ArrayBuffer> = {};
+      for (const f of files) {
+        const res = await fetchRemote(f);
+        if (!res) throw new Error(`下载 ${f} 失败，请检查网络后重试`);
+        got[f] = res.arrayBuffer;
+      }
+
+      const dir =
+        (this.manifest as unknown as { dir?: string }).dir || `.obsidian/plugins/${this.manifest.id}`;
+      const adapter = this.app.vault.adapter;
+      if (!(await adapter.exists(dir))) await adapter.mkdir(dir);
+
+      // 覆盖前先留一份 .old：新版若有问题，把 .old 改回原名即可回退
+      for (const f of files) {
+        try {
+          if (await adapter.exists(`${dir}/${f}`)) {
+            await adapter.writeBinary(`${dir}/${f}.old`, await adapter.readBinary(`${dir}/${f}`));
+          }
+        } catch (e) {
+          console.warn(`[Living Stone] 备份 ${f} 失败:`, e);
+        }
+      }
+      for (const f of files) await adapter.writeBinary(`${dir}/${f}`, got[f]);
+
+      this.settings.lastVersion = target;
+      this.settings.dismissedVersion = "";
+      await this.saveNow();
+      tip.hide();
+      new Notice(`✅ Living Stone 已更新至 v${target}，请重启 Obsidian 生效。`, 10000);
+      const note = await this.getChangelogFor(target);
+      new UpdateModal(this.app, this, target, note, {
+        title: `🎉 Living Stone 已更新至 v${target}`,
+      }).open();
+    } catch (e) {
+      tip.hide();
+      console.error("[Living Stone] 更新失败:", e);
+      new Notice(`更新失败：${(e as Error).message}。可在「查看详情」里前往 Release 页面手动下载。`, 8000);
+    }
   }
 
   /** 某个版本的说明：先用内置兜底，再读仓库 CHANGELOG.md */

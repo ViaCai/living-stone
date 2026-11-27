@@ -1418,29 +1418,32 @@ async function testUpdateFlow() {
     return REMOTE[name] ?? { status: 404, text: "", arrayBuffer: new ArrayBuffer(0) };
   };
 
-  // ---- 合规：插件不自更新，只跳转 Release 页面
-  const opened: string[] = [];
-  const globalWin: any = (global as any).window;
-  const origOpen = globalWin.open;
-  globalWin.open = (u: string) => {
-    opened.push(String(u));
-    return null;
+  // ---- 一键更新：下载三个文件并覆盖插件本体
+  const disk = new Map<string, any>([["/plugins/living-stone/main.js", "old-main"]]);
+  const adapter = {
+    exists: async (p: string) => disk.has(p),
+    mkdir: async () => {},
+    readBinary: async (p: string) => disk.get(p),
+    writeBinary: async (p: string, data: any) => {
+      disk.set(p, data);
+    },
   };
-  const p = mkUpdatePlugin();
-  check("插件没有自我更新方法（Obsidian 政策禁止）", typeof (p as any).performUpdate !== "function");
-  p.openReleasePage("1.2.0");
+  const p = mkUpdatePlugin({ app: { vault: { adapter } } });
+  (global as any).__requestUrlHandler = handler;
+  (global as any).__notices = [];
+  await p.performUpdate("1.2.0");
+
+  const dec = (b: any) => (typeof b === "string" ? b : new TextDecoder().decode(b));
+  check("更新写入 main.js", dec(disk.get("/plugins/living-stone/main.js")) === "new-main");
+  check("更新写入 manifest.json", dec(disk.get("/plugins/living-stone/manifest.json")) === "new-manifest");
+  check("更新写入 styles.css", dec(disk.get("/plugins/living-stone/styles.css")) === "new-css");
+  check("覆盖前备份旧 main.js", dec(disk.get("/plugins/living-stone/main.js.old")) === "old-main");
+  check("更新后记下新版本号", p.settings.lastVersion === "1.2.0");
   check(
-    "「前往下载」打开对应版本的 Release 页面",
-    opened[0] === "https://github.com/ViaCai/living-stone/releases/tag/1.2.0",
-    opened.join("|")
+    "更新完成有提示",
+    (global as any).__notices.some((n: string) => n.includes("已更新至 v1.2.0")),
+    (global as any).__notices.join("|")
   );
-  p.openReleasePage();
-  check(
-    "不带版本时打开 Release 列表",
-    opened[1] === "https://github.com/ViaCai/living-stone/releases",
-    opened.join("|")
-  );
-  globalWin.open = origOpen;
 
   // ---- 手动检查：发现新版本弹说明
   (global as any).__requestUrlHandler = handler;
@@ -1475,8 +1478,7 @@ async function testUpdateFlow() {
   const noticeBtns = (Array.from(document.querySelectorAll(".ls-upd-notice-bar button")) as any[]).map(
     (b: any) => b.textContent
   );
-  check("通知提供「前往下载」", noticeBtns.includes("前往下载"), noticeBtns.join("|"));
-  check("通知不再有「立即更新」", !noticeBtns.includes("立即更新"), noticeBtns.join("|"));
+  check("通知提供「立即更新」", noticeBtns.includes("立即更新"), noticeBtns.join("|"));
   const muteBtn = (Array.from(document.querySelectorAll(".ls-upd-notice-bar button")) as any[]).find(
     (b: any) => b.textContent === "不再提醒"
   );

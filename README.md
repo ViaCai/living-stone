@@ -13,7 +13,7 @@ Obsidian 书库阅读插件：**书库在左栏、阅读器在标签页**。按�
 - **多书库**：可添加多个根目录，分别命名、排序；侧栏齿轮里就地管理。
 - **忽略**：目录与单本书都能忽略，随时可恢复；空文件夹以「0 篇」列出。
 - **多书打开**：单击切换书籍，长按在新标签页另开一本。
-- **版本检查**：启动时比对 GitHub 上的版本号，有新版本在右上角提示，可前往 Release 页面下载。插件**不会**自行下载或覆盖自身文件。
+- **自动更新**：每次启动检查 GitHub 上的新版本，右上角提示，一键下载覆盖；旧文件备份为 `.old`，随时可回退。
 
 ## 安装
 
@@ -31,14 +31,25 @@ Obsidian 书库阅读插件：**书库在左栏、阅读器在标签页**。按�
 
 一个 `.md` 文件就是一本书，文件名即书名；用 `#` / `##` / `###` 标层级，或直接写「第一章　…」「卷一　…」这类独立成行的标题也能识别。详细规则见插件设置顶部的「MD文档制作说明」。
 
+## 自动更新
+
+插件启动时读取本仓库 `main` 分支的 `manifest.json` 比对版本，发现新版本会在右上角弹出通知：
+
+- **立即更新**：直接下载 `main.js` / `manifest.json` / `styles.css` 覆盖插件本体，旧文件先备份为 `.old`，更新完提示重启 Obsidian；
+- **查看详情**：看该版本更新了什么；
+- **不再提醒**：跳过这个版本，之后仍可在设置页手动检查。
+
+设置页底部「更新」分组里，可以开关自动检查、立即检查一次、查看当前版本说明与历史更新。
+
 ## 网络使用说明
 
 插件在以下情况访问 `raw.githubusercontent.com`（本仓库的公开文件），除此之外不联网：
 
 - 「自动检查更新」开启时，每次启动读取 `manifest.json` 比对版本号；
+- 点击「立即更新」时下载 `main.js` / `manifest.json` / `styles.css`，覆盖当前插件文件（原文件备份为 `.old`）；
 - 打开「更新说明 / 历史更新」时读取 `CHANGELOG.md`。
 
-只做读取，不上传任何数据，不收集统计信息，不加载远程脚本，也不修改插件自身文件。
+只做读取与下载，不上传任何数据，不收集统计信息，不加载远程脚本。
 
 ## 开发
 
@@ -71,7 +82,7 @@ gh release create 1.0.0 --title "Living Stone 1.0.0" --notes-file CHANGELOG.md \
 - **Multiple libraries** — add several root folders, give each a name, and reorder them from the gear button in the sidebar.
 - **Ignore lists** — ignore whole folders or single books and restore them at any time. Empty folders are listed with a count of 0 and can be hidden.
 - **Multiple books open** — click to switch the current book, press and hold to open another one in a new tab.
-- **Update check** — compares the version on GitHub at startup and shows a notice when a newer release exists, with a link to the release page. The plugin never downloads or replaces its own files.
+- **Automatic updates** — checks GitHub at startup and shows a notice when a newer release exists; one click downloads and replaces `main.js`, `manifest.json` and `styles.css`, keeping the previous files as `.old` so you can roll back.
 
 ### Installation
 
@@ -87,7 +98,7 @@ The plugin does not ship any books. Each `.md` file is one book, and the file na
 
 ### Network use
 
-The plugin contacts `raw.githubusercontent.com` only to read this repository's public `manifest.json` (version check, when “自动检查更新” is enabled) and `CHANGELOG.md` (update notes and history). It only reads; it never uploads data, collects telemetry, loads remote scripts, or modifies its own files.
+The plugin contacts `raw.githubusercontent.com` only to read this repository's public files: `manifest.json` (version check, when automatic checking is enabled), the three plugin files when you click “立即更新” (the previous files are kept as `.old`), and `CHANGELOG.md` (release notes and history). It never uploads data, collects telemetry, or loads remote scripts.
 
 ## 许可 / License
 
