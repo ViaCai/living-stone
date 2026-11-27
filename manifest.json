@@ -3,7 +3,7 @@
   "name": "Living Stone",
   "version": "1.0.0",
   "minAppVersion": "1.4.0",
-  "description": "书库在左栏、阅读器在标签页：按目录树浏览与全文检索，记住阅读进度和历史，纲目在滑轨上以圆点定位。",
+  "description": "在Obsidian中阅读md格式的书报：书库在左栏，支持全库检索；阅读器在标签页，支持全文检索、记住阅读进度和历史，纲目在滑轨上以圆点定位等。",
   "author": "ViaCai",
   "authorUrl": "https://github.com/ViaCai/living-stone",
   "isDesktopOnly": false
