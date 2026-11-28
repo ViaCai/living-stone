@@ -442,6 +442,28 @@ async function testRootGroups() {
   const g4 = Array.from(v4.contentEl.querySelectorAll(".lsb-lib")) as any[];
   check("用户全部折叠后重载保持折叠", g4.length === 2 && g4.every((g) => g.nextElementSibling.classList.contains("lsb-hidden")));
 
+  // 新装：默认不预置书库，侧栏要引导用户自己添加，而不是报「路径下没有文档」
+  check(
+    "新装默认不带书库",
+    DEFAULT_SETTINGS.dataRoots.length === 0 && DEFAULT_SETTINGS.dataRoot === "",
+    JSON.stringify(DEFAULT_SETTINGS.dataRoots)
+  );
+  const { plugin: p5 } = mkIgnorePlugin(paths, { dataRoots: [], dataRoot: "" });
+  const v5: any = new LibrarySidebarView({ app: p5.app } as any, p5);
+  document.body.appendChild(v5.contentEl);
+  await v5.onOpen();
+  const empty5 = v5.contentEl.querySelector(".lsb-empty-nolib") as any;
+  check("没有书库时给出添加引导", !!empty5 && /还没有添加书库/.test(empty5.textContent || ""));
+  check("没有书库时不误报「下没有 Markdown」", !/下没有 Markdown/.test(v5.contentEl.textContent || ""));
+  const add5 = empty5?.querySelector(".lsb-empty-btn") as any;
+  check("引导里有「添加书库」按钮", !!add5 && add5.textContent === "添加书库");
+  add5?.click();
+  check(
+    "点「添加书库」直接弹出书库管理浮窗",
+    !!document.querySelector(".lsb-libpop .lsb-libpanel-add-path")
+  );
+  (document.querySelector(".lsb-libpop") as any)?.remove();
+
   // 书名筛选结果：按书库 → 分类分组，每层都能收起，且不再截断前 300 篇
   view.libFilter = ".md";
   view.render();
@@ -969,6 +991,20 @@ async function testScopes() {
   const host = document.createElement("div");
   document.body.appendChild(host);
   view.mount(host);
+
+  // 没有书库时，搜索页也要指路，别只说「输入关键词检索」
+  const { plugin: noLibPlugin } = mkIgnorePlugin(PATHS, { dataRoots: [], dataRoot: "" });
+  const noLibView: any = new SearchPane(noLibPlugin);
+  const noLibHost = document.createElement("div");
+  document.body.appendChild(noLibHost);
+  noLibView.mount(noLibHost);
+  check(
+    "没有书库时搜索页提示先添加书库",
+    /还没有添加书库/.test(noLibHost.textContent || ""),
+    (noLibHost.textContent || "").slice(0, 40)
+  );
+  noLibView.unmount();
+  noLibHost.remove();
 
   // 侧栏把「范围」图标按钮放在搜索框右边，再把按钮交给面板：这里用一个等价锚点
   const anchor = document.createElement("button");

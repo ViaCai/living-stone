@@ -557,8 +557,9 @@ var Library = class {
 
 // src/types.ts
 var DEFAULT_SETTINGS = {
-  dataRoot: "02 \u8D44\u6E90/03 \u4E66\u5E93",
-  dataRoots: ["02 \u8D44\u6E90/03 \u4E66\u5E93"],
+  // 新装不预置任何书库：目录因人而异，第一次由用户在引导或侧栏里自己指定
+  dataRoot: "",
+  dataRoots: [],
   dataRootNames: [],
   fontSize: 17,
   lineHeight: 1.9,
@@ -1903,7 +1904,7 @@ var SearchPane = class {
   }
   // ---------------------------------------------------------------- 结果
   renderResults() {
-    var _a, _b;
+    var _a, _b, _c;
     const box = this.listEl;
     if (!box) return;
     box.empty();
@@ -1911,9 +1912,10 @@ var SearchPane = class {
     const q = this.query.trim();
     const terms = parseTerms(q);
     if (!q) {
+      const noLib = !((_b = this.plugin.settings.dataRoots) != null ? _b : []).length;
       box.createDiv({
         cls: "lss-hint",
-        text: `\u5728\u4E0A\u9762\u7684\u8F93\u5165\u6846\u91CC\u8F93\u5165\u5173\u952E\u8BCD\u5E76\u56DE\u8F66\uFF0C\u5728\u300C${this.scopeLabel()}\u300D\u5185\u68C0\u7D22\u6B63\u6587\u3002\u591A\u4E2A\u5173\u952E\u8BCD\u7528\u7A7A\u683C\u9694\u5F00\u3002`
+        text: noLib ? "\u8FD8\u6CA1\u6709\u6DFB\u52A0\u4E66\u5E93\u3002\u5148\u5230\u300C\u4E66\u5E93\u300D\u9875\u70B9\u53F3\u4E0A\u89D2\u9F7F\u8F6E\uFF0C\u6216\u76F4\u63A5\u5728\u5217\u8868\u91CC\u70B9\u300C\u6DFB\u52A0\u4E66\u5E93\u300D\uFF0C\u6307\u5B9A\u4E00\u4E2A\u653E md \u6587\u6863\u7684\u6587\u4EF6\u5939\uFF0C\u518D\u56DE\u6765\u68C0\u7D22\u3002" : `\u5728\u4E0A\u9762\u7684\u8F93\u5165\u6846\u91CC\u8F93\u5165\u5173\u952E\u8BCD\u5E76\u56DE\u8F66\uFF0C\u5728\u300C${this.scopeLabel()}\u300D\u5185\u68C0\u7D22\u6B63\u6587\u3002\u591A\u4E2A\u5173\u952E\u8BCD\u7528\u7A7A\u683C\u9694\u5F00\u3002`
       });
       return;
     }
@@ -1936,7 +1938,7 @@ var SearchPane = class {
     const from = (this.page - 1) * PAGE_SIZE;
     const slice = hits.slice(from, from + PAGE_SIZE);
     const totalMentions = hits.reduce((s, h) => s + h.count, 0);
-    const fixed = (_b = this.fixedEl) != null ? _b : box;
+    const fixed = (_c = this.fixedEl) != null ? _c : box;
     const head = fixed.createDiv({ cls: "lss-results-head" });
     const info = head.createDiv({ cls: "lss-results-info" });
     info.createSpan({ cls: "lss-results-n", text: `${hits.length} \u7BC7` });
@@ -3012,8 +3014,8 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     return foldersFromFiles((_b = (_a = vault.getFiles) == null ? void 0 : _a.call(vault)) != null ? _b : [], true);
   }
   /** 点齿轮：在侧栏之上弹一个浮窗，侧栏再矮也不占它的高度 */
-  openLibPanel() {
-    var _a, _b;
+  openLibPanel(focusAdd = false) {
+    var _a, _b, _c;
     const anchor = this.libBtn;
     if (!anchor || !anchor.isConnected) return;
     (_a = this.libIndexUnsub) == null ? void 0 : _a.call(this);
@@ -3042,6 +3044,9 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     this.renderLibPanel(float.el);
     float.reposition();
     this.syncLibButton();
+    if (focusAdd) {
+      (_c = float.el.querySelector(".lsb-libpanel-add-path")) == null ? void 0 : _c.focus();
+    }
   }
   closeLibPanel() {
     var _a;
@@ -3557,9 +3562,21 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     void this.persistExpanded();
   }
   renderTree() {
+    var _a;
     const box = this.treeEl;
     if (!box) return;
     box.empty();
+    if (!((_a = this.plugin.settings.dataRoots) != null ? _a : []).length) {
+      const box2 = box.createDiv({ cls: "lsb-empty lsb-empty-nolib" });
+      box2.createDiv({ cls: "lsb-empty-title", text: "\u8FD8\u6CA1\u6709\u6DFB\u52A0\u4E66\u5E93" });
+      box2.createDiv({
+        cls: "lsb-empty-text",
+        text: "\u5148\u6307\u5B9A\u4E00\u4E2A\u653E md \u6587\u6863\u7684\u6587\u4EF6\u5939\uFF0C\u4E66\u624D\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002"
+      });
+      const btn = box2.createEl("button", { cls: "lsb-empty-btn mod-cta", text: "\u6DFB\u52A0\u4E66\u5E93" });
+      btn.addEventListener("click", () => this.openLibPanel(true));
+      return;
+    }
     if (this.libFilter) {
       this.renderFlat(box);
       return;
@@ -5708,6 +5725,15 @@ var CHANGELOG_1_1_0 = `## [1.1.0] - 2026-11-27
 - \u8DEF\u5F84\u8F93\u5165\u6846\u7684\u81EA\u52A8\u8865\u5168\u5217\u8868\u5728\u6D6E\u5C42\u5173\u6389\u540E\u4ECD\u7559\u5728\u9875\u9762\u4E0A\uFF0C\u5DF2\u6E05\u7406\u3002
 - \u624B\u673A\u6A2A\u5C4F\u3001\u7A97\u53E3\u5F88\u77EE\u65F6\u6D6E\u5C42\u4E0D\u518D\u8D85\u51FA\u5C4F\u5E55\u3002
 `;
+var CHANGELOG_1_1_2 = `## [1.1.2] - 2026-11-28
+
+\u7B2C\u4E00\u6B21\u5B89\u88C5\u7684\u4EBA\u62FF\u5230\u7684\u662F\u4E00\u4E2A\u5E72\u51C0\u7684\u63D2\u4EF6\uFF0C\u4E0D\u518D\u66FF\u4F60\u628A\u4E66\u5E93\u8DEF\u5F84\u586B\u597D\u3002
+
+### \u4FEE\u590D
+- **\u65B0\u88C5\u4E0D\u518D\u9884\u7F6E\u4E66\u5E93**\uFF1A\u4EE5\u524D\u88C5\u597D\u5C31\u81EA\u5E26\u4E00\u4E2A\u300C02 \u8D44\u6E90/03 \u4E66\u5E93\u300D\uFF0C\u53EF\u591A\u6570\u4EBA\u7684\u4E66\u5E76\u4E0D\u653E\u5728\u90A3\u513F\uFF0C\u4E8E\u662F\u4FA7\u680F\u4E00\u7247\u7A7A\u767D\u8FD8\u62A5\u300C\u8FD9\u4E2A\u76EE\u5F55\u4E0B\u6CA1\u6709 Markdown \u6587\u6863\u300D\u3002\u73B0\u5728\u7B2C\u4E00\u6B21\u6253\u5F00\u65F6\u4E66\u5E93\u662F\u7A7A\u7684\uFF0C\u5DE6\u4FA7\u680F\u5199\u660E\u300C\u8FD8\u6CA1\u6709\u6DFB\u52A0\u4E66\u5E93\u300D\uFF0C\u70B9\u6309\u94AE\u5C31\u80FD\u6307\u5B9A\u4F60\u771F\u6B63\u653E\u4E66\u7684\u6587\u4EF6\u5939\uFF0C\u5149\u6807\u76F4\u63A5\u843D\u5230\u8DEF\u5F84\u8F93\u5165\u6846\u3002
+- \u641C\u7D22\u9875\u5728\u6CA1\u6709\u4E66\u5E93\u65F6\u4E5F\u4F1A\u6307\u8DEF\uFF0C\u4E0D\u518D\u53EA\u63D0\u793A\u300C\u8F93\u5165\u5173\u952E\u8BCD\u68C0\u7D22\u300D\u3002
+- \u5DF2\u7ECF\u914D\u8FC7\u4E66\u5E93\u7684\u8001\u7528\u6237\u4E0D\u53D7\u5F71\u54CD\uFF1A\u539F\u6765\u7684\u8DEF\u5F84\u3001\u4E66\u5E93\u540D\u3001\u987A\u5E8F\u90FD\u7167\u65E7\u3002
+`;
 var CHANGELOG_1_1_1 = `## [1.1.1] - 2026-11-28
 
 \u8FD9\u4E00\u7248\u628A\u627E\u4E66\u3001\u8BA4\u4E66\u3001\u8BFB\u4E66\u4E09\u4E2A\u73AF\u8282\u91CC\u6700\u5BB9\u6613\u5361\u624B\u7684\u5730\u65B9\u4E00\u4E00\u4FEE\u4E86\uFF0C\u4E66\u5E93\u91CC\u7684 md \u6587\u4EF6\u4E0D\u7528\u52A8\uFF0C\u8986\u76D6\u5B89\u88C5\u5373\u53EF\u3002
@@ -5725,6 +5751,7 @@ var CHANGELOG_1_1_1 = `## [1.1.1] - 2026-11-28
 - \u62D6\u52A8\u53F3\u4FA7\u6EDA\u52A8\u6761\u65F6\u4E0D\u518D\u8BEF\u89E6\u53D1\u7EB2\u76EE\u3002
 `;
 var CHANGELOG_CONTENT = {
+  "1.1.2": CHANGELOG_1_1_2,
   "1.1.1": CHANGELOG_1_1_1,
   "1.1.0": CHANGELOG_1_1_0,
   "1.0.0": `## [1.0.0] - 2026-11-27

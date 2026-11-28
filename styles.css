@@ -886,6 +886,36 @@
   color: var(--text-normal);
 }
 
+/* 还没有任何书库：比「没找到文档」更需要引导，标题和说明分开写 */
+.lsb-empty-nolib {
+  padding-top: 28px;
+}
+
+.lsb-empty-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+  margin-bottom: 6px;
+}
+
+.lsb-empty-text {
+  color: var(--text-muted);
+}
+
+.lsb-empty-nolib .lsb-empty-btn {
+  margin-top: 14px;
+  height: 28px;
+  padding: 0 14px;
+  border: none;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 500;
+}
+
+.lsb-empty-nolib .lsb-empty-btn:hover {
+  background: var(--interactive-accent-hover);
+}
+
 /* ============================================================
    标签页 · 阅读器
    ============================================================ */

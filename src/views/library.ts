@@ -414,7 +414,7 @@ export class LibrarySidebarView extends ItemView {
   }
 
   /** 点齿轮：在侧栏之上弹一个浮窗，侧栏再矮也不占它的高度 */
-  private openLibPanel() {
+  private openLibPanel(focusAdd = false) {
     const anchor = this.libBtn;
     if (!anchor || !anchor.isConnected) return;
     // 重绘后重开：先收旧的（onClose 只清引用），再按新位置建一个
@@ -443,6 +443,10 @@ export class LibrarySidebarView extends ItemView {
     this.renderLibPanel(float.el);
     float.reposition();
     this.syncLibButton();
+    // 从「还没有添加书库」的空态点进来时，直接把光标放到路径输入框
+    if (focusAdd) {
+      float.el.querySelector<HTMLInputElement>(".lsb-libpanel-add-path")?.focus();
+    }
   }
 
   private closeLibPanel() {
@@ -998,6 +1002,19 @@ export class LibrarySidebarView extends ItemView {
     const box = this.treeEl;
     if (!box) return;
     box.empty();
+
+    // 还没配置任何书库：跟「有书库但里面没文档」是两回事，别让人以为是路径写错
+    if (!(this.plugin.settings.dataRoots ?? []).length) {
+      const box2 = box.createDiv({ cls: "lsb-empty lsb-empty-nolib" });
+      box2.createDiv({ cls: "lsb-empty-title", text: "还没有添加书库" });
+      box2.createDiv({
+        cls: "lsb-empty-text",
+        text: "先指定一个放 md 文档的文件夹，书才会出现在这里。",
+      });
+      const btn = box2.createEl("button", { cls: "lsb-empty-btn mod-cta", text: "添加书库" });
+      btn.addEventListener("click", () => this.openLibPanel(true));
+      return;
+    }
 
     if (this.libFilter) {
       this.renderFlat(box);

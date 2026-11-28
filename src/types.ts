@@ -144,8 +144,9 @@ export interface LibrarySettings {
 }
 
 export const DEFAULT_SETTINGS: LibrarySettings = {
-  dataRoot: "02 资源/03 书库",
-  dataRoots: ["02 资源/03 书库"],
+  // 新装不预置任何书库：目录因人而异，第一次由用户在引导或侧栏里自己指定
+  dataRoot: "",
+  dataRoots: [],
   dataRootNames: [],
   fontSize: 17,
   lineHeight: 1.9,

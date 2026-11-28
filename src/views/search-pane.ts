@@ -901,9 +901,12 @@ export class SearchPane {
     const terms = parseTerms(q);
 
     if (!q) {
+      const noLib = !(this.plugin.settings.dataRoots ?? []).length;
       box.createDiv({
         cls: "lss-hint",
-        text: `在上面的输入框里输入关键词并回车，在「${this.scopeLabel()}」内检索正文。多个关键词用空格隔开。`,
+        text: noLib
+          ? "还没有添加书库。先到「书库」页点右上角齿轮，或直接在列表里点「添加书库」，指定一个放 md 文档的文件夹，再回来检索。"
+          : `在上面的输入框里输入关键词并回车，在「${this.scopeLabel()}」内检索正文。多个关键词用空格隔开。`,
       });
       return;
     }
