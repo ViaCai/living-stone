@@ -2911,7 +2911,16 @@ async function testSearch() {
     settings,
     library,
     saveSettings: async () => {},
-    openInNewTab: () => {},
+    opened: null,
+    newTab: null,
+    currentPath: "",
+    activeReaderPath: () => plugin.currentPath,
+    activateReader: (b: any) => {
+      plugin.opened = b;
+    },
+    openInNewTab: (b: any) => {
+      plugin.newTab = b;
+    },
   };
   (library as any).read = async () => "";
 
@@ -2936,6 +2945,80 @@ async function testSearch() {
   view.query = "神";
   view.results = hits;
   view.renderResults();
+
+  // 边搜边显：还没扫完就先把已有命中画出来，统计行标明进度
+  const liveView: any = new SearchPane(plugin);
+  const liveHost = document.createElement("div");
+  document.body.appendChild(liveHost);
+  liveView.mount(liveHost);
+  liveView.query = "神";
+  liveView.renderPartial(hits.slice(0, 10), 30, 120);
+  const liveFixed = liveView.fixedEl as any;
+  check(
+    "检索中途先显示已有结果",
+    liveHost.querySelectorAll(".lss-hit").length === 10,
+    `${liveHost.querySelectorAll(".lss-hit").length} 条`
+  );
+  check("统计行标明还在检索", /检索中 30\/120/.test(liveFixed.textContent || ""), liveFixed.textContent);
+  check("检索中不显示分页条", !liveFixed.querySelector(".lss-pager"));
+  // 检索中切换排序：不能把已有结果当成「没有结果」清空
+  liveFixed.querySelectorAll(".lss-sort-btn")[1].click();
+  check(
+    "检索中切换排序仍保留已有结果",
+    liveHost.querySelectorAll(".lss-hit").length === 10,
+    `${liveHost.querySelectorAll(".lss-hit").length} 条`
+  );
+  // 扫完：清掉「检索中」，恢复分页
+  liveView.partialHits = null;
+  liveView.partialInfo = null;
+  liveView.results = hits;
+  liveView.sort = "lib";
+  liveView.renderResults();
+  check("检索完成后不再显示检索中", !/检索中/.test(liveFixed.textContent || ""), liveFixed.textContent);
+  check("检索完成后结果条数为整页", liveHost.querySelectorAll(".lss-hit").length === 50);
+  liveView.unmount();
+  liveHost.remove();
+
+  // 结果行与书库书行同一套操作：单击 = 切换书籍，长按 / 右键 = 在新标签页另开
+  const rowEls = (view.listEl as any).querySelectorAll(".lss-hit");
+  const rowA = rowEls[0] as any;
+  const rowB = rowEls[1] as any;
+  const pointer = (row: any, type: string, x = 12, y = 12) => {
+    const ev = new window.Event(type, { bubbles: true, cancelable: true }) as any;
+    ev.clientX = x;
+    ev.clientY = y;
+    row.dispatchEvent(ev);
+  };
+  rowA.click();
+  check("单击结果立即切换到当前阅读器", plugin.opened?.path === books[0].path, plugin.opened?.path);
+  check("单击结果不新开标签页", plugin.newTab === null, plugin.newTab?.path);
+
+  plugin.opened = null;
+  pointer(rowB, "pointerdown");
+  await new Promise((r) => window.setTimeout(r, 480));
+  pointer(rowB, "pointerup");
+  rowB.click();
+  check("长按结果在新标签页打开", plugin.newTab?.path === books[1].path, plugin.newTab?.path);
+  check("长按后不会再触发单击切换", plugin.opened === null, plugin.opened?.path);
+
+  // 当前书标出：切哪本，哪条结果带 is-current
+  plugin.newTab = null;
+  plugin.currentPath = books[1].path;
+  view.renderResults();
+  const marked = Array.from((view.listEl as any).querySelectorAll(".lss-hit")) as any[];
+  check("结果行标出当前正在阅读的那本", marked[1].classList.contains("is-current"), marked[1].className);
+  check("其他结果不带当前书标记", !marked[0].classList.contains("is-current"), marked[0].className);
+  check(
+    "结果行带 data-path 供切书后同步高亮",
+    marked[1].getAttribute("data-path") === books[1].path,
+    marked[1].getAttribute("data-path")
+  );
+  check("结果行提示与书库一致", (marked[0].getAttribute("title") || "").includes("单击切换书籍"), marked[0].getAttribute("title"));
+  // 切书后 markCurrent 只挪高亮，不重绘
+  view.markCurrent(books[2].path);
+  const moved = Array.from((view.listEl as any).querySelectorAll(".lss-hit")) as any[];
+  check("切书后高亮立刻挪到新书", moved[2].classList.contains("is-current") && !moved[1].classList.contains("is-current"));
+  plugin.currentPath = "";
 
   const box = view.listEl as any;
   const fixed = (view as any).fixedEl as any;
@@ -3001,6 +3084,139 @@ async function testSearch() {
   );
   libBtn.click();
   check("点「书库序」后排序生效", view.sort === "lib");
+
+  // 边搜边显：滚到底要能继续看到新结果（以前「滚动过就停止刷新」，只能干等检索结束）
+  {
+    view.sort = "lib";
+    view.page = 1;
+    view.partialHits = null;
+    view.partialInfo = null;
+    view.query = "神";
+    view.results = hits;
+    view.renderResults();
+
+    const box = view.listEl as any;
+    Object.defineProperty(box, "scrollHeight", { value: 4000, configurable: true });
+    Object.defineProperty(box, "clientHeight", { value: 500, configurable: true });
+
+    // 一页装不下的部分也要铺出来，否则滚到底就再没有内容了
+    const many = hits.slice(0, 80);
+    box.scrollTop = 3500; // 已在底部：4000 - 3500 - 500 = 0
+    view.partialAt = 0;
+    view.renderPartial(many, 100, 4113);
+    check(
+      "边搜时超过一页也全铺出来",
+      box.querySelectorAll(".lss-hit").length === 80,
+      `${box.querySelectorAll(".lss-hit").length} 条`
+    );
+    check(
+      "滚到底后新结果紧接着出现（自动贴底）",
+      box.scrollTop === box.scrollHeight,
+      `${box.scrollTop}/${box.scrollHeight}`
+    );
+
+    // 停在中间读的时候：按锚点回位，不把人扯到底部
+    let restored: any = null;
+    const realRestore = view.restoreAnchor.bind(view);
+    view.captureAnchor = () => ({ path: many[25].book.path, index: 25, delta: 0 });
+    view.restoreAnchor = (b: any, a: any, f: any) => {
+      restored = a;
+      realRestore(b, a, f);
+    };
+    box.scrollTop = 1000; // 4000 - 1000 - 500 = 2500 > 120：不在底部
+    view.partialAt = 0;
+    view.renderPartial(many, 100, 4113);
+    check("停在中间时按锚点回位、不跳到最底", restored?.index === 25, JSON.stringify(restored));
+    delete view.captureAnchor;
+    delete view.restoreAnchor;
+
+    // 超过上限的部分给一句说明，别让人以为只有这么多
+    const huge = Array.from({ length: 420 }, (_, i) => hits[i % hits.length]);
+    view.partialAt = 0;
+    view.renderPartial(huge, 300, 4113);
+    check("边搜的铺开有条数上限", box.querySelectorAll(".lss-hit").length === 400, `${box.querySelectorAll(".lss-hit").length} 条`);
+    check(
+      "超出上限时提示还有多少条",
+      /还有 20 条/.test(box.querySelector(".lss-hint-dim")?.textContent || ""),
+      box.querySelector(".lss-hint-dim")?.textContent
+    );
+
+    // 收尾：他在第 60 条附近 → 切成按页显示后落到第 2 页，而不是弹回第一页
+    view.partialHits = null;
+    view.partialInfo = null;
+    view.results = many;
+    view.captureAnchor = () => ({ path: many[59].book.path, index: 59, delta: 0 });
+    view.renderResults(undefined, true);
+    delete view.captureAnchor;
+    check("收尾时落到正在看的那一页", view.page === 2, String(view.page));
+    const page2Rows = Array.from(box.querySelectorAll(".lss-hit")) as any[];
+    check(
+      "收尾后仍在同一页看到那本书",
+      page2Rows.length === 30 && page2Rows.some((r) => r.getAttribute("data-path") === many[59].book.path),
+      `${page2Rows.length} 条`
+    );
+
+    delete box.scrollHeight;
+    delete box.clientHeight;
+    box.scrollTop = 0;
+    view.results = hits;
+    view.page = 1;
+  }
+
+  // 检索收尾会整页重画：不能把已经往下翻的人弹回开头
+  {
+    view.page = 1;
+    view.renderResults();
+    const geom = (root: any) => {
+      Array.from(root.querySelectorAll(".lss-hit")).forEach((el: any, i: number) => {
+        Object.defineProperty(el, "offsetTop", { value: i * 40, configurable: true });
+        Object.defineProperty(el, "offsetHeight", { value: 40, configurable: true });
+      });
+    };
+    const box = view.listEl as any;
+    geom(box);
+    box.scrollTop = 0;
+    check("本来就在顶部时不记录滚动位置", (view as any).captureAnchor(box) === null);
+
+    box.scrollTop = 200; // 第 6 条正好在视口顶部
+    const anchor = (view as any).captureAnchor(box);
+    check(
+      "记住视口顶部那条结果",
+      anchor?.path === view.sortedHits(hits)[5].book.path && anchor?.index === 5 && anchor?.delta === 0,
+      JSON.stringify(anchor)
+    );
+
+    // 收尾重绘（keepScroll）：新行插完后按锚点放回去
+    let captured = false;
+    const orig = (view as any).captureAnchor.bind(view);
+    (view as any).captureAnchor = (b: any) => {
+      captured = true;
+      return orig(b);
+    };
+    view.renderResults(undefined, true);
+    check("检索收尾重绘会先记下位置", captured, String(captured));
+    geom(view.listEl);
+    (view as any).restoreAnchor(view.listEl, anchor);
+    check(
+      "收尾重绘后停回原来那条",
+      Math.abs((view.listEl as any).scrollTop - 200) <= 1,
+      String((view.listEl as any).scrollTop)
+    );
+
+    captured = false;
+    view.renderResults();
+    check("换词/翻页这类重绘仍回到顶部（不保留位置）", !captured);
+    delete (view as any).captureAnchor;
+
+    // 那本书掉出当前页（比如结果变少）时按序号回退，别滚到莫名其妙的地方
+    geom(view.listEl);
+    (view as any).restoreAnchor(view.listEl, { path: "不存在的书.md", index: 2, delta: 10 });
+    check(
+      "目标不在当前页时按序号回退",
+      Math.abs((view.listEl as any).scrollTop - 70) <= 1,
+      String((view.listEl as any).scrollTop)
+    );
+  }
 }
 
 
@@ -3089,6 +3305,36 @@ async function testMultiKeyword() {
     concurrency: 2,
   });
   check("并发数可调且结果稳定", multi.length === 2);
+
+  // 「检索了多少就先显示多少」：命中后立刻推快照，不等全库扫完
+  const many = Array.from({ length: 40 }, (_, i) => ({
+    path: `书库/多/${i}.md`,
+    rel: `多/${i}.md`,
+    cat: "多",
+    group: "",
+    title: `第${i + 1}篇`,
+    size: 10,
+    mtime: 1,
+    seq: i,
+  }));
+  const manyRead = async (b: any) => (b.seq < 3 ? "神就是爱，神爱世人。" : "别的字。");
+  let firstDone = 0;
+  let snapshots = 0;
+  let lastDone = 0;
+  let lastCount = 0;
+  const streamed = await fullTextSearch("神", many as any, manyRead, {
+    concurrency: 1,
+    onHits: (partial, done) => {
+      snapshots++;
+      if (!firstDone) firstDone = done;
+      lastDone = done;
+      lastCount = partial.length;
+    },
+  });
+  check("边搜边出：第一篇命中就推送快照", firstDone === 1, String(firstDone));
+  check("边搜边出：快照会持续推送", snapshots >= 3, String(snapshots));
+  check("边搜边出：最后一份快照覆盖整个候选集", lastDone === 40 && lastCount === 3, `${lastDone}/${lastCount}`);
+  check("边搜边出：最终结果与快照一致", streamed.length === 3);
 }
 
 // ============================================================ 2c. 改关键词即时中断旧检索
@@ -3846,11 +4092,22 @@ async function testCurrentBookMark() {
     rows.every((r: any) => !r.classList.contains("is-current") && !r.getAttribute("aria-current"))
   );
 
+  // 检索结果也挂在同一侧栏里：切书后它的「当前这本」要跟着走
+  const hitRow = view.contentEl.createDiv({ cls: "lss-hit" });
+  hitRow.setAttribute("data-path", second);
+  ui.plugin.activeReaderPath = () => second;
+  view.syncCurrent();
+  check("检索结果行也跟着标出当前书", hitRow.classList.contains("is-current"), hitRow.className);
+  ui.plugin.activeReaderPath = () => "";
+  view.syncCurrent();
+  check("没有在读的书时检索结果也不高亮", !hitRow.classList.contains("is-current"), hitRow.className);
+
   const css = fs.readFileSync("styles.css", "utf8");
   check(
     "当前书目与历史高亮都有样式",
     css.includes(".lsb-book.is-current") && css.includes(".lsr-hist-item.is-current")
   );
+  check("检索结果的当前书标记也有样式", css.includes(".lss-hit.is-current"));
   check("插件角标与统计信息改上下两行", /\.lsb-title\s*\{[^}]*flex-direction:\s*column/.test(css));
 }
 

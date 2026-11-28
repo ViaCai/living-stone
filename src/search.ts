@@ -183,6 +183,11 @@ function lineOfTerm(text: string, term: string): number {
 
 export interface FullSearchHooks {
   onProgress?: (done: number, total: number) => void;
+  /**
+   * 边搜边给：每读若干篇就把「目前已命中的全部结果」给一份快照。
+   * 面板据此先显示已有结果，不必等整轮扫完（几千篇时差别很明显）。
+   */
+  onHits?: (hits: SearchHit[], done: number, total: number) => void;
   cancelled?: () => boolean;
   limit?: number;
   /** 并发读取数，默认 10 */
@@ -213,6 +218,10 @@ export async function fullTextSearch(
   let cursor = 0;
   let done = 0;
   let stopped = false;
+  /** 上一批之后有没有新命中：有就立刻推一份快照，让第一条结果尽快出现 */
+  let fresh = false;
+  /** 已经推过至少一次快照：之后按固定间隔推，不必每条命中都复制一次数组 */
+  let pushed = false;
 
   const worker = async () => {
     while (!stopped) {
@@ -249,6 +258,7 @@ export async function fullTextSearch(
               matchStart: info.ranges[0]?.start ?? 0,
               matchLength: info.ranges[0]?.length ?? 0,
             });
+            fresh = true;
             if (hits.length >= limit) stopped = true;
           }
         }
@@ -257,8 +267,12 @@ export async function fullTextSearch(
         console.warn("[Living Stone] 读取失败", book.path, e);
       }
       done++;
-      if (done % 8 === 0 || stopped) {
+      // 第一次命中立刻推；之后每 4 篇推一次。面板那侧还有节流，不必逐条复制数组
+      if (done % 4 === 0 || stopped || (fresh && !pushed)) {
+        fresh = false;
+        pushed = true;
         hooks.onProgress?.(done, total);
+        hooks.onHits?.(hits.slice(), done, total);
         await sleep(0);
       }
     }
@@ -266,6 +280,7 @@ export async function fullTextSearch(
 
   await Promise.all(Array.from({ length: Math.min(concurrency, total || 1) }, worker));
   hooks.onProgress?.(done, total);
+  hooks.onHits?.(hits.slice(), done, total);
   return hits.sort((a, b) => b.count - a.count);
 }
 

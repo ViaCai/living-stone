@@ -41,6 +41,60 @@ export function appendHit(el: HTMLElement, text: string, query: string) {
 }
 
 /**
+ * 单击 = 在当前阅读器里切换书籍，长按（或右键、Ctrl/Cmd+单击、中键）= 在新标签页另开。
+ * 书库的书行与检索结果共用这一套，两处的点击行为保持一致。
+ * 滑动超过 10px 视为滚动，取消长按（触屏横向滑动时不会误触）。
+ */
+export function bindLongPress(el: HTMLElement, onLong: () => void, onTap: () => void) {
+  let timer = 0;
+  let fired = false;
+  let startX = 0;
+  let startY = 0;
+  const clear = () => {
+    if (timer) window.clearTimeout(timer);
+    timer = 0;
+  };
+  el.addEventListener("pointerdown", (e) => {
+    if ((e.target as HTMLElement | null)?.closest?.("button")) return;
+    fired = false;
+    startX = e.clientX;
+    startY = e.clientY;
+    clear();
+    timer = window.setTimeout(() => {
+      timer = 0;
+      fired = true;
+      onLong();
+    }, 450);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (timer && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) > 10) clear();
+  });
+  el.addEventListener("pointerup", clear);
+  el.addEventListener("pointercancel", clear);
+  el.addEventListener("pointerleave", clear);
+  el.addEventListener("contextmenu", (e) => {
+    if ((e.target as HTMLElement | null)?.closest?.("button")) return;
+    e.preventDefault();
+    clear();
+    fired = true;
+    onLong();
+  });
+  el.addEventListener("click", (ev: MouseEvent) => {
+    if (fired) {
+      fired = false;
+      return;
+    }
+    // 中键 / 修饰键单击按「另开一页」处理，跟浏览器里的习惯一致
+    if (ev.button === 1 || ev.metaKey || ev.ctrlKey) {
+      clear();
+      onLong();
+      return;
+    }
+    onTap();
+  });
+}
+
+/**
  * 给输入框挂一个「一键清空」按钮。
  *
  * - 有内容才显示，空的时候占位但不可见，避免输入时输入框宽度跳动；

@@ -3,7 +3,7 @@ import { setPluginIcon } from "../icons";
 import { BookMeta, CoverSize, TreeNode } from "../types";
 import { Library, naturalCompare, normalizeRoot, rootDisplayName } from "../library";
 import { SearchPane } from "./search-pane";
-import { appendHit, attachClearButton } from "../ui";
+import { appendHit, attachClearButton, bindLongPress } from "../ui";
 import { showPopup, PopupItem } from "../menu";
 import { attachPathSuggest, foldersFromFiles, PathSuggestHandle } from "../suggest";
 import { openFloat, FloatPanel } from "../float";
@@ -260,7 +260,7 @@ export class LibrarySidebarView extends ItemView {
   syncCurrent() {
     const current = this.plugin.activeReaderPath?.() ?? "";
     const rows = this.contentEl.querySelectorAll<HTMLElement>(
-      ".lsb-book[data-path], .lsb-now-card[data-path]"
+      ".lsb-book[data-path], .lsb-now-card[data-path], .lss-hit[data-path]"
     );
     for (const row of Array.from(rows)) {
       const on = !!current && row.getAttribute("data-path") === current;
@@ -890,7 +890,7 @@ export class LibrarySidebarView extends ItemView {
       void this.plugin.toggleReadingNow(book.path);
     });
 
-    this.bindLongPress(
+    bindLongPress(
       card,
       () => void this.plugin.openInNewTab(book),
       () => void this.plugin.activateReader(book)
@@ -926,53 +926,6 @@ export class LibrarySidebarView extends ItemView {
     }
     cover.addClass("is-text");
     cover.createDiv({ cls: "lsb-now-cover-text", text: info.preview || book.title });
-  }
-
-  /**
-   * 长按 = 另开标签页，单击 = 回调；鼠标右键等价于长按。
-   * 滑动超过 10px 视为滚动，取消长按（触屏横向滑动书架时不会误触）。
-   */
-  private bindLongPress(el: HTMLElement, onLong: () => void, onTap: () => void) {
-    let timer = 0;
-    let fired = false;
-    let startX = 0;
-    let startY = 0;
-    const clear = () => {
-      if (timer) window.clearTimeout(timer);
-      timer = 0;
-    };
-    el.addEventListener("pointerdown", (e) => {
-      if ((e.target as HTMLElement | null)?.closest?.("button")) return;
-      fired = false;
-      startX = e.clientX;
-      startY = e.clientY;
-      clear();
-      timer = window.setTimeout(() => {
-        timer = 0;
-        fired = true;
-        onLong();
-      }, 450);
-    });
-    el.addEventListener("pointermove", (e) => {
-      if (timer && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) > 10) clear();
-    });
-    el.addEventListener("pointerup", clear);
-    el.addEventListener("pointercancel", clear);
-    el.addEventListener("pointerleave", clear);
-    el.addEventListener("contextmenu", (e) => {
-      if ((e.target as HTMLElement | null)?.closest?.("button")) return;
-      e.preventDefault();
-      clear();
-      fired = true;
-      onLong();
-    });
-    el.addEventListener("click", () => {
-      if (fired) {
-        fired = false;
-        return;
-      }
-      onTap();
-    });
   }
 
   /**
@@ -1302,7 +1255,7 @@ export class LibrarySidebarView extends ItemView {
     // 多标签时标出当前正在看的那本（侧栏重绘后也能认出来）
     row.toggleClass("is-current", !!current && current === book.path);
 
-    this.bindLongPress(
+    bindLongPress(
       row,
       () => {
         void this.plugin.openInNewTab(book);

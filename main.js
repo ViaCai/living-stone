@@ -888,7 +888,7 @@ function flatten(raw) {
   return raw.replace(/\r\n?/g, "\n").replace(/\n+/g, " ");
 }
 async function fullTextSearch(query, books, read, hooks = {}) {
-  var _a, _b, _c;
+  var _a, _b, _c, _d;
   const terms = parseTerms(query);
   if (!terms.length) return [];
   const needles = terms.map((t) => t.toLowerCase());
@@ -899,8 +899,10 @@ async function fullTextSearch(query, books, read, hooks = {}) {
   let cursor = 0;
   let done = 0;
   let stopped = false;
+  let fresh = false;
+  let pushed = false;
   const worker = async () => {
-    var _a2, _b2, _c2, _d, _e, _f, _g;
+    var _a2, _b2, _c2, _d2, _e, _f, _g, _h;
     while (!stopped) {
       if ((_a2 = hooks.cancelled) == null ? void 0 : _a2.call(hooks)) {
         stopped = true;
@@ -928,9 +930,10 @@ async function fullTextSearch(query, books, read, hooks = {}) {
               ranges: info.ranges,
               count: info.count,
               offset: info.offset,
-              matchStart: (_d = (_c2 = info.ranges[0]) == null ? void 0 : _c2.start) != null ? _d : 0,
+              matchStart: (_d2 = (_c2 = info.ranges[0]) == null ? void 0 : _c2.start) != null ? _d2 : 0,
               matchLength: (_f = (_e = info.ranges[0]) == null ? void 0 : _e.length) != null ? _f : 0
             });
+            fresh = true;
             if (hits.length >= limit) stopped = true;
           }
         }
@@ -938,14 +941,18 @@ async function fullTextSearch(query, books, read, hooks = {}) {
         console.warn("[Living Stone] \u8BFB\u53D6\u5931\u8D25", book.path, e);
       }
       done++;
-      if (done % 8 === 0 || stopped) {
+      if (done % 4 === 0 || stopped || fresh && !pushed) {
+        fresh = false;
+        pushed = true;
         (_g = hooks.onProgress) == null ? void 0 : _g.call(hooks, done, total);
+        (_h = hooks.onHits) == null ? void 0 : _h.call(hooks, hits.slice(), done, total);
         await sleep(0);
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, total || 1) }, worker));
   (_c = hooks.onProgress) == null ? void 0 : _c.call(hooks, done, total);
+  (_d = hooks.onHits) == null ? void 0 : _d.call(hooks, hits.slice(), done, total);
   return hits.sort((a, b) => b.count - a.count);
 }
 
@@ -980,6 +987,55 @@ function appendHit(el, text, query) {
     cursor = end;
   }
   if (cursor < text.length) el.appendText(text.slice(cursor));
+}
+function bindLongPress(el, onLong, onTap) {
+  let timer = 0;
+  let fired = false;
+  let startX = 0;
+  let startY = 0;
+  const clear = () => {
+    if (timer) window.clearTimeout(timer);
+    timer = 0;
+  };
+  el.addEventListener("pointerdown", (e) => {
+    var _a, _b;
+    if ((_b = (_a = e.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "button")) return;
+    fired = false;
+    startX = e.clientX;
+    startY = e.clientY;
+    clear();
+    timer = window.setTimeout(() => {
+      timer = 0;
+      fired = true;
+      onLong();
+    }, 450);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (timer && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) > 10) clear();
+  });
+  el.addEventListener("pointerup", clear);
+  el.addEventListener("pointercancel", clear);
+  el.addEventListener("pointerleave", clear);
+  el.addEventListener("contextmenu", (e) => {
+    var _a, _b;
+    if ((_b = (_a = e.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "button")) return;
+    e.preventDefault();
+    clear();
+    fired = true;
+    onLong();
+  });
+  el.addEventListener("click", (ev) => {
+    if (fired) {
+      fired = false;
+      return;
+    }
+    if (ev.button === 1 || ev.metaKey || ev.ctrlKey) {
+      clear();
+      onLong();
+      return;
+    }
+    onTap();
+  });
 }
 function attachClearButton(parent, input) {
   const btn = parent.createEl("button", {
@@ -1121,6 +1177,7 @@ function openFloat(opts) {
 // src/views/search-pane.ts
 var DEFAULT_SORT = "lib";
 var PAGE_SIZE = 50;
+var PARTIAL_MAX = 400;
 var DEBOUNCE_FULL = 350;
 var SearchPane = class {
   constructor(plugin) {
@@ -1141,6 +1198,11 @@ var SearchPane = class {
     this.fixedEl = null;
     /** 顶部索引状态条：只留一句话，详情放设置页 */
     this.indexEl = null;
+    /** 边搜边显：上一次增量重绘的时间，用来节流（每 8 篇一次回调也不必每次都重画） */
+    this.partialAt = 0;
+    /** 检索尚未结束时手上已有的命中：排序 / 重绘时不能把它当成「没结果」清空 */
+    this.partialHits = null;
+    this.partialInfo = null;
     this.indexStatus = {
       state: "idle",
       done: 0,
@@ -1264,6 +1326,9 @@ var SearchPane = class {
   invalidate() {
     var _a, _b;
     this.token++;
+    this.partialAt = 0;
+    this.partialHits = null;
+    this.partialInfo = null;
     (_a = this.progressEl) == null ? void 0 : _a.addClass("lsr-hidden");
     if (this.progressFill) this.progressFill.style.removeProperty("width");
     (_b = this.progressLabel) == null ? void 0 : _b.setText("");
@@ -1283,6 +1348,9 @@ var SearchPane = class {
     if (!root) return;
     window.clearTimeout(this.runTimer);
     this.token++;
+    this.partialAt = 0;
+    this.partialHits = null;
+    this.partialInfo = null;
     this.closeScopePanel();
     root.empty();
     this.pruneScopes();
@@ -1851,9 +1919,12 @@ var SearchPane = class {
       return;
     }
     const books = this.books();
+    this.partialAt = 0;
     const candidate = (_b = (_a = this.plugin.searchIndex) == null ? void 0 : _a.candidates(q, books)) != null ? _b : null;
     const scan = candidate ? books.filter((b) => candidate.has(b.path)) : books;
     this.results = null;
+    this.partialHits = null;
+    this.partialInfo = null;
     this.listEl.empty();
     (_c = this.fixedEl) == null ? void 0 : _c.empty();
     this.listEl.createDiv({
@@ -1872,14 +1943,53 @@ var SearchPane = class {
         const pct = total ? Math.round(done / total * 100) : 0;
         if (this.progressFill) this.progressFill.style.width = pct + "%";
         (_a2 = this.progressLabel) == null ? void 0 : _a2.setText(`${done} / ${total}\uFF08${pct}%\uFF09`);
+      },
+      // 边搜边出：先把手上的命中显示出来，别让人对着进度条干等
+      onHits: (partial, done, total) => {
+        if (token !== this.token) return;
+        this.renderPartial(partial, done, total);
       }
     });
     if (token !== this.token) return;
     if (q !== this.query.trim()) return;
     if (!((_f = this.listEl) == null ? void 0 : _f.isConnected)) return;
     (_g = this.progressEl) == null ? void 0 : _g.addClass("lsr-hidden");
+    this.partialHits = null;
+    this.partialInfo = null;
     this.results = hits;
-    this.renderResults();
+    this.renderResults(void 0, true);
+  }
+  /**
+   * 边搜边显：把手上的命中先铺出来。
+   * 节流到 ~320ms（每命中一条都重排整页太费）；停在中间读的时候按锚点回位、不打断，
+   * 已经滚到底则跟着新结果往下走，像无限加载那样 —— 不能因为「滚动过」就停止更新。
+   */
+  renderPartial(hits, done, total) {
+    const box = this.listEl;
+    if (!box || !hits.length) return;
+    const now = Date.now();
+    if (this.partialAt && now - this.partialAt < 320) return;
+    this.partialAt = now;
+    const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+    this.partialHits = hits;
+    this.partialInfo = { done, total };
+    this.page = 1;
+    this.renderResults({ hits, done, total }, !follow);
+    if (follow) this.scrollToBottom();
+  }
+  /** 贴住底部：新命中的书接在下面，滚到底的人能直接看到 */
+  scrollToBottom() {
+    const box = this.listEl;
+    if (!box) return;
+    const go = () => {
+      box.scrollTop = box.scrollHeight;
+    };
+    go();
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => {
+        if (box.isConnected) go();
+      });
+    }
   }
   // ---------------------------------------------------------------- 排序
   /** 书库里的原始顺序，作为「书库顺序」与相关度并列时的次序 */
@@ -1903,14 +2013,16 @@ var SearchPane = class {
     return list;
   }
   // ---------------------------------------------------------------- 结果
-  renderResults() {
-    var _a, _b, _c;
+  renderResults(partialArg, keepScroll = false) {
+    var _a, _b, _c, _d, _e, _f;
     const box = this.listEl;
     if (!box) return;
+    const anchor = keepScroll ? this.captureAnchor(box) : null;
     box.empty();
     (_a = this.fixedEl) == null ? void 0 : _a.empty();
     const q = this.query.trim();
     const terms = parseTerms(q);
+    const partial = partialArg != null ? partialArg : this.partialInfo && this.partialHits ? { hits: this.partialHits, done: this.partialInfo.done, total: this.partialInfo.total } : void 0;
     if (!q) {
       const noLib = !((_b = this.plugin.settings.dataRoots) != null ? _b : []).length;
       box.createDiv({
@@ -1919,7 +2031,7 @@ var SearchPane = class {
       });
       return;
     }
-    const raw = this.results;
+    const raw = partial ? partial.hits : this.results;
     if (!raw) return;
     if (!raw.length) {
       box.createDiv({ cls: "lss-hint", text: `\u6CA1\u6709\u627E\u5230\u300C${q}\u300D\u3002` });
@@ -1933,22 +2045,33 @@ var SearchPane = class {
     }
     const hits = this.sortedHits(raw);
     const pageCount = Math.max(1, Math.ceil(hits.length / PAGE_SIZE));
+    if (partial) {
+      this.page = 1;
+    } else if (anchor) {
+      this.page = Math.min(pageCount, Math.max(1, Math.floor(anchor.index / PAGE_SIZE) + 1));
+    }
     if (this.page > pageCount) this.page = pageCount;
     if (this.page < 1) this.page = 1;
     const from = (this.page - 1) * PAGE_SIZE;
-    const slice = hits.slice(from, from + PAGE_SIZE);
+    const slice = partial ? hits.slice(0, PARTIAL_MAX) : hits.slice(from, from + PAGE_SIZE);
     const totalMentions = hits.reduce((s, h) => s + h.count, 0);
     const fixed = (_c = this.fixedEl) != null ? _c : box;
     const head = fixed.createDiv({ cls: "lss-results-head" });
     const info = head.createDiv({ cls: "lss-results-info" });
     info.createSpan({ cls: "lss-results-n", text: `${hits.length} \u7BC7` });
+    if (partial) {
+      info.createSpan({
+        cls: "lss-results-live",
+        text: `\u68C0\u7D22\u4E2D ${partial.done}/${partial.total}`
+      });
+    }
     if (totalMentions) {
       info.createSpan({ cls: "lss-results-extra", text: `${totalMentions} \u5904` });
     }
     if (terms.length > 1) {
       info.createSpan({ cls: "lss-results-extra", text: `${terms.length} \u8BCD` });
     }
-    if (hits.length > PAGE_SIZE) {
+    if (!partial && hits.length > PAGE_SIZE) {
       info.createSpan({
         cls: "lss-results-extra",
         text: `${from + 1}\u2013${Math.min(from + PAGE_SIZE, hits.length)}`
@@ -1973,12 +2096,15 @@ var SearchPane = class {
     };
     mkSort("\u4E66\u5E93\u5E8F", "lib", "\u6309\u5DE6\u4FA7\u4E66\u5E93\u7684\u76EE\u5F55\u4E0E\u4E66\u540D\u987A\u5E8F\uFF08\u9ED8\u8BA4\uFF09");
     mkSort("\u76F8\u5173\u5EA6", "rel", "\u547D\u4E2D\u5904\u6570\u591A\u7684\u6392\u524D\u9762\uFF0C\u540C\u5206\u6309\u4E66\u5E93\u987A\u5E8F");
-    if (hits.length >= 2e3) {
+    if (!partial && hits.length >= 2e3) {
       fixed.createDiv({ cls: "lss-results-warn", text: "\u5DF2\u8FBE 2000 \u7BC7\u4E0A\u9650\uFF0C\u5EFA\u8BAE\u7F29\u5C0F\u68C0\u7D22\u8303\u56F4" });
     }
-    if (pageCount > 1) this.renderPager(fixed, pageCount);
+    if (!partial && pageCount > 1) this.renderPager(fixed, pageCount);
+    const currentPath = (_f = (_e = (_d = this.plugin).activeReaderPath) == null ? void 0 : _e.call(_d)) != null ? _f : "";
     for (const h of slice) {
       const row = box.createDiv({ cls: "lss-hit" });
+      row.setAttr("data-path", h.book.path);
+      row.toggleClass("is-current", !!currentPath && currentPath === h.book.path);
       appendHit(row.createDiv({ cls: "lss-hit-title" }), h.book.title, q);
       const meta = row.createDiv({ cls: "lss-hit-meta" });
       meta.createSpan({ text: h.book.cat });
@@ -2001,13 +2127,80 @@ var SearchPane = class {
           else sn.appendText(part.text);
         }
       }
-      row.addEventListener("click", () => {
+      row.setAttr("title", "\u5355\u51FB\u5207\u6362\u4E66\u7C4D \xB7 \u957F\u6309\u5728\u65B0\u6807\u7B7E\u9875\u6253\u5F00");
+      const opts = () => {
         const first = h.ranges[0];
         const before = first ? h.snippet.slice(0, first.start).replace(/^…/, "") : "";
-        void this.plugin.openInNewTab(h.book, { query: q, context: before });
+        return { query: q, context: before };
+      };
+      const flash = () => {
         row.addClass("is-open");
         window.setTimeout(() => row.removeClass("is-open"), 800);
+      };
+      bindLongPress(
+        row,
+        () => {
+          void this.plugin.openInNewTab(h.book, opts());
+          flash();
+        },
+        () => {
+          void this.plugin.activateReader(h.book, opts());
+          flash();
+          this.markCurrent(h.book.path);
+        }
+      );
+    }
+    if (partial && hits.length > slice.length) {
+      box.createDiv({
+        cls: "lss-hint-dim",
+        text: `\u8FD8\u6709 ${hits.length - slice.length} \u6761\uFF0C\u68C0\u7D22\u7ED3\u675F\u540E\u53EF\u7FFB\u9875\u67E5\u770B`
       });
+    }
+    this.restoreAnchor(box, anchor, from);
+  }
+  /** 记下列表视口顶部那一条是哪本书、离顶部多远（行高不一，按行算比按像素稳） */
+  captureAnchor(box) {
+    var _a;
+    const rows = Array.from(box.querySelectorAll(".lss-hit"));
+    if (!rows.length) return null;
+    const top = box.scrollTop;
+    if (top <= 0) return null;
+    for (let i = 0; i < rows.length; i++) {
+      const el = rows[i];
+      if (el.offsetTop + el.offsetHeight > top) {
+        return { path: (_a = el.getAttribute("data-path")) != null ? _a : "", index: i, delta: el.offsetTop - top };
+      }
+    }
+    return null;
+  }
+  /**
+   * 重画之后滚回原来那条。
+   * `from` 是当前页起点：收尾时会切成按页显示，序号得换算成页内序号。
+   */
+  restoreAnchor(box, anchor, from = 0) {
+    if (!anchor) return;
+    const relative = anchor.index - from;
+    const place = () => {
+      const rows = Array.from(box.querySelectorAll(".lss-hit"));
+      if (!rows.length) return;
+      const byPath = anchor.path ? rows.find((r) => r.getAttribute("data-path") === anchor.path) : void 0;
+      const el = byPath != null ? byPath : rows[Math.min(Math.max(0, relative), rows.length - 1)];
+      if (!el) return;
+      box.scrollTop = Math.max(0, el.offsetTop - anchor.delta);
+    };
+    place();
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => {
+        if (box.isConnected) place();
+      });
+    }
+  }
+  /** 切书后立刻把结果里的高亮挪过去，别等阅读器那边通知 */
+  markCurrent(path) {
+    var _a, _b;
+    const rows = (_b = (_a = this.root) == null ? void 0 : _a.querySelectorAll(".lss-hit[data-path]")) != null ? _b : [];
+    for (const row of Array.from(rows)) {
+      row.toggleClass("is-current", !!path && row.getAttribute("data-path") === path);
     }
   }
   renderPager(box, pageCount) {
@@ -2881,7 +3074,7 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     var _a, _b, _c;
     const current = (_c = (_b = (_a = this.plugin).activeReaderPath) == null ? void 0 : _b.call(_a)) != null ? _c : "";
     const rows = this.contentEl.querySelectorAll(
-      ".lsb-book[data-path], .lsb-now-card[data-path]"
+      ".lsb-book[data-path], .lsb-now-card[data-path], .lss-hit[data-path]"
     );
     for (const row of Array.from(rows)) {
       const on = !!current && row.getAttribute("data-path") === current;
@@ -3457,7 +3650,7 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
       e.preventDefault();
       void this.plugin.toggleReadingNow(book.path);
     });
-    this.bindLongPress(
+    bindLongPress(
       card,
       () => void this.plugin.openInNewTab(book),
       () => void this.plugin.activateReader(book)
@@ -3491,54 +3684,6 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     }
     cover.addClass("is-text");
     cover.createDiv({ cls: "lsb-now-cover-text", text: info.preview || book.title });
-  }
-  /**
-   * 长按 = 另开标签页，单击 = 回调；鼠标右键等价于长按。
-   * 滑动超过 10px 视为滚动，取消长按（触屏横向滑动书架时不会误触）。
-   */
-  bindLongPress(el, onLong, onTap) {
-    let timer = 0;
-    let fired = false;
-    let startX = 0;
-    let startY = 0;
-    const clear = () => {
-      if (timer) window.clearTimeout(timer);
-      timer = 0;
-    };
-    el.addEventListener("pointerdown", (e) => {
-      var _a, _b;
-      if ((_b = (_a = e.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "button")) return;
-      fired = false;
-      startX = e.clientX;
-      startY = e.clientY;
-      clear();
-      timer = window.setTimeout(() => {
-        timer = 0;
-        fired = true;
-        onLong();
-      }, 450);
-    });
-    el.addEventListener("pointermove", (e) => {
-      if (timer && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) > 10) clear();
-    });
-    el.addEventListener("pointerup", clear);
-    el.addEventListener("pointercancel", clear);
-    el.addEventListener("pointerleave", clear);
-    el.addEventListener("contextmenu", (e) => {
-      var _a, _b;
-      if ((_b = (_a = e.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "button")) return;
-      e.preventDefault();
-      clear();
-      fired = true;
-      onLong();
-    });
-    el.addEventListener("click", () => {
-      if (fired) {
-        fired = false;
-        return;
-      }
-      onTap();
-    });
   }
   /**
    * 老版本没有「书库名」这一层：升级后 expanded 里只有分类 rel，没有分组键。
@@ -3828,7 +3973,7 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
       this.openBookMenu(moreBtn, book);
     });
     row.toggleClass("is-current", !!current && current === book.path);
-    this.bindLongPress(
+    bindLongPress(
       row,
       () => {
         void this.plugin.openInNewTab(book);
@@ -5725,6 +5870,20 @@ var CHANGELOG_1_1_0 = `## [1.1.0] - 2026-11-27
 - \u8DEF\u5F84\u8F93\u5165\u6846\u7684\u81EA\u52A8\u8865\u5168\u5217\u8868\u5728\u6D6E\u5C42\u5173\u6389\u540E\u4ECD\u7559\u5728\u9875\u9762\u4E0A\uFF0C\u5DF2\u6E05\u7406\u3002
 - \u624B\u673A\u6A2A\u5C4F\u3001\u7A97\u53E3\u5F88\u77EE\u65F6\u6D6E\u5C42\u4E0D\u518D\u8D85\u51FA\u5C4F\u5E55\u3002
 `;
+var CHANGELOG_1_1_3 = `## [1.1.3] - 2026-11-29
+
+\u641C\u7D22\u8FD9\u5757\u51E0\u4E4E\u91CD\u505A\u4E86\u4E00\u904D\uFF1A\u7ED3\u679C\u4E0D\u518D\u7B49\u5168\u90E8\u626B\u5B8C\u624D\u51FA\u6765\uFF0C\u5F80\u4E0B\u7FFB\u4E5F\u4E0D\u4F1A\u88AB\u6253\u65AD\u3002
+
+### \u6539\u8FDB
+- **\u8FB9\u641C\u8FB9\u51FA**\uFF1A\u627E\u5230\u4E00\u7BC7\u5C31\u5148\u663E\u793A\u4E00\u7BC7\uFF0C\u5217\u8868\u8FB9\u641C\u8FB9\u957F\uFF0C\u7EDF\u8BA1\u884C\u5199\u7740\u300C\u68C0\u7D22\u4E2D 217/4113\u300D\uFF0C\u4E0D\u7528\u518D\u5BF9\u7740\u8FDB\u5EA6\u6761\u5E72\u7B49\u6574\u5E93\u626B\u5B8C\u3002
+- **\u6EDA\u5230\u5E95\u4E5F\u80FD\u7EE7\u7EED\u770B**\uFF1A\u68C0\u7D22\u8FC7\u7A0B\u4E2D\u4E0D\u518D\u53EA\u663E\u793A 50 \u6761\uFF0C\u5DF2\u7ECF\u627E\u5230\u7684\u90FD\u94FA\u51FA\u6765\uFF1B\u8D34\u7740\u5E95\u90E8\u65F6\u65B0\u7ED3\u679C\u81EA\u52A8\u63A5\u5728\u4E0B\u9762\u3002\u6781\u7AEF\u60C5\u51B5\u6700\u591A\u94FA 400 \u6761\uFF0C\u8D85\u51FA\u4F1A\u63D0\u793A\u8FD8\u6709\u591A\u5C11\u6761\u3002
+- **\u68C0\u7D22\u7ED3\u679C\u7684\u70B9\u51FB\u548C\u4E66\u5E93\u4E00\u81F4**\uFF1A\u5355\u51FB\u5728\u5F53\u524D\u9605\u8BFB\u5668\u91CC\u5207\u6362\u8FD9\u672C\u4E66\uFF0C\u957F\u6309\uFF08\u7535\u8111\u4E0A\u53F3\u952E\u3001Ctrl/\u2318+\u5355\u51FB\u3001\u4E2D\u952E\uFF09\u5728\u65B0\u6807\u7B7E\u9875\u53E6\u5F00\u3002\u539F\u6765\u7684\u300C\u53CC\u51FB\u624D\u65B0\u5F00\u300D\u53D6\u6D88\uFF0C\u5355\u51FB\u7ACB\u523B\u751F\u6548\u3002
+- **\u7ED3\u679C\u91CC\u6807\u51FA\u6B63\u5728\u8BFB\u7684\u90A3\u672C**\uFF1A\u6807\u9898\u7528\u5F3A\u8C03\u8272\u3001\u5DE6\u4FA7\u52A0\u4E00\u9053\u7AD6\u6761\uFF0C\u6362\u4E66\u65F6\u6807\u8BB0\u8DDF\u7740\u8D70\u3002
+
+### \u4FEE\u590D
+- \u68C0\u7D22\u7ED3\u675F\u65F6\u5217\u8868\u4E0D\u518D\u8DF3\u56DE\u5F00\u5934\uFF0C\u4ECD\u505C\u5728\u4F60\u6B63\u5728\u770B\u7684\u90A3\u4E00\u6761\uFF1B\u5207\u6210\u6309\u9875\u663E\u793A\u65F6\u4E5F\u843D\u5728\u5BF9\u5E94\u90A3\u4E00\u9875\u3002
+- \u68C0\u7D22\u8FC7\u7A0B\u4E2D\u4E0D\u4F1A\u518D\u51FA\u73B0\u300C\u6EDA\u5230\u5E95\u5374\u4E00\u76F4\u7B49\u4E0D\u5230\u65B0\u7ED3\u679C\u300D\u7684\u60C5\u51B5\u3002
+`;
 var CHANGELOG_1_1_2 = `## [1.1.2] - 2026-11-28
 
 \u7B2C\u4E00\u6B21\u5B89\u88C5\u7684\u4EBA\u62FF\u5230\u7684\u662F\u4E00\u4E2A\u5E72\u51C0\u7684\u63D2\u4EF6\uFF0C\u4E0D\u518D\u66FF\u4F60\u628A\u4E66\u5E93\u8DEF\u5F84\u586B\u597D\u3002
@@ -5751,6 +5910,7 @@ var CHANGELOG_1_1_1 = `## [1.1.1] - 2026-11-28
 - \u62D6\u52A8\u53F3\u4FA7\u6EDA\u52A8\u6761\u65F6\u4E0D\u518D\u8BEF\u89E6\u53D1\u7EB2\u76EE\u3002
 `;
 var CHANGELOG_CONTENT = {
+  "1.1.3": CHANGELOG_1_1_3,
   "1.1.2": CHANGELOG_1_1_2,
   "1.1.1": CHANGELOG_1_1_1,
   "1.1.0": CHANGELOG_1_1_0,

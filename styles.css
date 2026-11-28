@@ -2475,6 +2475,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 「检索中 32/1043」：说明这个篇数还会继续长，别当成最终结果 */
+.lss-results-live {
+  color: var(--text-accent);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.9;
+}
+
 .lss-results-warn {
   padding: 0 2px 5px;
   font-size: 10.5px;
@@ -2604,6 +2611,17 @@
 
 .lss-hit.is-open {
   background: var(--background-modifier-active-hover);
+}
+
+/* 当前正在阅读的那本：与左侧书库的 is-current 同一套视觉 */
+.lss-hit.is-current {
+  background: var(--background-modifier-selected, var(--background-modifier-hover));
+  box-shadow: inset 2px 0 0 var(--text-accent);
+}
+
+.lss-hit.is-current .lss-hit-title {
+  color: var(--text-accent);
+  font-weight: 600;
 }
 
 .lss-hit-title {

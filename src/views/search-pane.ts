@@ -1,7 +1,7 @@
 import { Platform } from "obsidian";
 import { BookMeta, SearchHit, TreeNode } from "../types";
 import { fullTextSearch, parseTerms, snippetParts } from "../search";
-import { appendHit, attachClearButton } from "../ui";
+import { appendHit, attachClearButton, bindLongPress } from "../ui";
 import { setPluginIcon } from "../icons";
 import { naturalCompare, rootDisplayName } from "../library";
 import { openFloat, FloatPanel } from "../float";
@@ -14,6 +14,11 @@ type Sort = "rel" | "lib";
 const DEFAULT_SORT: Sort = "lib";
 
 const PAGE_SIZE = 50;
+/**
+ * 边搜边显时最多铺多少条：这期间不分页（否则滚到底就看不到新结果，只能干等），
+ * 但全量铺几千行每次重绘都卡，留一个上限。
+ */
+const PARTIAL_MAX = 400;
 /** 全库检索的输入防抖：太短会边打字边全库扫描 */
 const DEBOUNCE_FULL = 350;
 
@@ -40,6 +45,11 @@ export class SearchPane {
   private fixedEl: HTMLElement | null = null;
   /** 顶部索引状态条：只留一句话，详情放设置页 */
   private indexEl: HTMLElement | null = null;
+  /** 边搜边显：上一次增量重绘的时间，用来节流（每 8 篇一次回调也不必每次都重画） */
+  private partialAt = 0;
+  /** 检索尚未结束时手上已有的命中：排序 / 重绘时不能把它当成「没结果」清空 */
+  private partialHits: SearchHit[] | null = null;
+  private partialInfo: { done: number; total: number } | null = null;
   private indexStatus: SearchIndexStatus = {
     state: "idle",
     done: 0,
@@ -172,6 +182,9 @@ export class SearchPane {
   /** 让正在进行的检索立刻作废（不再读文件、不再刷进度、结果不渲染） */
   private invalidate() {
     this.token++;
+    this.partialAt = 0;
+    this.partialHits = null;
+    this.partialInfo = null;
     this.progressEl?.addClass("lsr-hidden");
     if (this.progressFill) this.progressFill.style.removeProperty("width");
     this.progressLabel?.setText("");
@@ -194,6 +207,9 @@ export class SearchPane {
     window.clearTimeout(this.runTimer);
     // 旧检索立刻作废：DOM 都要重建了，它写不进任何地方
     this.token++;
+    this.partialAt = 0;
+    this.partialHits = null;
+    this.partialInfo = null;
     // 浮窗挂在 body 上，不跟着 root 走：重绘前先收掉，免得留一个悬空的
     this.closeScopePanel();
     root.empty();
@@ -831,11 +847,15 @@ export class SearchPane {
     }
 
     const books = this.books();
+    // 新一轮检索：上一轮的节流计时作废，第一条命中要立刻显示
+    this.partialAt = 0;
     // 索引没建好、或关键词只有一个字（没有相邻片段可用）时，退回原来的全库扫描。
     // 有候选时只对这些书读正文，snippet / 小节定位仍走同一套逻辑。
     const candidate = this.plugin.searchIndex?.candidates(q, books) ?? null;
     const scan = candidate ? books.filter((b) => candidate.has(b.path)) : books;
     this.results = null;
+    this.partialHits = null;
+    this.partialInfo = null;
     this.listEl.empty();
     this.fixedEl?.empty();
     this.listEl.createDiv({
@@ -855,6 +875,11 @@ export class SearchPane {
         if (this.progressFill) this.progressFill.style.width = pct + "%";
         this.progressLabel?.setText(`${done} / ${total}（${pct}%）`);
       },
+      // 边搜边出：先把手上的命中显示出来，别让人对着进度条干等
+      onHits: (partial, done, total) => {
+        if (token !== this.token) return;
+        this.renderPartial(partial, done, total);
+      },
     });
 
     // 期间改过关键词 / 换过范围 / 视图重绘过 → 这批结果一律丢弃
@@ -863,8 +888,46 @@ export class SearchPane {
     if (!this.listEl?.isConnected) return;
 
     this.progressEl?.addClass("lsr-hidden");
+    this.partialHits = null;
+    this.partialInfo = null;
     this.results = hits;
-    this.renderResults();
+    // 收尾把整页换成定型结果时，保住用户已经滚到的位置（边搜时他可能已经在往下看了）
+    this.renderResults(undefined, true);
+  }
+
+  /**
+   * 边搜边显：把手上的命中先铺出来。
+   * 节流到 ~320ms（每命中一条都重排整页太费）；停在中间读的时候按锚点回位、不打断，
+   * 已经滚到底则跟着新结果往下走，像无限加载那样 —— 不能因为「滚动过」就停止更新。
+   */
+  private renderPartial(hits: SearchHit[], done: number, total: number) {
+    const box = this.listEl;
+    if (!box || !hits.length) return;
+    const now = Date.now();
+    if (this.partialAt && now - this.partialAt < 320) return;
+    this.partialAt = now;
+    // 重绘前先判断他是不是已经翻到底了：是就跟着新内容走，否则保持视口
+    const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+    this.partialHits = hits;
+    this.partialInfo = { done, total };
+    this.page = 1;
+    this.renderResults({ hits, done, total }, !follow);
+    if (follow) this.scrollToBottom();
+  }
+
+  /** 贴住底部：新命中的书接在下面，滚到底的人能直接看到 */
+  private scrollToBottom() {
+    const box = this.listEl;
+    if (!box) return;
+    const go = () => {
+      box.scrollTop = box.scrollHeight;
+    };
+    go();
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => {
+        if (box.isConnected) go();
+      });
+    }
   }
 
   // ---------------------------------------------------------------- 排序
@@ -891,14 +954,25 @@ export class SearchPane {
 
   // ---------------------------------------------------------------- 结果
 
-  private renderResults() {
+  private renderResults(
+    partialArg?: { hits: SearchHit[]; done: number; total: number },
+    keepScroll = false
+  ) {
     const box = this.listEl;
     if (!box) return;
+    // 检索刚结束时整页会重画：先记住用户滚到了哪一条，画完再放回去
+    const anchor = keepScroll ? this.captureAnchor(box) : null;
     box.empty();
     this.fixedEl?.empty();
 
     const q = this.query.trim();
     const terms = parseTerms(q);
+    // 检索还没结束时的普通重绘（切换排序等）也按「边搜边显」处理，别把已有结果丢掉
+    const partial =
+      partialArg ??
+      (this.partialInfo && this.partialHits
+        ? { hits: this.partialHits, done: this.partialInfo.done, total: this.partialInfo.total }
+        : undefined);
 
     if (!q) {
       const noLib = !(this.plugin.settings.dataRoots ?? []).length;
@@ -911,7 +985,7 @@ export class SearchPane {
       return;
     }
 
-    const raw = this.results;
+    const raw = partial ? partial.hits : this.results;
     if (!raw) return;
     if (!raw.length) {
       box.createDiv({ cls: "lss-hint", text: `没有找到「${q}」。` });
@@ -926,10 +1000,17 @@ export class SearchPane {
 
     const hits = this.sortedHits(raw);
     const pageCount = Math.max(1, Math.ceil(hits.length / PAGE_SIZE));
+    if (partial) {
+      // 边搜边显不分页：把已找到的都铺出来，滚到底也能继续看到新命中的书
+      this.page = 1;
+    } else if (anchor) {
+      // 收尾切回按页显示：页码落在他正在看的那一页，别把人弹回第一页
+      this.page = Math.min(pageCount, Math.max(1, Math.floor(anchor.index / PAGE_SIZE) + 1));
+    }
     if (this.page > pageCount) this.page = pageCount;
     if (this.page < 1) this.page = 1;
     const from = (this.page - 1) * PAGE_SIZE;
-    const slice = hits.slice(from, from + PAGE_SIZE);
+    const slice = partial ? hits.slice(0, PARTIAL_MAX) : hits.slice(from, from + PAGE_SIZE);
 
     const totalMentions = hits.reduce((s, h) => s + h.count, 0);
 
@@ -937,13 +1018,20 @@ export class SearchPane {
     const head = fixed.createDiv({ cls: "lss-results-head" });
     const info = head.createDiv({ cls: "lss-results-info" });
     info.createSpan({ cls: "lss-results-n", text: `${hits.length} 篇` });
+    // 还没扫完：明确告诉用户这是「目前找到的」，数字会继续长
+    if (partial) {
+      info.createSpan({
+        cls: "lss-results-live",
+        text: `检索中 ${partial.done}/${partial.total}`,
+      });
+    }
     if (totalMentions) {
       info.createSpan({ cls: "lss-results-extra", text: `${totalMentions} 处` });
     }
     if (terms.length > 1) {
       info.createSpan({ cls: "lss-results-extra", text: `${terms.length} 词` });
     }
-    if (hits.length > PAGE_SIZE) {
+    if (!partial && hits.length > PAGE_SIZE) {
       info.createSpan({
         cls: "lss-results-extra",
         text: `${from + 1}–${Math.min(from + PAGE_SIZE, hits.length)}`,
@@ -972,15 +1060,20 @@ export class SearchPane {
     mkSort("相关度", "rel", "命中处数多的排前面，同分按书库顺序");
 
     // 到顶的提示单独占一行：挤在统计里会把这一行撑成两行
-    if (hits.length >= 2000) {
+    if (!partial && hits.length >= 2000) {
       fixed.createDiv({ cls: "lss-results-warn", text: "已达 2000 篇上限，建议缩小检索范围" });
     }
 
-    // 翻页放在结果上方、且不随列表滚动
-    if (pageCount > 1) this.renderPager(fixed, pageCount);
+    // 翻页放在结果上方、且不随列表滚动；边搜边显时先不翻页（数量还在变）
+    if (!partial && pageCount > 1) this.renderPager(fixed, pageCount);
+
+    // 当前正在看的那本：与书库一致，把对应的结果标出来
+    const currentPath = this.plugin.activeReaderPath?.() ?? "";
 
     for (const h of slice) {
       const row = box.createDiv({ cls: "lss-hit" });
+      row.setAttr("data-path", h.book.path);
+      row.toggleClass("is-current", !!currentPath && currentPath === h.book.path);
       appendHit(row.createDiv({ cls: "lss-hit-title" }), h.book.title, q);
 
       const meta = row.createDiv({ cls: "lss-hit-meta" });
@@ -1006,13 +1099,93 @@ export class SearchPane {
         }
       }
 
-      row.addEventListener("click", () => {
+      // 与书库书行同一套操作：单击切换书籍，长按（或右键 / Ctrl+单击 / 中键）在新标签页另开
+      row.setAttr("title", "单击切换书籍 · 长按在新标签页打开");
+      const opts = () => {
         const first = h.ranges[0];
         const before = first ? h.snippet.slice(0, first.start).replace(/^…/, "") : "";
-        void this.plugin.openInNewTab(h.book, { query: q, context: before });
+        return { query: q, context: before };
+      };
+      const flash = () => {
         row.addClass("is-open");
         window.setTimeout(() => row.removeClass("is-open"), 800);
+      };
+      bindLongPress(
+        row,
+        () => {
+          void this.plugin.openInNewTab(h.book, opts());
+          flash();
+        },
+        () => {
+          void this.plugin.activateReader(h.book, opts());
+          flash();
+          this.markCurrent(h.book.path);
+        }
+      );
+    }
+
+    // 边搜边显的上限：超出的等收尾按页看，给一句解释，别让人以为就这么多了
+    if (partial && hits.length > slice.length) {
+      box.createDiv({
+        cls: "lss-hint-dim",
+        text: `还有 ${hits.length - slice.length} 条，检索结束后可翻页查看`,
       });
+    }
+
+    this.restoreAnchor(box, anchor, from);
+  }
+
+  /** 记下列表视口顶部那一条是哪本书、离顶部多远（行高不一，按行算比按像素稳） */
+  private captureAnchor(box: HTMLElement): { path: string; index: number; delta: number } | null {
+    const rows = Array.from(box.querySelectorAll<HTMLElement>(".lss-hit"));
+    if (!rows.length) return null;
+    const top = box.scrollTop;
+    // 本来就在顶部：不需要恢复，也不必为「未布局」的容器瞎算
+    if (top <= 0) return null;
+    for (let i = 0; i < rows.length; i++) {
+      const el = rows[i];
+      if (el.offsetTop + el.offsetHeight > top) {
+        return { path: el.getAttribute("data-path") ?? "", index: i, delta: el.offsetTop - top };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 重画之后滚回原来那条。
+   * `from` 是当前页起点：收尾时会切成按页显示，序号得换算成页内序号。
+   */
+  private restoreAnchor(
+    box: HTMLElement,
+    anchor: { path: string; index: number; delta: number } | null,
+    from = 0
+  ) {
+    if (!anchor) return;
+    const relative = anchor.index - from;
+    const place = () => {
+      const rows = Array.from(box.querySelectorAll<HTMLElement>(".lss-hit"));
+      if (!rows.length) return;
+      const byPath = anchor.path
+        ? rows.find((r) => r.getAttribute("data-path") === anchor.path)
+        : undefined;
+      const el = byPath ?? rows[Math.min(Math.max(0, relative), rows.length - 1)];
+      if (!el) return;
+      box.scrollTop = Math.max(0, el.offsetTop - anchor.delta);
+    };
+    place();
+    // 刚插完行时布局可能还没算完，下一帧再校一次
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => {
+        if (box.isConnected) place();
+      });
+    }
+  }
+
+  /** 切书后立刻把结果里的高亮挪过去，别等阅读器那边通知 */
+  private markCurrent(path: string) {
+    const rows = this.root?.querySelectorAll<HTMLElement>(".lss-hit[data-path]") ?? [];
+    for (const row of Array.from(rows)) {
+      row.toggleClass("is-current", !!path && row.getAttribute("data-path") === path);
     }
   }
 
