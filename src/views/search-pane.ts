@@ -61,6 +61,8 @@ export class SearchPane {
   private unsubIndex: (() => void) | null = null;
   private progressLabel: HTMLElement | null = null;
   private progressFill: HTMLElement | null = null;
+  /** 右下角「↓ 还有 N 条」：检索中列表还在长，用它代替自动跟随 */
+  private moreEl: HTMLElement | null = null;
 
   // 范围选择：按钮在侧栏搜索框右边（视图创建后交进来），面板是挂 body 的浮窗
   private scopeAnchorEl: HTMLElement | null = null;
@@ -120,6 +122,7 @@ export class SearchPane {
     this.fixedEl = null;
     this.progressLabel = null;
     this.progressFill = null;
+    this.moreEl = null;
     this.scopeAnchorEl = null;
     this.scopeBadgeEl = null;
     this.scopeChipsEl = null;
@@ -182,6 +185,8 @@ export class SearchPane {
   /** 让正在进行的检索立刻作废（不再读文件、不再刷进度、结果不渲染） */
   private invalidate() {
     this.token++;
+    // 换关键词 / 换范围 = 新一轮：回到顶部，别停在上一次搜索的位置
+    this.resetScroll();
     this.partialAt = 0;
     this.partialHits = null;
     this.partialInfo = null;
@@ -190,11 +195,32 @@ export class SearchPane {
     this.progressLabel?.setText("");
   }
 
+  /**
+   * 新一轮检索：整条链路回到顶部。
+   * 不能指望「清空内容后浏览器自己把 scrollTop 归零」—— 列表刚被清空、新结果又马上填回来时
+   * 浏览器还没走过一次布局，滚动位置会原样留着，看起来就像还停在上一次搜索的地方。
+   * 有的主题让外层（view-content 等）承担滚动，所以一路往上都复位，别只清列表自己。
+   */
+  private resetScroll() {
+    let el: HTMLElement | null = this.listEl;
+    while (el) {
+      if (el.scrollTop) el.scrollTop = 0;
+      el = el.parentElement;
+    }
+  }
+
+  /** 内容还没铺满视口时不算「在底部」：没有可滚的，更没什么可跟随的 */
+  private canScroll(box: HTMLElement): boolean {
+    return box.scrollHeight - box.clientHeight >= 40;
+  }
+
   private showPending() {
     const box = this.listEl;
     if (!box) return;
     box.empty();
     this.fixedEl?.empty();
+    box.scrollTop = 0;
+    this.syncMorePill();
     const q = this.query.trim();
     box.createDiv({ cls: "lss-hint", text: `正在检索「${q}」…` });
   }
@@ -229,6 +255,10 @@ export class SearchPane {
 
     this.fixedEl = root.createDiv({ cls: "lss-fixed" });
     this.listEl = root.createDiv({ cls: "lss-results" });
+    this.moreEl = root.createDiv({ cls: "lss-more lsr-hidden" });
+    this.moreEl.addEventListener("click", () => this.scrollToBottom());
+    // 自己滚回去看某条时，提示要跟着隐掉；滚到一半又出现「还有 N 条」
+    this.listEl.addEventListener("scroll", () => this.syncMorePill());
     this.renderResults();
 
     if (this.query.trim() && !this.results) window.setTimeout(() => void this.run(), 0);
@@ -897,8 +927,9 @@ export class SearchPane {
 
   /**
    * 边搜边显：把手上的命中先铺出来。
-   * 节流到 ~320ms（每命中一条都重排整页太费）；停在中间读的时候按锚点回位、不打断，
-   * 已经滚到底则跟着新结果往下走，像无限加载那样 —— 不能因为「滚动过」就停止更新。
+   * 节流到 ~320ms（每命中一条都重排整页太费）。重绘时**不跟着新结果往下走**：
+   * 停在哪条就还在哪条，底部长出来的新结果交给右下角那个「↓ 还有 N 条」——
+   * 搜索还没结束时列表一直在长，自动跟随会把正在看的内容一次次顶走。
    */
   private renderPartial(hits: SearchHit[], done: number, total: number) {
     const box = this.listEl;
@@ -906,19 +937,19 @@ export class SearchPane {
     const now = Date.now();
     if (this.partialAt && now - this.partialAt < 320) return;
     this.partialAt = now;
-    // 重绘前先判断他是不是已经翻到底了：是就跟着新内容走，否则保持视口
-    const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
     this.partialHits = hits;
     this.partialInfo = { done, total };
     this.page = 1;
-    this.renderResults({ hits, done, total }, !follow);
-    if (follow) this.scrollToBottom();
+    // keepScroll：按视口顶部那条书原样放回去（在顶部时 anchor 为 null，自然停在第一条）
+    this.renderResults({ hits, done, total }, true);
   }
 
-  /** 贴住底部：新命中的书接在下面，滚到底的人能直接看到 */
+  /** 贴住底部：跳到底部看最新的那批结果（点「还有 N 条」时用） */
   private scrollToBottom() {
     const box = this.listEl;
     if (!box) return;
+    // 内容不够长、根本没得滚：别去动它
+    if (!this.canScroll(box)) return;
     const go = () => {
       box.scrollTop = box.scrollHeight;
     };
@@ -926,8 +957,36 @@ export class SearchPane {
     if (typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => {
         if (box.isConnected) go();
+        this.syncMorePill();
       });
     }
+    this.syncMorePill();
+  }
+
+  /**
+   * 右下角的小提示：视口下面还压着多少条。
+   * 不看「跟不跟随」，只看「有没有没看到的」—— 在顶部时不显示（那是正常的长列表）。
+   */
+  private syncMorePill() {
+    const pill = this.moreEl;
+    const box = this.listEl;
+    if (!pill) return;
+    // 只在检索进行中提示：收尾后按页显示，再提「还有 N 条」只会让人以为是翻页
+    if (!box || !this.partialInfo || !this.canScroll(box) || box.scrollTop <= 8) {
+      pill.addClass("lsr-hidden");
+      return;
+    }
+    const bottom = box.scrollTop + box.clientHeight;
+    let below = 0;
+    for (const row of Array.from(box.querySelectorAll<HTMLElement>(".lss-hit"))) {
+      if (row.offsetTop >= bottom - 4) below++;
+    }
+    if (!below) {
+      pill.addClass("lsr-hidden");
+      return;
+    }
+    pill.setText(`↓ 还有 ${below} 条`);
+    pill.removeClass("lsr-hidden");
   }
 
   // ---------------------------------------------------------------- 排序
@@ -962,6 +1021,8 @@ export class SearchPane {
     if (!box) return;
     // 检索刚结束时整页会重画：先记住用户滚到了哪一条，画完再放回去
     const anchor = keepScroll ? this.captureAnchor(box) : null;
+    // 不保留位置的整页重绘（换词、切排序、翻页、清空）一律从头开始
+    if (!keepScroll) this.resetScroll();
     box.empty();
     this.fixedEl?.empty();
 
@@ -982,11 +1043,15 @@ export class SearchPane {
           ? "还没有添加书库。先到「书库」页点右上角齿轮，或直接在列表里点「添加书库」，指定一个放 md 文档的文件夹，再回来检索。"
           : `在上面的输入框里输入关键词并回车，在「${this.scopeLabel()}」内检索正文。多个关键词用空格隔开。`,
       });
+      this.syncMorePill();
       return;
     }
 
     const raw = partial ? partial.hits : this.results;
-    if (!raw) return;
+    if (!raw) {
+      this.syncMorePill();
+      return;
+    }
     if (!raw.length) {
       box.createDiv({ cls: "lss-hint", text: `没有找到「${q}」。` });
       if (terms.length > 1) {
@@ -995,6 +1060,7 @@ export class SearchPane {
           text: `当前要求同时包含：${terms.map((t) => `「${t}」`).join(" ")}，可减少关键词或换个说法。`,
         });
       }
+      this.syncMorePill();
       return;
     }
 
@@ -1053,6 +1119,8 @@ export class SearchPane {
         if (this.sort === value) return;
         this.sort = value;
         this.page = 1;
+        // 换了排序就是从头看：列表回顶部（清空再填在同一个任务里，位置不会自己归零）
+        this.resetScroll();
         this.renderResults();
       });
     };
@@ -1133,6 +1201,7 @@ export class SearchPane {
     }
 
     this.restoreAnchor(box, anchor, from);
+    this.syncMorePill();
   }
 
   /** 记下列表视口顶部那一条是哪本书、离顶部多远（行高不一，按行算比按像素稳） */
@@ -1177,6 +1246,8 @@ export class SearchPane {
     if (typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => {
         if (box.isConnected) place();
+        // 布局算完再量一遍：行高不固定，「还有 N 条」要按真实位置数
+        this.syncMorePill();
       });
     }
   }

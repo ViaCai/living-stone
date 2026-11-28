@@ -1214,6 +1214,8 @@ var SearchPane = class {
     this.unsubIndex = null;
     this.progressLabel = null;
     this.progressFill = null;
+    /** 右下角「↓ 还有 N 条」：检索中列表还在长，用它代替自动跟随 */
+    this.moreEl = null;
     // 范围选择：按钮在侧栏搜索框右边（视图创建后交进来），面板是挂 body 的浮窗
     this.scopeAnchorEl = null;
     this.scopeBadgeEl = null;
@@ -1268,6 +1270,7 @@ var SearchPane = class {
     this.fixedEl = null;
     this.progressLabel = null;
     this.progressFill = null;
+    this.moreEl = null;
     this.scopeAnchorEl = null;
     this.scopeBadgeEl = null;
     this.scopeChipsEl = null;
@@ -1326,6 +1329,7 @@ var SearchPane = class {
   invalidate() {
     var _a, _b;
     this.token++;
+    this.resetScroll();
     this.partialAt = 0;
     this.partialHits = null;
     this.partialInfo = null;
@@ -1333,12 +1337,31 @@ var SearchPane = class {
     if (this.progressFill) this.progressFill.style.removeProperty("width");
     (_b = this.progressLabel) == null ? void 0 : _b.setText("");
   }
+  /**
+   * 新一轮检索：整条链路回到顶部。
+   * 不能指望「清空内容后浏览器自己把 scrollTop 归零」—— 列表刚被清空、新结果又马上填回来时
+   * 浏览器还没走过一次布局，滚动位置会原样留着，看起来就像还停在上一次搜索的地方。
+   * 有的主题让外层（view-content 等）承担滚动，所以一路往上都复位，别只清列表自己。
+   */
+  resetScroll() {
+    let el = this.listEl;
+    while (el) {
+      if (el.scrollTop) el.scrollTop = 0;
+      el = el.parentElement;
+    }
+  }
+  /** 内容还没铺满视口时不算「在底部」：没有可滚的，更没什么可跟随的 */
+  canScroll(box) {
+    return box.scrollHeight - box.clientHeight >= 40;
+  }
   showPending() {
     var _a;
     const box = this.listEl;
     if (!box) return;
     box.empty();
     (_a = this.fixedEl) == null ? void 0 : _a.empty();
+    box.scrollTop = 0;
+    this.syncMorePill();
     const q = this.query.trim();
     box.createDiv({ cls: "lss-hint", text: `\u6B63\u5728\u68C0\u7D22\u300C${q}\u300D\u2026` });
   }
@@ -1366,6 +1389,9 @@ var SearchPane = class {
     this.progressFill = track.createDiv({ cls: "lss-progress-fill" });
     this.fixedEl = root.createDiv({ cls: "lss-fixed" });
     this.listEl = root.createDiv({ cls: "lss-results" });
+    this.moreEl = root.createDiv({ cls: "lss-more lsr-hidden" });
+    this.moreEl.addEventListener("click", () => this.scrollToBottom());
+    this.listEl.addEventListener("scroll", () => this.syncMorePill());
     this.renderResults();
     if (this.query.trim() && !this.results) window.setTimeout(() => void this.run(), 0);
   }
@@ -1961,8 +1987,9 @@ var SearchPane = class {
   }
   /**
    * 边搜边显：把手上的命中先铺出来。
-   * 节流到 ~320ms（每命中一条都重排整页太费）；停在中间读的时候按锚点回位、不打断，
-   * 已经滚到底则跟着新结果往下走，像无限加载那样 —— 不能因为「滚动过」就停止更新。
+   * 节流到 ~320ms（每命中一条都重排整页太费）。重绘时**不跟着新结果往下走**：
+   * 停在哪条就还在哪条，底部长出来的新结果交给右下角那个「↓ 还有 N 条」——
+   * 搜索还没结束时列表一直在长，自动跟随会把正在看的内容一次次顶走。
    */
   renderPartial(hits, done, total) {
     const box = this.listEl;
@@ -1970,17 +1997,16 @@ var SearchPane = class {
     const now = Date.now();
     if (this.partialAt && now - this.partialAt < 320) return;
     this.partialAt = now;
-    const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
     this.partialHits = hits;
     this.partialInfo = { done, total };
     this.page = 1;
-    this.renderResults({ hits, done, total }, !follow);
-    if (follow) this.scrollToBottom();
+    this.renderResults({ hits, done, total }, true);
   }
-  /** 贴住底部：新命中的书接在下面，滚到底的人能直接看到 */
+  /** 贴住底部：跳到底部看最新的那批结果（点「还有 N 条」时用） */
   scrollToBottom() {
     const box = this.listEl;
     if (!box) return;
+    if (!this.canScroll(box)) return;
     const go = () => {
       box.scrollTop = box.scrollHeight;
     };
@@ -1988,8 +2014,34 @@ var SearchPane = class {
     if (typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => {
         if (box.isConnected) go();
+        this.syncMorePill();
       });
     }
+    this.syncMorePill();
+  }
+  /**
+   * 右下角的小提示：视口下面还压着多少条。
+   * 不看「跟不跟随」，只看「有没有没看到的」—— 在顶部时不显示（那是正常的长列表）。
+   */
+  syncMorePill() {
+    const pill = this.moreEl;
+    const box = this.listEl;
+    if (!pill) return;
+    if (!box || !this.partialInfo || !this.canScroll(box) || box.scrollTop <= 8) {
+      pill.addClass("lsr-hidden");
+      return;
+    }
+    const bottom = box.scrollTop + box.clientHeight;
+    let below = 0;
+    for (const row of Array.from(box.querySelectorAll(".lss-hit"))) {
+      if (row.offsetTop >= bottom - 4) below++;
+    }
+    if (!below) {
+      pill.addClass("lsr-hidden");
+      return;
+    }
+    pill.setText(`\u2193 \u8FD8\u6709 ${below} \u6761`);
+    pill.removeClass("lsr-hidden");
   }
   // ---------------------------------------------------------------- 排序
   /** 书库里的原始顺序，作为「书库顺序」与相关度并列时的次序 */
@@ -2018,6 +2070,7 @@ var SearchPane = class {
     const box = this.listEl;
     if (!box) return;
     const anchor = keepScroll ? this.captureAnchor(box) : null;
+    if (!keepScroll) this.resetScroll();
     box.empty();
     (_a = this.fixedEl) == null ? void 0 : _a.empty();
     const q = this.query.trim();
@@ -2029,10 +2082,14 @@ var SearchPane = class {
         cls: "lss-hint",
         text: noLib ? "\u8FD8\u6CA1\u6709\u6DFB\u52A0\u4E66\u5E93\u3002\u5148\u5230\u300C\u4E66\u5E93\u300D\u9875\u70B9\u53F3\u4E0A\u89D2\u9F7F\u8F6E\uFF0C\u6216\u76F4\u63A5\u5728\u5217\u8868\u91CC\u70B9\u300C\u6DFB\u52A0\u4E66\u5E93\u300D\uFF0C\u6307\u5B9A\u4E00\u4E2A\u653E md \u6587\u6863\u7684\u6587\u4EF6\u5939\uFF0C\u518D\u56DE\u6765\u68C0\u7D22\u3002" : `\u5728\u4E0A\u9762\u7684\u8F93\u5165\u6846\u91CC\u8F93\u5165\u5173\u952E\u8BCD\u5E76\u56DE\u8F66\uFF0C\u5728\u300C${this.scopeLabel()}\u300D\u5185\u68C0\u7D22\u6B63\u6587\u3002\u591A\u4E2A\u5173\u952E\u8BCD\u7528\u7A7A\u683C\u9694\u5F00\u3002`
       });
+      this.syncMorePill();
       return;
     }
     const raw = partial ? partial.hits : this.results;
-    if (!raw) return;
+    if (!raw) {
+      this.syncMorePill();
+      return;
+    }
     if (!raw.length) {
       box.createDiv({ cls: "lss-hint", text: `\u6CA1\u6709\u627E\u5230\u300C${q}\u300D\u3002` });
       if (terms.length > 1) {
@@ -2041,6 +2098,7 @@ var SearchPane = class {
           text: `\u5F53\u524D\u8981\u6C42\u540C\u65F6\u5305\u542B\uFF1A${terms.map((t) => `\u300C${t}\u300D`).join(" ")}\uFF0C\u53EF\u51CF\u5C11\u5173\u952E\u8BCD\u6216\u6362\u4E2A\u8BF4\u6CD5\u3002`
         });
       }
+      this.syncMorePill();
       return;
     }
     const hits = this.sortedHits(raw);
@@ -2091,6 +2149,7 @@ var SearchPane = class {
         if (this.sort === value) return;
         this.sort = value;
         this.page = 1;
+        this.resetScroll();
         this.renderResults();
       });
     };
@@ -2157,6 +2216,7 @@ var SearchPane = class {
       });
     }
     this.restoreAnchor(box, anchor, from);
+    this.syncMorePill();
   }
   /** 记下列表视口顶部那一条是哪本书、离顶部多远（行高不一，按行算比按像素稳） */
   captureAnchor(box) {
@@ -2192,6 +2252,7 @@ var SearchPane = class {
     if (typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => {
         if (box.isConnected) place();
+        this.syncMorePill();
       });
     }
   }
@@ -5870,6 +5931,18 @@ var CHANGELOG_1_1_0 = `## [1.1.0] - 2026-11-27
 - \u8DEF\u5F84\u8F93\u5165\u6846\u7684\u81EA\u52A8\u8865\u5168\u5217\u8868\u5728\u6D6E\u5C42\u5173\u6389\u540E\u4ECD\u7559\u5728\u9875\u9762\u4E0A\uFF0C\u5DF2\u6E05\u7406\u3002
 - \u624B\u673A\u6A2A\u5C4F\u3001\u7A97\u53E3\u5F88\u77EE\u65F6\u6D6E\u5C42\u4E0D\u518D\u8D85\u51FA\u5C4F\u5E55\u3002
 `;
+var CHANGELOG_1_1_4 = `## [1.1.4] - 2026-11-29
+
+\u641C\u7D22\u7ED3\u679C\u5217\u8868\u4E0D\u518D\u81EA\u5DF1\u5F80\u4E0B\u8DD1\uFF0C\u4F4D\u7F6E\u7531\u4F60\u8BF4\u4E86\u7B97\u3002
+
+### \u6539\u8FDB
+- **\u5217\u8868\u4E0D\u4F1A\u81EA\u5DF1\u5F80\u4E0B\u8DF3\u4E86**\uFF1A\u68C0\u7D22\u8FC7\u7A0B\u4E2D\u957F\u51FA\u65B0\u7ED3\u679C\u65F6\uFF0C\u4F60\u505C\u5728\u54EA\u4E00\u6761\u5C31\u8FD8\u5728\u54EA\u4E00\u6761\uFF0C\u8BFB\u5230\u7684\u5185\u5BB9\u4E0D\u4F1A\u88AB\u9876\u8D70\u3002\u89C6\u53E3\u4E0B\u65B9\u8FD8\u6709\u6CA1\u770B\u5230\u7684\uFF0C\u53F3\u4E0B\u89D2\u4F1A\u51FA\u73B0\u300C\u2193 \u8FD8\u6709 N \u6761\u300D\uFF0C\u70B9\u4E00\u4E0B\u624D\u8DF3\u5230\u5E95\u90E8\u770B\u6700\u65B0\u7684\uFF0C\u5230\u5E95\u540E\u63D0\u793A\u81EA\u52A8\u6536\u8D77\u3002
+
+### \u4FEE\u590D
+- \u6362\u4E2A\u8BCD\u91CD\u65B0\u641C\u7D22\u65F6\uFF0C\u5217\u8868\u8FD8\u505C\u5728\u4E0A\u4E00\u6B21\u7684\u4F4D\u7F6E\uFF1B\u73B0\u5728\u6362\u5173\u952E\u8BCD\u3001\u6539\u68C0\u7D22\u8303\u56F4\u3001\u6362\u6392\u5E8F\u90FD\u4F1A\u56DE\u5230\u9876\u90E8\u3002
+- \u65B0\u641C\u7D22\u65F6\u6ED1\u5757\u8DD1\u5230\u6700\u4E0B\u9762\u3001\u8FD8\u4E00\u76F4\u81EA\u52A8\u5F80\u4E0B\u62C9\uFF0C\u5DF2\u4FEE\u597D\u3002
+- \u68C0\u7D22\u7ED3\u675F\u6574\u9875\u91CD\u753B\u540E\u4ECD\u505C\u5728\u4F60\u6B63\u5728\u770B\u7684\u90A3\u4E00\u6761\uFF1B\u7ED3\u679C\u53D8\u591A\u5207\u6210\u6309\u9875\u663E\u793A\u65F6\uFF0C\u4E5F\u843D\u5728\u4F60\u6240\u5728\u7684\u90A3\u4E00\u9875\u3002
+`;
 var CHANGELOG_1_1_3 = `## [1.1.3] - 2026-11-29
 
 \u641C\u7D22\u8FD9\u5757\u51E0\u4E4E\u91CD\u505A\u4E86\u4E00\u904D\uFF1A\u7ED3\u679C\u4E0D\u518D\u7B49\u5168\u90E8\u626B\u5B8C\u624D\u51FA\u6765\uFF0C\u5F80\u4E0B\u7FFB\u4E5F\u4E0D\u4F1A\u88AB\u6253\u65AD\u3002
@@ -5910,6 +5983,7 @@ var CHANGELOG_1_1_1 = `## [1.1.1] - 2026-11-28
 - \u62D6\u52A8\u53F3\u4FA7\u6EDA\u52A8\u6761\u65F6\u4E0D\u518D\u8BEF\u89E6\u53D1\u7EB2\u76EE\u3002
 `;
 var CHANGELOG_CONTENT = {
+  "1.1.4": CHANGELOG_1_1_4,
   "1.1.3": CHANGELOG_1_1_3,
   "1.1.2": CHANGELOG_1_1_2,
   "1.1.1": CHANGELOG_1_1_1,

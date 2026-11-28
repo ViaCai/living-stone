@@ -3085,6 +3085,21 @@ async function testSearch() {
   libBtn.click();
   check("点「书库序」后排序生效", view.sort === "lib");
 
+  // 换排序 = 从头看：列表回到顶部（清空再填在同一个任务里，浏览器不会自己归零）
+  {
+    const box = view.listEl as any;
+    const outer = box.parentElement as any;
+    box.scrollTop = 900;
+    outer.scrollTop = 30;
+    const relBtn = (Array.from(fixed.querySelectorAll(".lss-sort-btn")) as any[]).find(
+      (b) => b.textContent === "相关度"
+    );
+    relBtn.click();
+    check("换排序后列表回到顶部", box.scrollTop === 0, String(box.scrollTop));
+    check("换排序后外层容器也回顶", outer.scrollTop === 0, String(outer.scrollTop));
+    libBtn.click();
+  }
+
   // 边搜边显：滚到底要能继续看到新结果（以前「滚动过就停止刷新」，只能干等检索结束）
   {
     view.sort = "lib";
@@ -3110,10 +3125,34 @@ async function testSearch() {
       `${box.querySelectorAll(".lss-hit").length} 条`
     );
     check(
-      "滚到底后新结果紧接着出现（自动贴底）",
-      box.scrollTop === box.scrollHeight,
+      "已经到底时新结果不再自动把列表往下拽",
+      box.scrollTop === 3500,
       `${box.scrollTop}/${box.scrollHeight}`
     );
+
+    // 下面还压着结果时，右下角给一个「↓ 还有 N 条」的入口（代替自动跟随）
+    const measure = () => {
+      Array.from(box.querySelectorAll(".lss-hit")).forEach((el: any, i: number) => {
+        Object.defineProperty(el, "offsetTop", { value: i * 40, configurable: true });
+        Object.defineProperty(el, "offsetHeight", { value: 40, configurable: true });
+      });
+    };
+    measure();
+    box.scrollTop = 1000; // 视口 1000–1500，第 38 条起在下面
+    (view as any).syncMorePill();
+    const pill = view.moreEl as any;
+    check("滚到中间时提示下面还有多少条", !pill.classList.contains("lsr-hidden"), pill.className);
+    check(
+      "提示条数按实际没看到的算",
+      pill.textContent === "↓ 还有 42 条",
+      pill.textContent
+    );
+    pill.click();
+    check("点提示条跳到底部", box.scrollTop === box.scrollHeight, `${box.scrollTop}`);
+    check("到底后提示自动收起", pill.classList.contains("lsr-hidden"), pill.className);
+    box.scrollTop = 0;
+    (view as any).syncMorePill();
+    check("停在顶部时不提示（长列表本来就这样）", pill.classList.contains("lsr-hidden"), pill.className);
 
     // 停在中间读的时候：按锚点回位，不把人扯到底部
     let restored: any = null;
@@ -3216,6 +3255,58 @@ async function testSearch() {
       Math.abs((view.listEl as any).scrollTop - 70) <= 1,
       String((view.listEl as any).scrollTop)
     );
+  }
+
+  // 重新搜索：列表必须回到顶部，不能停在上一次搜索的位置
+  {
+    view.page = 1;
+    view.results = hits;
+    view.query = "神";
+    view.renderResults();
+    const box = view.listEl as any;
+    const outer = box.parentElement as any;
+    const grand = outer.parentElement as any;
+    box.scrollTop = 1200;
+    outer.scrollTop = 40;
+    grand.scrollTop = 55;
+    view.onQueryChange("恩典");
+    check("重新搜索时结果列表回到顶部", box.scrollTop === 0, String(box.scrollTop));
+    check("重新搜索时外层滚动容器也回顶", outer.scrollTop === 0, String(outer.scrollTop));
+    check("重新搜索时更外层（如 view-content）也回顶", grand.scrollTop === 0, String(grand.scrollTop));
+    window.clearTimeout((view as any).runTimer);
+    // 刚换词、列表里只有「正在检索」提示时，第一批量不能被当成「已经滚到底」
+    view.partialAt = 0;
+    view.partialHits = null;
+    view.partialInfo = null;
+    Object.defineProperty(box, "scrollHeight", { value: 40, configurable: true });
+    Object.defineProperty(box, "clientHeight", { value: 500, configurable: true });
+    box.scrollTop = 0;
+    view.renderPartial(hits.slice(0, 20), 20, 4113);
+    check("刚换关键词时不会被拽到底部", box.scrollTop === 0, String(box.scrollTop));
+    delete box.scrollHeight;
+    delete box.clientHeight;
+
+    // 结果还没铺满一屏时不跟随：没有可滚的内容，去「贴底」只会把列表定位到底部
+    view.renderResults();
+    Object.defineProperty(box, "scrollHeight", { value: 600, configurable: true });
+    Object.defineProperty(box, "clientHeight", { value: 700, configurable: true });
+    box.scrollTop = 0;
+    view.partialAt = 0;
+    view.renderPartial(hits.slice(0, 5), 5, 4113);
+    check("内容不足一屏时不自动贴底", box.scrollTop === 0, String(box.scrollTop));
+    (view as any).scrollToBottom();
+    check("内容不足一屏时贴底也不动列表", box.scrollTop === 0, String(box.scrollTop));
+    delete box.scrollHeight;
+    delete box.clientHeight;
+    // 回车重搜（runNow）同样回顶部
+    box.scrollTop = 800;
+    view.runNow("祷告");
+    check("回车重搜也回到顶部", box.scrollTop === 0, String(box.scrollTop));
+    // 这轮检索是异步的，直接作废，别写进后面的用例
+    view.token++;
+    view.query = "神";
+    view.results = hits;
+    view.page = 1;
   }
 }
 
@@ -4108,6 +4199,10 @@ async function testCurrentBookMark() {
     css.includes(".lsb-book.is-current") && css.includes(".lsr-hist-item.is-current")
   );
   check("检索结果的当前书标记也有样式", css.includes(".lss-hit.is-current"));
+  check(
+    "「↓ 还有 N 条」是浮条、不占列表高度",
+    /\.lss-more\s*\{[^}]*position:\s*absolute/.test(css) && /\.lss\s*\{[^}]*position:\s*relative/.test(css)
+  );
   check("插件角标与统计信息改上下两行", /\.lsb-title\s*\{[^}]*flex-direction:\s*column/.test(css));
 }
 
