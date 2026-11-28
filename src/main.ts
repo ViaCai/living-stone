@@ -30,6 +30,7 @@ import { dlog, describeEl, initDebug } from "./debug";
 import { deliverFiles, packZip, safeName, ShareFile, textBytes } from "./share";
 import { OnboardingModal, onboardingSeenBefore } from "./onboarding";
 import { foldersFromFiles } from "./suggest";
+import { IdbSearchIndexStore, SearchIndex } from "./search-index";
 
 /**
  * 运行时探测视图能力用的小接口。
@@ -86,6 +87,8 @@ interface Persisted {
 export default class LivingStonePlugin extends Plugin {
   settings: LibrarySettings = { ...DEFAULT_SETTINGS };
   library!: Library;
+  /** 正文签名索引：查询时先把候选从几千篇压到几十篇；不可用时自动退回全库扫描 */
+  searchIndex: SearchIndex | null = null;
   /** 兼容 v1 的 recent 路径清单；新数据统一放在 history 里 */
   recent: string[] = [];
   /** 按最近阅读时间倒序，最多 40 条；同一条同时保存该书的阅读位置 */
@@ -173,12 +176,22 @@ export default class LivingStonePlugin extends Plugin {
       dlog(`用缓存秒开 书目 ${this.library.books.length} 篇`);
     }
     this.ensureIndex("onload");
+    // IndexedDB 在手机上按 WebView 同源共享；库名 + 配置目录进 DB 名，避免多库互相串索引
+    this.searchIndex = new SearchIndex(
+      new IdbSearchIndexStore(`${this.app.vault.getName()}|${this.app.vault.configDir}`),
+      (b) => this.library.read(b)
+    );
 
     // vault 扫完之后才是真数据，多路兜底触发一次校准
     // （「resolved」在部分版本会逐文件触发，所以统一走防抖）
-    const bump = this.debounce(() => this.ensureIndex("vault-change"), 900);
+    const bump = this.debounce(() => {
+      this.ensureIndex("vault-change");
+      this.queueSearchIndex();
+    }, 900);
     this.app.workspace.onLayoutReady(() => {
       this.ensureIndex("layout-ready");
+      // 正文索引放后台建，不挡界面；等书目稳下来再动手
+      window.setTimeout(() => this.queueSearchIndex(), 2500);
       this.dropLegacySearchLeaves();
       // 顺手清掉上次更新可能残留的 .old 备份（新版能正常加载，说明不需要回退了）
       void this.cleanupUpdateBackups();
@@ -249,6 +262,7 @@ export default class LivingStonePlugin extends Plugin {
   onunload() {
     window.clearTimeout(this.indexTimer);
     window.clearTimeout(this.settleTimer);
+    window.clearTimeout(this.searchIndexTimer);
     void this.saveData({
       settings: this.settings,
       recent: this.recent,
@@ -300,6 +314,26 @@ export default class LivingStonePlugin extends Plugin {
   }
 
   // ------------------------------------------------------------ 索引
+
+  /** 正文索引的防抖计时器：连续改动只重算一次 */
+  private searchIndexTimer = 0;
+
+  /** 书库根目录 / 忽略清单变了，整份索引作废重建 */
+  private searchFingerprint(): string {
+    return JSON.stringify([
+      this.settings.dataRoots,
+      this.settings.ignoreFolders,
+      this.settings.ignoreBooks,
+    ]);
+  }
+
+  private queueSearchIndex() {
+    if (!this.searchIndex) return;
+    window.clearTimeout(this.searchIndexTimer);
+    this.searchIndexTimer = window.setTimeout(() => {
+      void this.searchIndex?.ensure(this.library.books, this.searchFingerprint());
+    }, 1500);
+  }
 
   private indexTry = 0;
   private indexTimer = 0;
@@ -580,6 +614,20 @@ export default class LivingStonePlugin extends Plugin {
     this.library.setIgnoreBooks(this.settings.ignoreBooks);
     this.library.build(this.settings.dataRoots);
     await this.saveNow();
+    // 用户主动点「全部重建」：正文签名也整份重算，状态条会显示进度
+    if (this.searchIndex) await this.searchIndex.clear();
+    this.queueSearchIndex();
+  }
+
+  /** 「增量更新」：只重读 mtime/size 变过的书，不动已经建好的签名 */
+  async updateIndex() {
+    this.library.setIgnore(this.settings.ignoreFolders);
+    this.library.setIgnoreBooks(this.settings.ignoreBooks);
+    this.library.build(this.settings.dataRoots);
+    await this.saveNow();
+    if (this.searchIndex) {
+      await this.searchIndex.ensure(this.library.books, this.searchFingerprint());
+    }
   }
 
   /**
@@ -1078,6 +1126,7 @@ export default class LivingStonePlugin extends Plugin {
 
   private async saveNow() {
     window.clearTimeout(this.saveTimer);
+    this.queueSearchIndex();
     await this.saveData({
       settings: this.settings,
       recent: this.recent,

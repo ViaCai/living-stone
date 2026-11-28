@@ -155,6 +155,7 @@
 
 .lsb-libpop .lsb-libpanel-head,
 .lsb-libpop .lsb-libpanel-size,
+.lsb-libpop .lsb-libpanel-index,
 .lsb-libpop .lsb-libpanel-add {
   flex: 0 0 auto;
 }
@@ -666,6 +667,30 @@
   color: var(--text-faint);
 }
 
+/* 从书库跳到 Obsidian 文件列表时，给目标行和父目录标出来；只加类，不改文件 */
+.ls-reveal-flash {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -2px;
+  border-radius: 4px;
+  animation: ls-reveal-fade 4s ease-out both;
+}
+
+.ls-reveal-parent {
+  background: var(--background-modifier-hover);
+  border-radius: 4px;
+  animation: ls-reveal-parent-fade 4s ease-out both;
+}
+
+@keyframes ls-reveal-fade {
+  0%, 70% { background: var(--background-modifier-selected); }
+  100% { background: transparent; }
+}
+
+@keyframes ls-reveal-parent-fade {
+  0%, 70% { background: var(--background-modifier-hover); }
+  100% { background: transparent; }
+}
+
 .lsb-caret {
   display: inline-flex;
   align-items: center;
@@ -801,8 +826,27 @@
   margin-left: auto;
 }
 
+/* 书名筛选结果：书库 → 分类两层，都能点开合 */
+.lsb-filter-root {
+  margin-top: 2px;
+}
+
+.lsb-filter-cat {
+  padding-left: 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.lsb-filter-cat > .lsb-dir-name {
+  font-weight: 500;
+}
+
 .lsb-flat {
   padding-left: 6px;
+}
+
+.lsb-filter-book {
+  padding-left: 28px;
 }
 
 .lsb-flat-head {
@@ -1080,7 +1124,7 @@
   right: 0;
   bottom: 0;
   width: 12px;
-  z-index: 5;
+  z-index: 30;
   pointer-events: none;
 }
 
@@ -1127,7 +1171,7 @@
   display: none;
 }
 
-/* 悬停时圆点引出一条向左的横线；横线与标题同宽，标题不加框、不加底色 */
+/* 悬停时圆点引出一条向左的横线；横线与标题同宽 */
 .lsr-rail-line {
   position: absolute;
   right: 2px;
@@ -1139,34 +1183,60 @@
   opacity: 0;
 }
 
+/* 纲目底板：与横线同宽、紧贴横线上沿的一块矩形，文字压在底板上。
+   不加边框/阴影，避免又变成浮起来的提示卡片 */
 .lsr-rail-label {
   position: absolute;
   right: 2px;
-  bottom: 12px;
+  bottom: 7px;
   box-sizing: border-box;
   width: var(--rail-w, 140px);
+  padding: 4px 8px 5px;
+  border-radius: 3px 3px 0 0;
   color: var(--text-normal);
   font-size: 11.5px;
   line-height: 1.45;
   text-align: left;
   white-space: normal;
   word-break: break-word;
-  text-shadow: 0 1px 3px var(--background-primary), 0 0 4px var(--background-primary);
   opacity: 0;
   pointer-events: none;
+  z-index: 2;
+  transition: opacity 90ms ease-out;
+}
+
+/* 底板单独一层：只留一点点透明（90% 不透明）压住背后的正文，
+   再透就会和正文叠在一起看不清；文字本身保持实色，也不叠文字阴影 */
+.lsr-rail-label::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--background-primary);
+  opacity: 0.9;
 }
 
 .lsr-rail-dot:hover .lsr-rail-line,
 .lsr-rail-dot:focus-within .lsr-rail-line,
 .lsr-rail-dot:hover .lsr-rail-label,
-.lsr-rail-dot:focus-within .lsr-rail-label {
+.lsr-rail-dot:focus-within .lsr-rail-label,
+.lsr-rail-dot.is-near .lsr-rail-line,
+.lsr-rail-dot.is-near .lsr-rail-label {
   opacity: 1;
 }
 
-/* 靠顶部的圆点把标题放到横线下方，避免顶出阅读区 */
+/* 指针沿滑轨扫过 / 拖动右侧滑块经过时，路过的那个圆点也亮起来 */
+.lsr-rail-dot.is-near .lsr-rail-point {
+  background: var(--text-normal);
+  opacity: 0.95;
+}
+
+/* 靠顶部的圆点把标题放到横线下方，避免顶出阅读区；底板翻过来贴住横线下沿 */
 .lsr-rail-dot.label-below .lsr-rail-label {
   bottom: auto;
-  top: 12px;
+  top: 7px;
+  border-radius: 0 0 3px 3px;
 }
 
 .lsr-article {
@@ -1847,6 +1917,11 @@
   .lss-scope-row {
     padding: 4px 6px;
   }
+
+  .lss-scope-root {
+    padding-top: 4px;
+    padding-bottom: 2px;
+  }
 }
 
 @media (max-height: 440px) {
@@ -2039,6 +2114,74 @@
   border-top: 1px solid var(--background-modifier-border);
 }
 
+/* 书库分组：按设置里的书库顺序排列，库与库之间一条分割线 */
+.lss-scope-root {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px 3px;
+  margin-top: 4px;
+  border-top: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lss-scope-root:hover .lss-scope-root-name {
+  color: var(--text-normal);
+}
+
+/* 书库头的全选框：空 / 半选（–）/ 全选（✓），一点就整库切换 */
+.lss-scope-root-box {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--background-modifier-border-hover, var(--background-modifier-border));
+  border-radius: 4px;
+  background: var(--background-primary);
+  color: var(--text-on-accent);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.lss-scope-root:hover .lss-scope-root-box {
+  border-color: var(--interactive-accent);
+}
+
+.lss-scope-root.is-partial .lss-scope-root-box {
+  border-color: var(--interactive-accent);
+  color: var(--text-accent);
+}
+
+.lss-scope-root.is-checked .lss-scope-root-box {
+  border-color: var(--interactive-accent);
+  background: var(--interactive-accent);
+}
+
+.lss-scope-root.is-first {
+  margin-top: 0;
+  padding-top: 3px;
+  border-top: 0;
+}
+
+.lss-scope-root-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lss-scope-root-count {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
 .lss-scope-row {
   display: flex;
   align-items: center;
@@ -2198,6 +2341,30 @@
 .lss-bar {
   padding: 0 10px 8px;
   flex: 0 0 auto;
+}
+
+.lss-index-status {
+  padding: 5px 12px 0;
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lss-index-status.is-building {
+  color: var(--text-accent);
+}
+
+.lss-index-status.is-ready {
+  color: var(--text-muted);
+}
+
+.lss-index-status.is-off {
+  color: var(--text-warning);
 }
 
 .lss-progress {
@@ -2444,13 +2611,6 @@
   line-height: 1.65;
   color: var(--text-muted);
   word-break: break-word;
-}
-
-.lss-snippet mark {
-  background: rgba(var(--color-yellow-rgb, 255, 208, 0), 0.35);
-  color: var(--text-normal);
-  border-radius: 2px;
-  padding: 0 1px;
 }
 
 /* ============================================================
@@ -2722,6 +2882,58 @@
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--text-faint);
+}
+
+/* 设置页的索引卡片：侧栏只留一句话，体积/时间/更新入口都在这里 */
+.ls-index-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 22px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.ls-index-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ls-index-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.ls-index-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.ls-search-index-state {
+  padding: 3px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-search-index-state.is-building {
+  color: var(--text-accent);
+}
+
+.ls-search-index-state.is-ready {
+  color: var(--text-muted);
+}
+
+.ls-search-index-state.is-unavailable {
+  color: var(--text-warning);
 }
 
 .ls-roots-list {
@@ -3850,6 +4062,65 @@
   color: var(--text-on-accent);
 }
 
+/* --------------------------------------------------------------- 书库设置里的索引入口 */
+
+.lsb-libpanel-index {
+  margin-top: 4px;
+  padding: 8px 10px 2px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.lsb-libpanel-index-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lsb-libpanel-index-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.lsb-libpanel-index-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.lsb-libpanel-index-btn.lsb-libpanel-index-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-primary);
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lsb-libpanel-index-btn.lsb-libpanel-index-btn:hover:not(:disabled) {
+  color: var(--text-normal);
+  border-color: var(--background-modifier-border-hover);
+}
+
+.lsb-libpanel-index-btn.lsb-libpanel-index-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.lsb-libpanel-index-state {
+  margin-top: 4px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ============================================================ 新手引导 */
 
 .ls-onb.ls-onb {
@@ -4909,4 +5180,40 @@
   .ls-onb-stage {
     max-height: 44vh;
   }
+}
+
+/* 删除前的二次确认：文字说清楚删什么、能不能恢复 */
+.ls-confirm-title {
+  font-size: var(--font-ui-large);
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.ls-confirm-msg {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.ls-confirm-bar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.ls-confirm-btn.ls-confirm-btn {
+  min-width: 76px;
+}
+
+/* 命中的关键词：用主题强调色做成小色块，浅色/深色主题都一眼看得见 */
+.ls-hit.ls-hit,
+.lss-snippet mark {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-radius: 3px;
+  padding: 0 3px;
+  font-weight: 700;
+  box-shadow: 0 0 0 1px var(--interactive-accent-hover);
 }

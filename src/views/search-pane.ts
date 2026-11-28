@@ -1,11 +1,12 @@
 import { Platform } from "obsidian";
-import { SearchHit, TreeNode } from "../types";
+import { BookMeta, SearchHit, TreeNode } from "../types";
 import { fullTextSearch, parseTerms, snippetParts } from "../search";
-import { attachClearButton } from "../ui";
+import { appendHit, attachClearButton } from "../ui";
 import { setPluginIcon } from "../icons";
-import { naturalCompare } from "../library";
+import { naturalCompare, rootDisplayName } from "../library";
 import { openFloat, FloatPanel } from "../float";
 import type LivingStonePlugin from "../main";
+import { type SearchIndexStatus } from "../search-index";
 
 type Sort = "rel" | "lib";
 
@@ -37,6 +38,17 @@ export class SearchPane {
   private progressEl: HTMLElement | null = null;
   /** 结果统计 + 翻页：固定在结果列表上方，不随滚动移动 */
   private fixedEl: HTMLElement | null = null;
+  /** 顶部索引状态条：只留一句话，详情放设置页 */
+  private indexEl: HTMLElement | null = null;
+  private indexStatus: SearchIndexStatus = {
+    state: "idle",
+    done: 0,
+    total: 0,
+    docs: 0,
+    bytes: 0,
+    builtAt: 0,
+  };
+  private unsubIndex: (() => void) | null = null;
   private progressLabel: HTMLElement | null = null;
   private progressFill: HTMLElement | null = null;
 
@@ -50,8 +62,12 @@ export class SearchPane {
   private scopeSumEl: HTMLElement | null = null;
   private scopeResetEl: HTMLButtonElement | null = null;
   private scopeRows = new Map<string, { row: HTMLElement; box: HTMLElement }>();
+  /** 书库分组头的三态勾选框：一点全选 / 取消整个书库 */
+  private scopeGroupBoxes: { head: HTMLElement; box: HTMLElement; rels: string[] }[] = [];
   /** 打开面板时取一次目录树：每敲一个字都重建整棵树太浪费 */
   private scopeNodeCache: TreeNode[] = [];
+  /** 目录树按书库切开后的分组（顺序即设置里的书库顺序） */
+  private scopeGroupsCache: { name: string; nodes: TreeNode[] }[] = [];
   /** 目录树的父子索引，跟着 scopeNodeCache 一起失效 */
   private scopeTree: { kids: Map<string, TreeNode[]>; parent: Map<string, string> } | null = null;
   private scopeOpen = false;
@@ -71,11 +87,20 @@ export class SearchPane {
   mount(parent: HTMLElement, initialQuery?: string) {
     if (initialQuery !== undefined) this.query = initialQuery;
     this.root = parent.createDiv({ cls: "lss lss-inline" });
+    this.unsubIndex?.();
+    this.unsubIndex =
+      this.plugin.searchIndex?.subscribe((status) => {
+        this.indexStatus = status;
+        this.renderIndexStatus();
+      }) ?? null;
     this.render();
   }
 
   unmount() {
     window.clearTimeout(this.runTimer);
+    this.unsubIndex?.();
+    this.unsubIndex = null;
+    this.indexEl = null;
     this.token++;
     this.closeScopePanel();
     this.root?.remove();
@@ -93,7 +118,9 @@ export class SearchPane {
     this.scopeSumEl = null;
     this.scopeResetEl = null;
     this.scopeRows.clear();
+    this.scopeGroupBoxes = [];
     this.scopeNodeCache = [];
+    this.scopeGroupsCache = [];
     this.scopeTree = null;
   }
 
@@ -176,6 +203,9 @@ export class SearchPane {
     this.scopeSumEl = null;
     this.scopeResetEl = null;
 
+    this.indexEl = root.createDiv({ cls: "lss-index-status" });
+    this.renderIndexStatus();
+
     this.progressEl = root.createDiv({ cls: "lss-progress lsr-hidden" });
     this.progressLabel = this.progressEl.createDiv({ cls: "lss-progress-label", text: "" });
     const track = this.progressEl.createDiv({ cls: "lss-progress-track" });
@@ -188,11 +218,78 @@ export class SearchPane {
     if (this.query.trim() && !this.results) window.setTimeout(() => void this.run(), 0);
   }
 
+  /**
+   * 索引状态条：侧栏很窄，只说「建好没 / 多少篇」。
+   * 体积、更新时间与更新按钮都放设置页，不在这里堆一长串。
+   */
+  private renderIndexStatus() {
+    const el = this.indexEl;
+    if (!el) return;
+    const s = this.indexStatus;
+    let text: string;
+    let extra = "";
+    if (s.state === "building") {
+      const pct = s.total ? Math.round((s.done / s.total) * 100) : 0;
+      text = `正在建立索引：${s.done} / ${s.total}（${pct}%）`;
+      extra = " is-building";
+    } else if (s.state === "ready") {
+      text = `✓ 索引已就绪（${s.docs} 篇）`;
+      extra = " is-ready";
+    } else if (s.state === "unavailable") {
+      text = "索引不可用，检索会扫描全库";
+      extra = " is-off";
+    } else {
+      text = "索引准备中…（后台自动建立）";
+    }
+    el.className = "lss-index-status" + extra;
+    el.setText(text);
+  }
+
   // ---------------------------------------------------------------- 范围（多选）
+
+  /**
+   * 按书库分别建树，顺序跟左侧书库一致；同名目录只算一个范围。
+   * 面板只展示分组，范围本身仍按 rel 记账，老设置无需迁移。
+   */
+  private scopeGroups(): { name: string; nodes: TreeNode[] }[] {
+    const roots = this.plugin.settings.dataRoots ?? [];
+    const names = this.plugin.settings.dataRootNames ?? [];
+    const groups: { name: string; nodes: TreeNode[] }[] = [];
+    const seen = new Set<string>();
+    const collect = (books: BookMeta[], label: string) => {
+      const tree = this.plugin.library.buildTreeOf(books);
+      const nodes: TreeNode[] = [];
+      const walk = (n: TreeNode) => {
+        for (const c of n.children) {
+          if (c.count === 0) continue;
+          if (!seen.has(c.rel)) {
+            seen.add(c.rel);
+            nodes.push(c);
+          }
+          walk(c);
+        }
+      };
+      walk(tree);
+      if (nodes.length) groups.push({ name: label, nodes });
+    };
+    roots.forEach((root: string, i: number) => {
+      collect(
+        this.plugin.library.books.filter((b) => this.plugin.library.rootIndexOf(b) === i),
+        rootDisplayName(root, names[i])
+      );
+    });
+    const orphans = this.plugin.library.books.filter(
+      (b) => this.plugin.library.rootIndexOf(b) < 0
+    );
+    if (orphans.length) collect(orphans, "其他");
+    return groups;
+  }
 
   /** 去掉已经不存在的目录（改过库结构后老设置可能失效），顺手把嵌套范围收成最上层 */
   private pruneScopes() {
-    const nodes = this.plugin.library.scopeNodes();
+    const groups = this.scopeGroups();
+    this.scopeGroupsCache = groups;
+    const nodes = groups.reduce<TreeNode[]>((all, g) => all.concat(g.nodes), []);
     this.scopeNodeCache = nodes;
     this.scopeTree = null;
     const valid = new Set(nodes.map((n) => n.rel));
@@ -286,6 +383,7 @@ export class SearchPane {
     this.scopeSumEl = null;
     this.scopeResetEl = null;
     this.scopeRows.clear();
+    this.scopeGroupBoxes = [];
     this.scopeFilter = "";
     if (had) this.syncScopeButton();
   }
@@ -390,7 +488,9 @@ export class SearchPane {
     const done = foot.createEl("button", { cls: "lss-scope-done", text: "完成" });
     done.addEventListener("click", () => this.closeScopePanel());
 
-    this.scopeNodeCache = this.plugin.library.scopeNodes();
+    const groups = this.scopeGroups();
+    this.scopeGroupsCache = groups;
+    this.scopeNodeCache = groups.reduce<TreeNode[]>((all, g) => all.concat(g.nodes), []);
     this.scopeTree = null;
     this.renderScopeList();
     this.syncScopeChrome();
@@ -406,6 +506,7 @@ export class SearchPane {
     const keep = list.scrollTop;
     list.empty();
     this.scopeRows.clear();
+    this.scopeGroupBoxes = [];
 
     const nodes = this.scopeNodeCache;
     const { kids } = this.treeIndex();
@@ -425,9 +526,9 @@ export class SearchPane {
       }
     }
 
-    const addRow = (node: TreeNode, depth: number, hasKids: boolean) => {
+    const addRow = (host: HTMLElement, node: TreeNode, depth: number, hasKids: boolean) => {
       const on = checked.has(node.rel);
-      const row = list.createDiv({
+      const row = host.createDiv({
         cls:
           "lss-scope-row" +
           (depth ? " is-child" : "") +
@@ -469,18 +570,67 @@ export class SearchPane {
       this.scopeRows.set(node.rel, { row, box });
     };
 
-    const walk = (parent: string, depth: number) => {
-      for (const node of kids.get(parent) ?? []) {
+    const walk = (host: HTMLElement, items: TreeNode[], depth: number) => {
+      for (const node of items) {
         if (q && !shown.has(node.rel)) continue;
         const childCount = (kids.get(node.rel) ?? []).length;
-        addRow(node, depth, childCount > 0);
+        addRow(host, node, depth, childCount > 0);
         // 筛选时一律展开，命中项才露得出来
-        if (childCount && (q || this.scopeExpanded.has(node.rel))) walk(node.rel, depth + 1);
+        if (childCount && (q || this.scopeExpanded.has(node.rel))) {
+          walk(host, kids.get(node.rel) ?? [], depth + 1);
+        }
       }
     };
-    walk("", 0);
 
-    if (!list.children.length) {
+    // 按书库切开：库的顺序就是设置里的顺序，中间用分割线隔开
+    const groups = this.scopeGroupsCache.length
+      ? this.scopeGroupsCache
+      : [{ name: "书库", nodes }];
+    const allRels = new Set(nodes.map((n) => n.rel));
+    let shownGroups = 0;
+    for (const g of groups) {
+      if (q && !g.nodes.some((n) => shown.has(n.rel))) continue;
+      // 顶层：父目录不在树里的那些（深层节点会跟着父节点展开）
+      const tops = g.nodes.filter((n) => !allRels.has(this.parentOf(n.rel)));
+      // 整库勾选范围：从顶层往下收全子树；跨库同名目录只归第一个库，仍按各自路径记账
+      const rels = new Set<string>();
+      for (const n of tops.length ? tops : g.nodes) {
+        rels.add(n.rel);
+        for (const d of this.descendants(n.rel)) rels.add(d);
+      }
+      const ids = Array.from(rels);
+      const state = this.scopeGroupState(ids, checked);
+      const head = list.createDiv({
+        cls:
+          "lss-scope-root" +
+          (shownGroups++ ? "" : " is-first") +
+          (state === "all" ? " is-checked" : state === "some" ? " is-partial" : ""),
+        attr: {
+          role: "checkbox",
+          "aria-checked": state === "all" ? "true" : state === "some" ? "mixed" : "false",
+          tabindex: "0",
+          title: state === "all" ? "取消整个书库" : "全选整个书库",
+        },
+      });
+      const box = head.createDiv({ cls: "lss-scope-root-box" });
+      box.setText(state === "all" ? "✓" : state === "some" ? "–" : "");
+      head.createSpan({ cls: "lss-scope-root-name", text: g.name });
+      head.createSpan({
+        cls: "lss-scope-root-count",
+        text: `${g.nodes.length} 类`,
+        attr: { title: "该书库的分类数" },
+      });
+      head.addEventListener("click", () => this.toggleScopeGroup(ids));
+      head.addEventListener("keydown", (e: KeyboardEvent) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        this.toggleScopeGroup(ids);
+      });
+      this.scopeGroupBoxes.push({ head, box, rels: ids });
+      walk(list, tops, 0);
+    }
+
+    if (!list.querySelector(".lss-scope-row")) {
       list.createDiv({
         cls: "lss-hint",
         text: q ? `没有匹配「${this.scopeFilter.trim()}」的目录` : "书库里还没有分类目录",
@@ -495,7 +645,11 @@ export class SearchPane {
 
   /** 目录树的父子索引（只含面板里真显示的目录）；换缓存时一起失效 */
   private treeIndex(): { kids: Map<string, TreeNode[]>; parent: Map<string, string> } {
-    if (!this.scopeNodeCache.length) this.scopeNodeCache = this.plugin.library.scopeNodes();
+    if (!this.scopeNodeCache.length) {
+      const groups = this.scopeGroups();
+      this.scopeGroupsCache = groups;
+      this.scopeNodeCache = groups.reduce<TreeNode[]>((all, g) => all.concat(g.nodes), []);
+    }
     if (this.scopeTree) return this.scopeTree;
     const kids = new Map<string, TreeNode[]>();
     const parent = new Map<string, string>();
@@ -589,6 +743,38 @@ export class SearchPane {
     this.commitScopes(this.collapseScopes(on));
   }
 
+  /** 整个书库的勾选状态：一个都没勾 / 勾了一部分 / 全勾 */
+  private scopeGroupState(rels: string[], on: Set<string>): "none" | "some" | "all" {
+    const hits = rels.reduce((n, r) => n + (on.has(r) ? 1 : 0), 0);
+    if (!hits) return "none";
+    return hits === rels.length ? "all" : "some";
+  }
+
+  /** 点书库头：没全勾就整库选上，已经全勾就整库取消 */
+  private toggleScopeGroup(rels: string[]) {
+    if (!rels.length) return;
+    const on = this.checkedSet();
+    const all = rels.every((r) => on.has(r));
+    for (const r of rels) {
+      if (all) on.delete(r);
+      else on.add(r);
+    }
+    // 子目录变了，逐层向上回卷父目录（跨库同名路径可能共用父节点）
+    const { kids, parent } = this.treeIndex();
+    const seen = new Set<string>();
+    for (const r of rels) {
+      let a = parent.get(r) ?? "";
+      while (a && !seen.has(a)) {
+        seen.add(a);
+        const ks = kids.get(a) ?? [];
+        if (ks.length && ks.every((k) => on.has(k.rel))) on.add(a);
+        else on.delete(a);
+        a = parent.get(a) ?? "";
+      }
+    }
+    this.commitScopes(this.collapseScopes(on));
+  }
+
   private syncScopePanel() {
     const on = this.checkedSet();
     for (const [rel, { row, box }] of this.scopeRows) {
@@ -596,6 +782,15 @@ export class SearchPane {
       row.toggleClass("is-checked", checked);
       row.setAttr("aria-checked", checked ? "true" : "false");
       box.setText(checked ? "✓" : "");
+    }
+    // 单条目录勾选后，书库头也要跟着变成半选 / 全选 / 未选
+    for (const { head, box, rels } of this.scopeGroupBoxes) {
+      const state = this.scopeGroupState(rels, on);
+      head.toggleClass("is-checked", state === "all");
+      head.toggleClass("is-partial", state === "some");
+      head.setAttr("aria-checked", state === "all" ? "true" : state === "some" ? "mixed" : "false");
+      head.setAttr("title", state === "all" ? "取消整个书库" : "全选整个书库");
+      box.setText(state === "all" ? "✓" : state === "some" ? "–" : "");
     }
   }
 
@@ -636,18 +831,22 @@ export class SearchPane {
     }
 
     const books = this.books();
+    // 索引没建好、或关键词只有一个字（没有相邻片段可用）时，退回原来的全库扫描。
+    // 有候选时只对这些书读正文，snippet / 小节定位仍走同一套逻辑。
+    const candidate = this.plugin.searchIndex?.candidates(q, books) ?? null;
+    const scan = candidate ? books.filter((b) => candidate.has(b.path)) : books;
     this.results = null;
     this.listEl.empty();
     this.fixedEl?.empty();
     this.listEl.createDiv({
       cls: "lss-hint",
-      text: `正在检索「${q}」…（${books.length} 篇）`,
+      text: `正在检索「${q}」…（${scan.length} 篇${candidate ? "候选" : ""}）`,
     });
     this.progressEl?.removeClass("lsr-hidden");
     if (this.progressFill) this.progressFill.style.removeProperty("width");
-    this.progressLabel?.setText(`0 / ${books.length}（0%）`);
+    this.progressLabel?.setText(`0 / ${scan.length}（0%）`);
 
-    const hits = await fullTextSearch(q, books, (b) => this.plugin.library.read(b), {
+    const hits = await fullTextSearch(q, scan, (b) => this.plugin.library.read(b), {
       limit: 2000,
       cancelled: () => token !== this.token,
       onProgress: (done, total) => {
@@ -779,7 +978,7 @@ export class SearchPane {
 
     for (const h of slice) {
       const row = box.createDiv({ cls: "lss-hit" });
-      row.createDiv({ cls: "lss-hit-title", text: h.book.title });
+      appendHit(row.createDiv({ cls: "lss-hit-title" }), h.book.title, q);
 
       const meta = row.createDiv({ cls: "lss-hit-meta" });
       meta.createSpan({ text: h.book.cat });

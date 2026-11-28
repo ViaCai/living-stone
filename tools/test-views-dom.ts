@@ -23,6 +23,8 @@ import { coverLink, plainPreview } from "../src/cover";
 import { crc32, zipStore } from "../src/zip";
 import { deliverFiles, packZip, safeName } from "../src/share";
 import { OnboardingModal, onboardingSeenBefore } from "../src/onboarding";
+import { MemorySearchIndexStore, SearchIndex } from "../src/search-index";
+import type { SearchIndexStatus } from "../src/search-index";
 
 declare const document: any;
 declare const window: any;
@@ -310,7 +312,11 @@ async function testRootNamesAndOrder() {
     (tab.containerEl.querySelector(".ls-roots-meta")?.textContent || "").includes("主库") &&
       (tab.containerEl.querySelector(".ls-roots-meta")?.textContent || "").includes("篇")
   );
-  check("重建索引收进卡片头", !!tab.containerEl.querySelector(".ls-roots-head .ls-card-btn"));
+  check(
+    "索引更新按钮收进「搜索」分组",
+    !!tab.containerEl.querySelector(".ls-index-head .ls-index-update"),
+    tab.containerEl.querySelector(".ls-index-head")?.textContent || ""
+  );
   check(
     "添加书库是独立区块",
     (tab.containerEl.querySelector(".ls-roots-add-title")?.textContent || "").includes("添加书库")
@@ -435,6 +441,373 @@ async function testRootGroups() {
   await v4.onOpen();
   const g4 = Array.from(v4.contentEl.querySelectorAll(".lsb-lib")) as any[];
   check("用户全部折叠后重载保持折叠", g4.length === 2 && g4.every((g) => g.nextElementSibling.classList.contains("lsb-hidden")));
+
+  // 书名筛选结果：按书库 → 分类分组，每层都能收起，且不再截断前 300 篇
+  view.libFilter = ".md";
+  view.render();
+  const fRoots = Array.from(view.contentEl.querySelectorAll(".lsb-filter-root")) as any[];
+  const fRootNames = fRoots.map((r) => r.querySelector(".lsb-dir-name")?.textContent).join("|");
+  check("筛选结果按书库顺序分组", fRoots.length === 2 && fRootNames === "主库|副库", fRootNames);
+  const fCats = Array.from(view.contentEl.querySelectorAll(".lsb-filter-cat")) as any[];
+  const fCatNames = fCats.map((c) => c.querySelector(".lsb-dir-name")?.textContent).join("|");
+  check("筛选结果按分类分组", fCatNames === "01 圣经|02 书报|03 文学", fCatNames);
+  check(
+    "筛选结果列出全部命中",
+    view.contentEl.querySelectorAll(".lsb-filter-book").length === 3,
+    String(view.contentEl.querySelectorAll(".lsb-filter-book").length)
+  );
+  fCats[0].click();
+  check("分类可收起", fCats[0].nextElementSibling.classList.contains("lsb-hidden"));
+  fCats[0].click();
+  check("分类可展开", !fCats[0].nextElementSibling.classList.contains("lsb-hidden"));
+  fRoots[1].click();
+  check(
+    "书库分组可收起且不影响另一库",
+    fRoots[1].nextElementSibling.classList.contains("lsb-hidden") &&
+      !fRoots[0].nextElementSibling.classList.contains("lsb-hidden")
+  );
+}
+
+// ============================================================ 1b-3b. 筛选命中很多时分批渲染
+async function testFlatFilterPaging() {
+  const paths: string[] = [];
+  for (let i = 0; i < 260; i++) {
+    const root = i < 130 ? "书库" : "另一个库";
+    // 一个大类吃掉大半命中：收起它之后，别挡住别的类
+    const cat = i < 170 ? "01 分类" : "02 分类";
+    const title = i < 200 ? `命中 ${i}` : `书 ${i}`;
+    paths.push(`${root}/${cat}/${title}.md`);
+  }
+  const { plugin } = mkIgnorePlugin(paths, {
+    dataRoots: ["书库", "另一个库"],
+    dataRootNames: ["主库", "副库"],
+  });
+  const view: any = new LibrarySidebarView({ app: plugin.app } as any, plugin);
+  document.body.appendChild(view.contentEl);
+  await view.onOpen();
+
+  const input = view.contentEl.querySelector(".lsb-filter-input") as any;
+  const rows = () => view.contentEl.querySelectorAll(".lsb-filter-book").length;
+  const cats = () => Array.from(view.contentEl.querySelectorAll(".lsb-filter-cat")) as any[];
+  const headText = () => view.contentEl.querySelector(".lsb-flat-head")?.textContent || "";
+  input.value = "命中";
+  input.dispatchEvent(new window.Event("input"));
+  check("所有分类默认展开", cats().length === 3 && rows() === 60, String(rows()));
+  check("总数与分类数一眼可见", /找到 200 篇 · 3 类/.test(headText()), headText());
+  const first = cats()[0];
+  const second = cats()[1];
+  const third = cats()[2];
+  const marks = () => Array.from(view.contentEl.querySelectorAll(".ls-hit")) as any[];
+  check(
+    "命中的关键词被高亮标出",
+    marks().length === rows() && marks().every((m) => m.textContent === "命中"),
+    `marks=${marks().length} rows=${rows()}`
+  );
+  check("每组先画前 20 本", first.nextElementSibling.querySelectorAll(".lsb-filter-book").length === 20);
+  check(
+    "组末可继续加载本类",
+    (first.nextElementSibling.querySelector(".lsb-more")?.textContent || "").includes("剩余 110 本"),
+    first.nextElementSibling.querySelector(".lsb-more")?.textContent
+  );
+
+  // 收起大组只清掉它自己的书行，其他组的书仍然直接可见
+  first.click();
+  check("收起大组清掉它自己的书行", rows() === 40, String(rows()));
+  check(
+    "其他组仍直接显示",
+    second.nextElementSibling.querySelectorAll(".lsb-filter-book").length === 20 &&
+      third.nextElementSibling.querySelectorAll(".lsb-filter-book").length === 20 &&
+      !second.nextElementSibling.classList.contains("lsb-hidden")
+  );
+  (second.nextElementSibling.querySelector(".lsb-more") as any).click();
+  check("加载本类不影响别组", second.nextElementSibling.querySelectorAll(".lsb-filter-book").length === 40 && rows() === 60, String(rows()));
+
+  // 再展开大组，它按自己的加载量重建
+  first.click();
+  check("重新展开仍从 20 本开始", first.nextElementSibling.querySelectorAll(".lsb-filter-book").length === 20 && rows() === 80, String(rows()));
+  (first.nextElementSibling.querySelector(".lsb-more") as any).click();
+  check("本类继续显示追加到 40 本", first.nextElementSibling.querySelectorAll(".lsb-filter-book").length === 40 && rows() === 100, String(rows()));
+  check("小类不受影响", third.nextElementSibling.querySelectorAll(".lsb-filter-book").length === 20);
+
+  // 换词后各类的加载量重置
+  input.value = "命中 25";
+  input.dispatchEvent(new window.Event("input"));
+  check("换词后回到每组 20 本", rows() === 1 && /找到 1 篇 · 1 类/.test(headText()), headText());
+  check(
+    "多个关键词分别高亮",
+    marks().length === 2 && marks().map((m) => m.textContent).join("|") === "命中|25",
+    marks().map((m) => m.textContent).join("|")
+  );
+  view.contentEl.remove();
+}
+
+// ============================================================ 1b-3b. 更多菜单：定位与删除
+async function testDeleteAndReveal() {
+  const paths = ["书库/分类/甲.md", "书库/分类/乙.md", "书库/其他/丙.md"];
+  const { plugin } = mkIgnorePlugin(paths);
+  const files: any[] = plugin.app.vault.getFiles();
+  plugin.app.vault.getAbstractFileByPath = (p: string) =>
+    files.find((f) => f.path === p) ?? null;
+  const trashed: string[] = [];
+  plugin.app.vault.trash = async (f: any) => {
+    trashed.push(f.path);
+  };
+  // 文件列表内部条目：展开父目录 + 给目标行加闪一下的类；定位绝不能打开文件
+  const expanded: string[] = [];
+  const targetEl = document.createElement("div");
+  document.body.appendChild(targetEl);
+  const targetItem: any = {
+    selfEl: targetEl,
+    parent: {
+      setCollapsed: (v: boolean) => {
+        if (!v) expanded.push("书库/分类");
+      },
+    },
+  };
+  plugin.app.workspace.getLeavesOfType = (type: string) =>
+    type === "file-explorer"
+      ? [{ view: { fileItems: { "书库/分类/甲.md": targetItem } }, containerEl: document.createElement("div") }]
+      : [];
+  let opened = "";
+  plugin.app.workspace.openLinkText = (p: string) => {
+    opened = p;
+  };
+  const view: any = new LibrarySidebarView({ app: plugin.app } as any, plugin);
+  document.body.appendChild(view.contentEl);
+  await view.onOpen();
+
+  const anchor = document.createElement("button");
+  document.body.appendChild(anchor);
+  const clickItem = (pop: any, label: string) => {
+    const item = (Array.from(pop.querySelectorAll(".ls-pop-item")) as any[]).find((i: any) =>
+      (i.textContent || "").includes(label)
+    );
+    check(`菜单里有「${label}」`, !!item, pop?.textContent);
+    item?.click();
+  };
+  const openBook = () => {
+    (view as any).openBookMenu(
+      anchor,
+      plugin.library.books.find((b: any) => b.path === "书库/分类/甲.md")
+    );
+    return document.querySelector(".ls-pop") as any;
+  };
+
+  let pop = openBook();
+  check(
+    "书行菜单同时提供定位与删除",
+    (pop?.textContent || "").includes("在文件列表中定位") &&
+      (pop?.textContent || "").includes("删除这本书"),
+    pop?.textContent
+  );
+  const bookLabels = Array.from(pop.querySelectorAll(".ls-pop-item")).map((i: any) => i.textContent || "");
+  check("删除是书行菜单的最后一项", bookLabels[bookLabels.length - 1].includes("删除这本书"), bookLabels.join("|"));
+  clickItem(pop, "在文件列表中定位");
+  check(
+    "定位到文件列表对应文件（展开父目录并高亮）",
+    expanded.join(",") === "书库/分类" && targetEl.classList.contains("ls-reveal-flash"),
+    `${expanded.join(",")} / ${targetEl.className}`
+  );
+  check("定位不会打开文件正文", opened === "", opened);
+
+  pop = openBook();
+  clickItem(pop, "删除这本书");
+  check("删除前弹出二次确认", !!document.querySelector(".ls-confirm-title"));
+  check(
+    "确认文案说明数量与恢复方式",
+    (document.querySelector(".ls-confirm-msg")?.textContent || "").includes("回收站"),
+    document.querySelector(".ls-confirm-msg")?.textContent
+  );
+  (Array.from(document.querySelectorAll(".ls-confirm-btn")) as any[]).find(
+    (b: any) => b.textContent === "取消"
+  )?.click();
+  await waitUntil(() => !document.querySelector(".ls-confirm-title"));
+  check("取消后没有删除文件", trashed.length === 0, trashed.join(","));
+
+  pop = openBook();
+  clickItem(pop, "删除这本书");
+  (document.querySelector(".ls-confirm-btn.mod-warning") as any)?.click();
+  await waitUntil(() => trashed.length === 1);
+  check("确认后把书移入回收站", trashed[0] === "书库/分类/甲.md", trashed.join(","));
+
+  const node = plugin.library.buildTree().children.find((n) => n.name === "分类");
+  (view as any).openDirMenu(anchor, node);
+  pop = document.querySelector(".ls-pop") as any;
+  check(
+    "分类菜单提供定位与整类删除",
+    (pop?.textContent || "").includes("删除整个分类") &&
+      (pop?.textContent || "").includes("在文件列表中定位"),
+    pop?.textContent
+  );
+  const dirLabels = Array.from(pop.querySelectorAll(".ls-pop-item")).map((i: any) => i.textContent || "");
+  check("删除是分类菜单的最后一项", dirLabels[dirLabels.length - 1].includes("删除整个分类"), dirLabels.join("|"));
+  clickItem(pop, "删除整个分类");
+  check("整类删除也要二次确认", !!document.querySelector(".ls-confirm-msg"));
+  (document.querySelector(".ls-confirm-btn.mod-warning") as any)?.click();
+  await waitUntil(() => trashed.length === 3);
+  check("整类删除覆盖该类所有书", trashed.join(",").includes("书库/分类/乙.md"), trashed.join(","));
+
+  view.contentEl.remove();
+  anchor.remove();
+  targetEl.remove();
+}
+
+// ============================================================ 1b-3c. 定位时标出目标并从长列表里滚到可见处
+function testRevealScrollAndFolder() {
+  const { plugin } = mkIgnorePlugin(["书库/分类/甲.md", "书库/分类/乙.md"], {}, ["书库/分类"]);
+  plugin.app.vault.getAbstractFileByPath = (p: string) =>
+    ["书库/分类/甲.md", "书库/分类/乙.md", "书库/分类"].includes(p) ? { path: p } : null;
+
+  const scroller = document.createElement("div");
+  scroller.style.overflowY = "auto";
+  Object.defineProperty(scroller, "clientHeight", { value: 300, configurable: true });
+  scroller.getBoundingClientRect = () =>
+    ({ top: 0, bottom: 300, left: 0, right: 100, height: 300, width: 100 } as DOMRect);
+  document.body.appendChild(scroller);
+  const inner = document.createElement("div");
+  inner.style.minHeight = "4000px";
+  scroller.appendChild(inner);
+  const fileEl = document.createElement("div");
+  fileEl.getBoundingClientRect = () =>
+    ({ top: 1800, bottom: 1822, left: 0, right: 100, height: 22, width: 100 } as DOMRect);
+  inner.appendChild(fileEl);
+  const folderEl = document.createElement("div");
+  folderEl.getBoundingClientRect = () =>
+    ({ top: 3000, bottom: 3022, left: 0, right: 100, height: 22, width: 100 } as DOMRect);
+  inner.appendChild(folderEl);
+
+  const fileItem: any = {
+    selfEl: fileEl,
+    parent: { selfEl: folderEl, setCollapsed: () => {}, parent: null },
+  };
+  const folderItem: any = { selfEl: folderEl, setCollapsed: () => {}, parent: null };
+  const explorerEl = document.createElement("div");
+  const revealed: string[] = [];
+  const focused: string[] = [];
+  plugin.app.workspace.getLeavesOfType = (type: string) =>
+    type === "file-explorer"
+      ? [
+          {
+            view: {
+              fileItems: { "书库/分类/甲.md": fileItem, "书库/分类": folderItem },
+              containerEl: explorerEl,
+              revealInFolder: (f: any) => revealed.push(f.path),
+              tree: {
+                setFocusedItem: (it: any, scroll: boolean) =>
+                  focused.push(`${it === fileItem ? "file" : "folder"}:${scroll}`),
+              },
+            },
+            containerEl: explorerEl,
+          },
+        ]
+      : [];
+
+  const view: any = new LibrarySidebarView({ app: plugin.app } as any, plugin);
+  document.body.appendChild(view.contentEl);
+
+  // 直接调私有方法，避开 rAF 重试造成的异步交错
+  (view as any).revealInFiles("书库/分类/甲.md", "甲");
+  check("定位把目标文件标出", fileEl.classList.contains("ls-reveal-flash"));
+  check("定位把父文件夹也标出", folderEl.classList.contains("ls-reveal-parent"));
+  check("长列表里把目标文件滚到中央", scroller.scrollTop === 1661, String(scroller.scrollTop));
+  check("先用文件列表自带的 reveal 展开目标", revealed.join(",") === "书库/分类/甲.md", revealed.join(","));
+  check("聚焦目标时要求滚动进视野", focused.join(",") === "file:true", focused.join(","));
+
+  scroller.scrollTop = 0;
+  (view as any).revealInFiles("书库/分类", "分类", true);
+  check("定位文件夹时文件夹是主标记", folderEl.classList.contains("ls-reveal-flash"));
+  check("切到文件夹后不再留父级标记", !folderEl.classList.contains("ls-reveal-parent"));
+  check("文件夹定位也滚到可见处", scroller.scrollTop === 2861, String(scroller.scrollTop));
+  check("文件夹也走内置 reveal", revealed.join(",") === "书库/分类/甲.md,书库/分类", revealed.join(","));
+
+  // 目标还没被虚拟列表渲染出来时，也必须先把容器滚到估算位置
+  scroller.scrollTop = 0;
+  const detachedEl = document.createElement("div");
+  const detachedItem: any = { selfEl: detachedEl, parent: null };
+  plugin.app.workspace.getLeavesOfType = (type: string) =>
+    type === "file-explorer"
+      ? [
+          {
+            view: {
+              fileItems: {
+                "书库/分类/甲.md": fileItem,
+                "书库/分类": folderItem,
+                "书库/分类/乙.md": detachedItem,
+              },
+              containerEl: scroller,
+            },
+            containerEl: explorerEl,
+          },
+        ]
+      : [];
+  (view as any).revealInFiles("书库/分类/乙.md", "乙");
+  check("目标未渲染时先估算滚动", scroller.scrollTop === 3850, String(scroller.scrollTop));
+
+  view.contentEl.remove();
+  scroller.remove();
+}
+
+// ============================================================ 1b-3d. 连续定位：旧重试不能挤走新目标
+async function testRevealConsecutive() {
+  const paths = ["书库/分类/A.md", "书库/分类/B.md"];
+  const { plugin } = mkIgnorePlugin(paths);
+  plugin.app.vault.getAbstractFileByPath = (p: string) =>
+    paths.includes(p) ? { path: p } : null;
+
+  const scroller = document.createElement("div");
+  scroller.style.overflowY = "auto";
+  Object.defineProperty(scroller, "clientHeight", { value: 300, configurable: true });
+  scroller.getBoundingClientRect = () =>
+    ({ top: 0, bottom: 300, left: 0, right: 100, height: 300, width: 100 } as DOMRect);
+  document.body.appendChild(scroller);
+  const inner = document.createElement("div");
+  inner.style.minHeight = "4000px";
+  scroller.appendChild(inner);
+  // rect 随 scrollTop 变化，贴近真实浏览器
+  const elA = document.createElement("div");
+  elA.getBoundingClientRect = () => {
+    const top = 1000 - scroller.scrollTop;
+    return { top, bottom: top + 22, left: 0, right: 100, height: 22, width: 100 } as DOMRect;
+  };
+  inner.appendChild(elA);
+  const elB = document.createElement("div");
+  elB.getBoundingClientRect = () => {
+    const top = 3000 - scroller.scrollTop;
+    return { top, bottom: top + 22, left: 0, right: 100, height: 22, width: 100 } as DOMRect;
+  };
+  inner.appendChild(elB);
+  plugin.app.workspace.getLeavesOfType = (type: string) =>
+    type === "file-explorer"
+      ? [
+          {
+            view: {
+              fileItems: {
+                [paths[0]]: { selfEl: elA, parent: null },
+                [paths[1]]: { selfEl: elB, parent: null },
+              },
+              containerEl: scroller,
+            },
+            containerEl: scroller,
+          },
+        ]
+      : [];
+
+  const view: any = new LibrarySidebarView({ app: plugin.app } as any, plugin);
+  document.body.appendChild(view.contentEl);
+
+  (view as any).revealInFiles(paths[0], "A");
+  check("第一次定位到 A", scroller.scrollTop === 861, String(scroller.scrollTop));
+  (view as any).revealInFiles(paths[1], "B");
+  check("第二次定位到 B", scroller.scrollTop === 2861, String(scroller.scrollTop));
+
+  // 上一轮还有 80/220/500ms 的重试在排队，不能让它们把视图滚回 A
+  await new Promise((r) => setTimeout(r, 650));
+  check("旧重试不会把新目标挤走", scroller.scrollTop === 2861, String(scroller.scrollTop));
+  check("新目标保持标记", elB.classList.contains("ls-reveal-flash"));
+  check("旧目标标记已清掉", !elA.classList.contains("ls-reveal-flash"));
+
+  view.contentEl.remove();
+  scroller.remove();
 }
 
 // ============================================================ 1b-4. 书库路径输入自动补全
@@ -781,6 +1154,99 @@ async function testScopes() {
   check("面板卸载时不会把浮窗留在 body 上", !pop());
   document.body.removeChild(anchor);
   host.remove();
+}
+
+async function testScopeGroups() {
+  const paths = [
+    "书库/01 圣经/创世记.md",
+    "书库/01 圣经/诗篇.md",
+    "书库/02 诗歌/颂歌.md",
+    "另一个库/01 闪念/随笔.md",
+    "另一个库/02 教程/入门.md",
+  ];
+  const lib = new Library(mkApp(paths) as any);
+  lib.build(["书库", "另一个库"]);
+  const plugin: any = {
+    settings: mkSettings({ dataRoots: ["书库", "另一个库"], dataRootNames: ["主库", "副库"] }),
+    library: lib,
+    saveSettings: async () => {},
+    openInNewTab: () => {},
+  };
+  (lib as any).read = async () => "";
+
+  const view: any = new SearchPane(plugin);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  view.mount(host);
+  const anchor = document.createElement("button");
+  document.body.appendChild(anchor);
+  view.bindScopeButton(anchor);
+  view.toggleScopePanel(anchor);
+
+  const pop = () => document.querySelector(".lss-scope-pop") as any;
+  const heads = () => Array.from(pop().querySelectorAll(".lss-scope-root")) as any[];
+  const headNames = () => heads().map((h) => h.querySelector(".lss-scope-root-name")?.textContent).join("|");
+  check("范围浮窗按书库顺序分组", heads().length === 2 && headNames() === "主库|副库", headNames());
+  check(
+    "书库之间有分割线（首组不加线）",
+    heads()[0].classList.contains("is-first") && !heads()[1].classList.contains("is-first")
+  );
+  const rowNames = () =>
+    (Array.from(pop().querySelectorAll(".lss-scope-row")) as any[])
+      .map((r) => r.querySelector(".lss-scope-name")?.textContent)
+      .join("|");
+  check(
+    "一级目录按书库顺序排列",
+    rowNames() === "01 圣经|02 诗歌|01 闪念|02 教程",
+    rowNames()
+  );
+
+  // 书库头的三态全选框：一点整库选上，再点整库取消
+  const headBox = (i: number) => heads()[i].querySelector(".lss-scope-root-box") as any;
+  const scopeRows = () => Array.from(pop().querySelectorAll(".lss-scope-row")) as any[];
+  check("每个书库头都有全选框", !!headBox(0) && !!headBox(1));
+  check(
+    "初始都是未选",
+    headBox(0).textContent === "" && heads()[0].getAttribute("aria-checked") === "false"
+  );
+  (heads()[0] as any).click();
+  check("点书库头全选该书库", headBox(0).textContent === "✓" && heads()[0].getAttribute("aria-checked") === "true");
+  check(
+    "全选只影响该书库",
+    scopeRows().slice(0, 2).every((r) => r.classList.contains("is-checked")) &&
+      scopeRows().slice(2).every((r) => !r.classList.contains("is-checked")),
+    scopeRows().map((r) => r.classList.contains("is-checked")).join("|")
+  );
+  check(
+    "设置里只留最上层范围",
+    plugin.settings.searchScopes.join("|") === "01 圣经|02 诗歌",
+    plugin.settings.searchScopes.join("|")
+  );
+  (scopeRows()[0] as any).click();
+  check(
+    "取消一个分类后书库头变半选",
+    headBox(0).textContent === "–" && heads()[0].getAttribute("aria-checked") === "mixed"
+  );
+  (heads()[0] as any).click();
+  check("半选时点书库头补齐全库", headBox(0).textContent === "✓" && heads()[0].getAttribute("aria-checked") === "true");
+  (heads()[0] as any).click();
+  check(
+    "全选后再点取消整个书库",
+    headBox(0).textContent === "" &&
+      heads()[0].getAttribute("aria-checked") === "false" &&
+      plugin.settings.searchScopes.length === 0,
+    plugin.settings.searchScopes.join("|")
+  );
+
+  const filter = pop().querySelector(".lss-scope-filter") as any;
+  filter.value = "闪念";
+  filter.dispatchEvent(new window.Event("input"));
+  check("筛选时只留下命中的书库", heads().length === 1 && headNames() === "副库", headNames());
+  check("筛选仍能展开显示命中目录", rowNames() === "01 闪念", rowNames());
+
+  view.closeScopePanel();
+  host.remove();
+  anchor.remove();
 }
 
 // ============================================================ 1c-2. 左侧栏的两个子分页
@@ -1421,6 +1887,58 @@ async function testEmptyDirs() {
     (r: any) => (r.querySelector(".lsb-dir-name")?.textContent || "") === "空目录"
   );
   check("恢复后空文件夹重新出现", !!backRow);
+
+  // 空文件夹也能删除：菜单里隐藏在前、删除在最后，确认后移入回收站
+  const folderPath = "书库/05 领域/空目录";
+  ui.app.vault.getAbstractFileByPath = (p: string) =>
+    ui.app.vault.getAllLoadedFiles().find((f: any) => f.path === p) ?? null;
+  const trashedDirs: string[] = [];
+  ui.app.vault.trash = async (f: any) => {
+    trashedDirs.push(f.path);
+  };
+  const liveRow = (Array.from(view.contentEl.querySelectorAll(".lsb-dir")) as any[]).find(
+    (r: any) => (r.querySelector(".lsb-dir-name")?.textContent || "") === "空目录"
+  );
+  liveRow.querySelector(".lsb-dir-more").click();
+  const delMenu = document.querySelector(".ls-pop") as any;
+  const delLabels = Array.from(delMenu.querySelectorAll(".ls-pop-item")).map((i: any) => i.textContent || "");
+  check(
+    "空文件夹菜单提供定位与删除，且删除在最后",
+    delLabels.length === 3 &&
+      delLabels[0].includes("在文件列表中定位") &&
+      delLabels[1].includes("隐藏") &&
+      delLabels[delLabels.length - 1].includes("删除这个空文件夹"),
+    delLabels.join("|")
+  );
+
+  // 空文件夹也能跳到文件列表里的文件夹本身
+  const revealedFolderEl = document.createElement("div");
+  document.body.appendChild(revealedFolderEl);
+  ui.app.workspace.getLeavesOfType = (type: string) =>
+    type === "file-explorer"
+      ? [
+          {
+            view: {
+              fileItems: { [folderPath]: { selfEl: revealedFolderEl, parent: null } },
+              containerEl: document.createElement("div"),
+            },
+          },
+        ]
+      : [];
+  (Array.from(delMenu.querySelectorAll(".ls-pop-item")).find((i: any) =>
+    (i.textContent || "").includes("在文件列表中定位")
+  ) as any).click();
+  check("空文件夹定位到文件夹本身", revealedFolderEl.classList.contains("ls-reveal-flash"));
+
+  liveRow.querySelector(".lsb-dir-more").click();
+  const delMenu2 = document.querySelector(".ls-pop") as any;
+  (Array.from(delMenu2.querySelectorAll(".ls-pop-item")).find((i: any) =>
+    (i.textContent || "").includes("删除这个空文件夹")
+  ) as any).click();
+  check("删除空文件夹前二次确认", !!document.querySelector(".ls-confirm-title"));
+  (document.querySelector(".ls-confirm-btn.mod-warning") as any)?.click();
+  await waitUntil(() => trashedDirs.length === 1);
+  check("空文件夹进入回收站", trashedDirs[0] === folderPath, trashedDirs.join(","));
 }
 
 // ============================================================ 1e4. 书库根下的散书
@@ -1456,6 +1974,28 @@ async function testRootLevelBooks() {
 // ============================================================ 1e5. 侧栏书库设置
 async function testLibPanel() {
   const ui = mkIgnorePlugin(PATHS);
+  const idxStatus: SearchIndexStatus = {
+    state: "ready",
+    done: 3,
+    total: 3,
+    docs: 3,
+    bytes: 256 * 1024,
+    builtAt: new Date(2026, 10, 28, 8, 10).getTime(),
+  };
+  ui.plugin.searchIndex = {
+    subscribe: (fn: (s: SearchIndexStatus) => void) => {
+      fn(idxStatus);
+      return () => {};
+    },
+    getStatus: () => idxStatus,
+  };
+  const idxCalls: string[] = [];
+  ui.plugin.updateIndex = async () => {
+    idxCalls.push("inc");
+  };
+  ui.plugin.rebuildIndex = async () => {
+    idxCalls.push("full");
+  };
   const view: any = new LibrarySidebarView({ app: ui.app } as any, ui.plugin);
   ui.attach(view);
   (document.body as any).appendChild(view.contentEl);
@@ -1473,6 +2013,24 @@ async function testLibPanel() {
   check("浮窗按齿轮位置 fixed 定位", !!panel()?.style.left && !!panel()?.style.top, `${panel()?.style.left}/${panel()?.style.top}`);
   check("面板列出当前书库", panel().querySelectorAll(".lsb-libpanel-row").length === 1);
   check("面板有完整设置入口", (panel().textContent || "").includes("完整设置"));
+  check("面板里有正文索引入口", (panel().textContent || "").includes("正文检索索引"));
+  check(
+    "面板显示索引已就绪与体积",
+    /已就绪：3 篇，约 256 KB/.test(panel().querySelector(".lsb-libpanel-index-state")?.textContent || ""),
+    panel().querySelector(".lsb-libpanel-index-state")?.textContent
+  );
+  const idxButtons = () => Array.from(panel().querySelectorAll(".lsb-libpanel-index-btn")) as any[];
+  check(
+    "面板提供增量更新与全部重建",
+    idxButtons().length === 2 &&
+      idxButtons()[0].textContent.includes("增量更新") &&
+      idxButtons()[1].textContent.includes("全部重建")
+  );
+  idxButtons()[0].click();
+  await Promise.resolve();
+  idxButtons()[1].click();
+  await Promise.resolve();
+  check("面板里的两种索引操作各自可用", idxCalls.join(",") === "inc,full", idxCalls.join(","));
   check("第一个书库不能上移", panel().querySelector(".lsb-libpanel-btn").disabled === true);
 
   // 路径补全：聚焦即列出库内目录，输入即过滤，选中填进输入框
@@ -2207,10 +2765,14 @@ async function testLayoutSettings() {
 function testToolbarCss() {
   const css = fs.readFileSync("styles.css", "utf8").split("\r\n").join("\n");
 
+  // 取某条选择器所在的规则块；多个选择器共用一块时（a, b { ... }）也能取到声明
   const ruleOf = (sel: string) => {
-    const start = css.indexOf(sel + " {");
+    let start = css.indexOf(sel + " {");
+    if (start < 0) start = css.indexOf(sel);
     if (start < 0) return "";
-    return css.slice(start, css.indexOf("}", start) + 1);
+    const open = css.indexOf("{", start);
+    if (open < 0) return "";
+    return css.slice(open, css.indexOf("}", open) + 1);
   };
   const brief = (t: string) => t.slice(0, 110);
 
@@ -2251,6 +2813,52 @@ function testToolbarCss() {
   }
   check("书名任何断点都不隐藏", !hidden);
   check("没有残留的 460px 强制压缩档", !css.includes("max-width: 460px"));
+
+  // 滑轨纲目：底板贴在横线上沿、与横线同宽；只留一点点透明，太透会和正文叠在一起看不清
+  const railLabel = ruleOf(".lsr-rail-label");
+  const railLine = ruleOf(".lsr-rail-line");
+  const railPlate = ruleOf(".lsr-rail-label::before");
+  check(
+    "底板与横线同宽、右端对齐",
+    railLabel.includes("width: var(--rail-w, 140px);") &&
+      railLabel.includes("right: 2px;") &&
+      railLine.includes("width: var(--rail-w, 140px);") &&
+      railLine.includes("right: 2px;"),
+    brief(railLabel) + brief(railLine)
+  );
+  const plateOpacity = Number.parseFloat((railPlate.match(/opacity:\s*([\d.]+);/) ?? [])[1] ?? "0");
+  check(
+    "底板是单独一层、只轻微透明（≥80% 不透明）",
+    railPlate.includes("background: var(--background-primary);") &&
+      plateOpacity >= 0.8 &&
+      !railLabel.includes("background: var(--background-primary);"),
+    brief(railPlate)
+  );
+  check(
+    "底板下沿贴住横线上沿（横线 top 5px + 2px 高 = 7px）",
+    railLine.includes("top: 5px;") &&
+      railLine.includes("height: 2px;") &&
+      railLabel.includes("bottom: 7px;"),
+    brief(railLabel) + brief(railLine)
+  );
+  check(
+    "底板不再用边框/阴影",
+    !railLabel.includes("border: 1px solid") && !railLabel.includes("box-shadow"),
+    brief(railLabel)
+  );
+  check(
+    "翻到横线下方的底板贴着下沿",
+    (() => {
+      const below = ruleOf(".lsr-rail-dot.label-below .lsr-rail-label");
+      return below.includes("top: 7px;") && below.includes("bottom: auto;");
+    })(),
+    brief(ruleOf(".lsr-rail-dot.label-below .lsr-rail-label"))
+  );
+  check(
+    "路过的圆点也把纲目显示出来",
+    ruleOf(".lsr-rail-dot.is-near .lsr-rail-label").includes("opacity: 1;"),
+    brief(ruleOf(".lsr-rail-dot.is-near .lsr-rail-label"))
+  );
 }
 
 // ============================================================ 2. 检索分页与排序
@@ -2359,6 +2967,40 @@ async function testSearch() {
   check("点「书库序」后排序生效", view.sort === "lib");
 }
 
+
+// ============================================================ 2a-2. 检索结果的文件名也高亮
+function testSearchTitleHighlight() {
+  const library = mkLibrary(["书库/分类/神爱篇.md", "书库/分类/其他.md"]);
+  const plugin: any = {
+    settings: mkSettings(),
+    library,
+    saveSettings: async () => {},
+    openInNewTab: () => {},
+  };
+  const view: any = new SearchPane(plugin);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  view.mount(host);
+
+  view.query = "神爱";
+  view.results = [
+    {
+      book: library.books.find((b: any) => b.title === "神爱篇"),
+      snippet: "",
+      ranges: [],
+      count: 1,
+      offset: 0,
+      matchStart: 0,
+      matchLength: 2,
+    },
+  ];
+  view.renderResults();
+  const title = view.listEl.querySelector(".lss-hit-title") as any;
+  const marks = Array.from(title.querySelectorAll("mark.ls-hit")).map((m: any) => m.textContent);
+  check("检索结果标题按关键词高亮文件名", marks.join("|") === "神爱", marks.join("|"));
+  check("高亮后文件名文字完整", title.textContent === "神爱篇", title.textContent);
+  host.remove();
+}
 
 // ============================================================ 2b. 多关键词（空格分词）
 async function testMultiKeyword() {
@@ -2475,6 +3117,215 @@ async function testSearchRestart() {
   view.onQueryChange("");
   check("清空关键词后结果清空", view.results === null);
   check("清空关键词后显示引导文案", (view.listEl.textContent || "").includes("输入关键词"));
+}
+
+// ============================================================ 2c-2. 设置页显示索引进度
+async function testSettingsIndexStatus() {
+  const plugin: any = mkIgnorePlugin(PATHS).plugin;
+  const status: SearchIndexStatus = {
+    state: "ready",
+    done: 3,
+    total: 3,
+    docs: 3,
+    bytes: 2 * 1024 * 1024,
+    builtAt: new Date(2026, 10, 28, 7, 30).getTime(),
+  };
+  plugin.searchIndex = {
+    subscribe: (fn: (s: SearchIndexStatus) => void) => {
+      fn(status);
+      return () => {};
+    },
+    getStatus: () => status,
+  };
+  const tab: any = new LibrarySettingTab(
+    { workspace: { getLeavesOfType: () => [] } } as any,
+    plugin
+  );
+  tab.display();
+  const el = tab.containerEl.querySelector(".ls-search-index-state");
+  check("设置页显示索引状态", !!el);
+  check("设置页显示篇数", (el?.textContent || "").includes("3 篇"), el?.textContent);
+  check(
+    "设置页显示体积和更新时间",
+    /约 2\.0 MB，更新于 11-28 07:30/.test(el?.textContent || ""),
+    el?.textContent
+  );
+  check(
+    "设置页提供增量更新按钮",
+    (tab.containerEl.querySelector(".ls-index-update")?.textContent || "").includes("增量更新")
+  );
+  check(
+    "设置页提供全部重建按钮",
+    (tab.containerEl.querySelector(".ls-index-rebuild")?.textContent || "").includes("全部重建")
+  );
+
+  const calls: string[] = [];
+  plugin.updateIndex = async () => {
+    calls.push("inc");
+  };
+  plugin.rebuildIndex = async () => {
+    calls.push("full");
+  };
+  (tab.containerEl.querySelector(".ls-index-update") as any).click();
+  await Promise.resolve();
+  (tab.containerEl.querySelector(".ls-index-rebuild") as any).click();
+  await Promise.resolve();
+  check("两种索引更新模式各自可用", calls.join(",") === "inc,full", calls.join(","));
+}
+
+// ============================================================ 2d. 正文签名索引（整句检索）
+async function testSearchIndex() {
+  const docs: Record<string, string> = {
+    "书库/a.md": "神爱世人，甚至将他的独生子赐给他们。",
+    "书库/b.md": "平安喜乐，恩典满满。",
+    "书库/c.md": "神爱世人和平安都在这里，阿们。",
+  };
+  const books = Object.keys(docs).map((path, i) => ({
+    path,
+    mtime: 1,
+    size: 100,
+    title: path,
+    seq: i,
+  }));
+  const store = new MemorySearchIndexStore();
+  const idx = new SearchIndex(store, async (b: any) => docs[b.path]);
+
+  check("索引没建好时返回 null（调用方扫全库）", idx.candidates("神爱", books as any) === null);
+  await idx.ensure([], "fp-1");
+  check("书目还没扫完时不建空索引", idx.candidates("神爱", books as any) === null);
+  await idx.ensure(books as any, "fp-1");
+  check("索引建好后可用", idx.ready);
+  const metaState = idx.getStatus();
+  check(
+    "索引状态带体积与建立时间",
+    metaState.bytes > 0 && metaState.builtAt > 0,
+    `bytes=${metaState.bytes} builtAt=${metaState.builtAt}`
+  );
+
+  const whole = idx.candidates("神爱世人，甚至将他的独生子赐给他们", books as any)!;
+  check("整句检索命中唯一一篇", whole.size === 1 && whole.has("书库/a.md"), [...whole].join(","));
+  const one = idx.candidates("神爱", books as any)!;
+  check("单个词的候选含所有命中书", one.size === 2 && one.has("书库/a.md") && one.has("书库/c.md"), [...one].join(","));
+  const words = idx.candidates("神爱 平安", books as any)!;
+  check(
+    "多关键词各取片段，不跨空格拼接",
+    words.size === 1 && words.has("书库/c.md"),
+    [...words].join(",")
+  );
+  check("单字没有片段，退回全库", idx.candidates("神", books as any) === null);
+  check("不存在的句子候选为空", idx.candidates("完全不相干的句子", books as any)!.size === 0);
+
+  // 指纹相同、文件没动 → 不再读盘
+  let reads = 0;
+  const idx2 = new SearchIndex(store, async (b: any) => {
+    reads++;
+    return docs[b.path];
+  });
+  await idx2.ensure(books as any, "fp-1");
+  check("同一份索引不重复建", reads === 0, `reads=${reads}`);
+
+  // 文件改了但还没重建 → 保守进候选，宁可多读也不能漏
+  const changed = books.map((b) => (b.path === "书库/b.md" ? { ...b, mtime: 2 } : b));
+  const pending = idx2.candidates("神爱", changed as any)!;
+  check("改动过的书仍进候选", pending.has("书库/b.md"), [...pending].join(","));
+
+  docs["书库/b.md"] = "神爱世人也出现在这篇里。";
+  reads = 0;
+  const idx3 = new SearchIndex(store, async (b: any) => {
+    reads++;
+    return docs[b.path];
+  });
+  await idx3.ensure(changed as any, "fp-1");
+  check("只重建改动的一篇", reads === 1, `reads=${reads}`);
+  const updated = idx3.candidates("神爱", changed as any)!;
+  check("新正文进入候选", updated.has("书库/b.md"), [...updated].join(","));
+
+  // 只删书、没有新增/修改时，也要把删掉的签名从持久层移除
+  const afterDelete = changed.filter((b) => b.path !== "书库/a.md");
+  const idxDel = new SearchIndex(store, async (b: any) => docs[b.path]);
+  await idxDel.ensure(afterDelete as any, "fp-1");
+  const leftPaths = (await store.load()).docs.map((d) => d.path);
+  check("删书后持久层也移除签名", !leftPaths.includes("书库/a.md"), leftPaths.join(","));
+
+  // 「重建索引」要真的全量重建：清掉持久签名后重新读每一篇
+  let allReads = 0;
+  const rebuilt = new SearchIndex(store, async (b: any) => {
+    allReads++;
+    return docs[b.path];
+  });
+  await rebuilt.clear();
+  check("重建前持久层被清空", (await store.load()).docs.length === 0);
+  await rebuilt.ensure(afterDelete as any, "fp-1");
+  check("重建会重新读所有书", allReads === afterDelete.length, `reads=${allReads}`);
+
+  // 状态可选订阅：建的时候是 building，建完变 ready，界面据此显示进度
+  const watched = new SearchIndex(store, async (b: any) => docs[b.path]);
+  const seen: SearchIndexStatus[] = [];
+  const off = watched.subscribe((s) => seen.push(s));
+  check("订阅时立刻拿到当前状态", seen.length === 1 && seen[0].state === "idle");
+  const building = watched.ensure(books as any, "fp-2");
+  check("建索引过程中状态为 building", watched.getStatus().state === "building");
+  await building;
+  check("建好后状态变成 ready", watched.getStatus().state === "ready");
+  check("订阅收到完整状态序列", seen.some((s) => s.state === "building") && seen[seen.length - 1].state === "ready");
+  off();
+
+  // 接到搜索面板：只读候选那几篇，整句仍走原来的高亮 / 小节定位
+  const library = mkLibrary(Object.keys(docs));
+  let paneReads = 0;
+  (library as any).read = async (b: any) => {
+    paneReads++;
+    return docs[b.path];
+  };
+  const plugin: any = {
+    settings: mkSettings(),
+    library,
+    searchIndex: idx3,
+    saveSettings: async () => {},
+    openInNewTab: () => {},
+  };
+  const view: any = new SearchPane(plugin);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  view.mount(host);
+  const statusEl = host.querySelector(".lss-index-status");
+  check("搜索页显示索引状态条", !!statusEl);
+  check("状态条显示已就绪", (statusEl?.textContent || "").includes("已就绪"), statusEl?.textContent);
+  check(
+    "状态条只显示已就绪与篇数，不堆大小和时间",
+    /索引已就绪（\d+ 篇）/.test(statusEl?.textContent || "") &&
+      !/约 \d+(\.\d+)? (KB|MB)|更新于/.test(statusEl?.textContent || ""),
+    statusEl?.textContent
+  );
+  view.query = "神爱世人也出现在这篇里";
+  await view.run();
+  check("整句检索只读候选文件", paneReads === 1, `reads=${paneReads}`);
+  check(
+    "整句检索结果正确",
+    view.results?.length === 1 && view.results[0].book.path === "书库/b.md",
+    `${view.results?.length}`
+  );
+  host.remove();
+}
+
+// ============================================================ 2d-2. 增量更新不清空索引
+async function testIncrementalIndexUpdate() {
+  const plugin: any = Object.create(LivingStonePlugin.prototype);
+  plugin.settings = mkSettings();
+  plugin.library = mkLibrary(["书库/a.md", "书库/b.md"]);
+  plugin.saveNow = async () => {};
+  let ensures = 0;
+  let clears = 0;
+  plugin.searchIndex = {
+    ensure: async () => {
+      ensures++;
+    },
+    clear: async () => {
+      clears++;
+    },
+  };
+  await LivingStonePlugin.prototype.updateIndex.call(plugin);
+  check("增量更新调用 ensure 且不清空索引", ensures === 1 && clears === 0, `ensure=${ensures} clear=${clears}`);
 }
 
 // ============================================================ 3. 全部折叠
@@ -2681,9 +3532,54 @@ async function testReadingFeatures() {
       Number.parseFloat(dots[0]?.style.getPropertyValue("--rail-w") || "0"),
     `${dots[0]?.style.getPropertyValue("--rail-w")} → ${dots[1]?.style.getPropertyValue("--rail-w")}`
   );
+
   const dotTop = (d: any) => Number.parseFloat(d.style.top);
   check("靠前标题的圆点在滑轨顶部", dotTop(dots[0]) < 1, dots[0]?.style.top);
   check("靠后标题的圆点按正文位置下移", dotTop(dots[1]) > 45 && dotTop(dots[1]) < 55, dots[1]?.style.top);
+
+  // 指针沿滑轨扫过：路过哪个圆点就显示哪个圆点的纲目，不必正好压在 8px 的小圆点上
+  const railMain: any = view.contentEl.querySelector(".lsr-main");
+  const railTrack: any = view.contentEl.querySelector(".lsr-rail");
+  railMain.getBoundingClientRect = () => ({ top: 0, bottom: 1000, left: 0, right: 600, width: 600, height: 1000 });
+  railTrack.getBoundingClientRect = () => ({ top: 0, bottom: 1000, left: 588, right: 600, width: 12, height: 1000 });
+  const moveTo = (x: number, y: number) =>
+    railMain.dispatchEvent(new (window as any).MouseEvent("mousemove", { clientX: x, clientY: y, bubbles: true }));
+  moveTo(592, 495);
+  check(
+    "指针扫过滑轨时亮起路过的圆点",
+    dots[1].classList.contains("is-near") && !dots[0].classList.contains("is-near"),
+    dots.map((d: any) => d.className).join(" | ")
+  );
+  moveTo(592, 5);
+  check(
+    "挪到另一个圆点，显示跟着换",
+    dots[0].classList.contains("is-near") && !dots[1].classList.contains("is-near")
+  );
+  moveTo(592, 450);
+  check(
+    "停在两个圆点之间的空白处不弹纲目",
+    dots.every((d: any) => !d.classList.contains("is-near")),
+    dots.map((d: any) => d.className).join(" | ")
+  );
+  moveTo(200, 500);
+  check(
+    "指针离开滑轨这一条就收起",
+    dots.every((d: any) => !d.classList.contains("is-near")),
+    dots.map((d: any) => d.className).join(" | ")
+  );
+
+  // 圆点会接住指针，但滑轨不在滚动容器里：滚轮落在圆点上得替它滚正文
+  const WheelCtor: any = (window as any).WheelEvent ?? (window as any).MouseEvent;
+  const beforeWheel = reader.scrollTop;
+  dots[1].querySelector(".lsr-rail-point").dispatchEvent(
+    new WheelCtor("wheel", { deltaY: 120, bubbles: true, cancelable: true })
+  );
+  check(
+    "滚轮落在圆点上也能滚动正文",
+    reader.scrollTop === beforeWheel + 120,
+    `${beforeWheel} → ${reader.scrollTop}`
+  );
+  reader.scrollTop = 0;
 
   dots[1].click();
   check("点圆点跳转到对应标题", dots[1].classList.contains("is-active"));
@@ -2977,6 +3873,16 @@ async function testReadingNowShelf() {
   (shelf().querySelector(".lsb-now-head") as any).click();
   check("再点一次展开", !shelf().classList.contains("is-collapsed"));
 
+  // 筛选书名时结果要紧跟搜索框，不能让书架压在上面；清空后书架回来
+  const filterInput = view.contentEl.querySelector(".lsb-filter-input") as any;
+  filterInput.value = "罗马书";
+  filterInput.dispatchEvent(new window.Event("input"));
+  check("输入筛选词立刻收起正在阅读", !!shelf() && shelf().classList.contains("lsr-hidden"));
+  check("筛选结果出现在书库区", !!view.contentEl.querySelector(".lsb-filter-root"));
+  filterInput.value = "";
+  filterInput.dispatchEvent(new window.Event("input"));
+  check("清空筛选词后书架恢复", !!shelf() && !shelf().classList.contains("lsr-hidden"));
+
   // 单击切换、右键（长按）另开
   (cards()[0] as any).click();
   check("点封面在当前标签页打开", ui.plugin.opened?.path === book.path);
@@ -3215,7 +4121,7 @@ function testSettingDefinitions() {
     flat.filter((d) => d.type !== "group").every((d) => typeof d.name === "string" && d.name.length > 0)
   );
   const groups = flat.filter((d) => d.type === "group").map((g) => g.heading);
-  check("分组标题齐全", groups.join("|") === "书库|忽略的文件夹与书|排版|阅读|更新", groups.join("|"));
+  check("分组标题齐全", groups.join("|") === "书库|忽略的文件夹与书|搜索|排版|阅读|更新", groups.join("|"));
 
   const rows = flat.filter((d) => typeof d.render === "function");
   check("设置行都通过 render 建控件", rows.length >= 11, String(rows.length));
@@ -3450,6 +4356,10 @@ async function testOnboarding() {
   await testRootNamesAndOrder();
   testSettingDefinitions();
   await testRootGroups();
+  await testFlatFilterPaging();
+  await testDeleteAndReveal();
+  testRevealScrollAndFolder();
+  await testRevealConsecutive();
   await testPathAutocomplete();
   await testMultiBookOpening();
   testIndexGuard();
@@ -3468,10 +4378,15 @@ async function testOnboarding() {
   await testDebugLogOff();
   testToolbarCss();
   await testScopes();
+  await testScopeGroups();
   await testSidebarSearch();
   await testMultiKeyword();
   await testSearch();
+  testSearchTitleHighlight();
   await testSearchRestart();
+  await testSearchIndex();
+  await testIncrementalIndexUpdate();
+  await testSettingsIndexStatus();
   await testCollapseAll();
   await testReadingFeatures();
   await testCurrentBookMark();

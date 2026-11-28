@@ -28,10 +28,10 @@
 
 **「书库」子页**按文件夹层级列出所有书，书名就是文件名。
 
-- 顶部输入框输入几个字，立刻筛出书名里含这几个字的书；右边的 × 一键清空。
+- 顶部输入框输入几个字，立刻筛出书名里含这几个字的书，**命中的字会高亮标出**；右边的 × 一键清空。筛选时「正在阅读」书架暂时让位，结果紧贴搜索框，清空后书架会回来。结果按「书库 → 分类」两层展开，**每组默认展开，先列出前 20 本**，不用点开分类就能看到书；组末点「继续显示本类剩余 N 本」只加载这一组，收起某组也只清掉它自己的书行，其他组的书照常可见。换关键词会重置各组加载量。
 - 文件夹前面的小三角可以展开/收起；后面的数字是这个文件夹里有几篇。
-- 每行书末尾有 **⋯**，点开可以：加入「正在阅读」、分享这篇 md、在新标签页打开、忽略这本书。
-- 文件夹行的 **⋯** 可以：把整个分类加入书架、把整个分类打包分享、忽略这个文件夹。
+- 每行书末尾有 **⋯**，点开可以：加入「正在阅读」、分享这篇 md、在新标签页打开、**在文件列表中定位**、**删除这本书**、忽略这本书。删除会先弹二次确认，文件移入回收站（不可用时进库内 `.trash`），不是永久删除。
+- 文件夹行的 **⋯** 可以：把整个分类加入书架、把整个分类打包分享、**在文件列表中定位**、**删除整个分类**、忽略这个文件夹；整类删除同样需要二次确认。
 - 空文件夹也会列出来（显示「0」），不想要就隐藏掉，之后能在「已忽略」里恢复。
 
 **顶部的「正在阅读」书架**放你常读或正在读的书：有封面图就用封面图，没有就把正文开头几行排成一本摊开的书的样子。往书架里加书用上面说的 **⋯** 菜单；封面大小可以在齿轮里的「书库管理」调（小 / 中 / 大）。
@@ -43,10 +43,14 @@
 左侧栏切到「搜索」子页：
 
 - 默认**全文搜索正文**，不只搜书名；结果里会用高亮标出命中的那段话。
+- 可以直接贴**完整的一句话**来搜（标点不用去掉），不要求拆成一个个词。
+- 插件会在后台建一份本地索引（只存很小的签名，不往你的笔记里写文件）。建好之后搜索只需读很少几本书，几千篇的大库也不会卡。新增、删除或修改书籍都会自动更新索引；索引还没建好或被系统清理时会自动重建，期间退回全库扫描，结果不受影响；手机和平板同样可用。
+- 搜索页最上方只保留一句**索引状态**（例如「索引已就绪（1234 篇）」）。索引大小、最后更新时间和建立进度放在设置页「搜索」分组里；那里有两个按钮：「**增量更新**」只重读改动过的书，「**全部重建**」清空后重新生成全部索引。
 - 多个关键词用**空格**分开，比如 `信心 祷告`。
 - 搜索框右边有个**范围按钮**（像一棵小树），点开是「检索范围」浮层：
   - 默认「全库」；
-  - 也可以按文件夹勾选，只搜某几个分类；
+  - 目录按书库顺序排列，书库之间有分割线；也可以按文件夹勾选，只搜某几个分类；
+  - 每个书库名字前有全选框：点一下选整个库（✓），再点一下全部取消；只勾了部分分类时显示「–」，这时点一下会补齐整库；
   - 勾了父文件夹等于勾中它下面所有内容；
   - 已经选了哪些，列在浮层最下方，点 × 就能去掉一个；
   - 选好点「完成」，浮层关掉，范围按钮上会显示选了几个。
@@ -158,8 +162,8 @@ gh release create 1.0.0 --title "Living Stone 1.0.0" --notes-file CHANGELOG.md \
 
 **Living Stone** turns a folder of Markdown files into a browsable book library inside Obsidian: a library sidebar on the left, a reader in a tab on the right, and your reading position is remembered between sessions.
 
-- **Library sidebar** — folder tree plus instant title filtering, split into “Library” and “Search” tabs.
-- **Full-text search** — searches the body text by default, with highlighted hits; separate keywords with spaces. A scope button next to the search box opens a floating panel where you tick the folders to search.
+- **Library sidebar** — folder tree plus instant title filtering (matched words are highlighted), split into “Library” and “Search” tabs. Each book/category “⋯” menu can reveal the file in Obsidian's file explorer or move it to trash after a confirmation.
+- **Full-text search** — searches the body text by default, with highlighted hits; you can paste a whole sentence (punctuation included), or separate keywords with spaces. A background local index keeps large libraries fast (only tiny signatures are stored, nothing is written into your vault); adding, deleting or editing books updates it automatically. Progress, ready state, index size and last build time appear at the top of the search pane and in Settings → Library. If the index is missing or cleared by the system it is rebuilt automatically, falling back to a full scan in the meantime; works on mobile too. A scope button next to the search box opens a floating panel where you tick the folders to search.
 - **“Reading now” shelf** — pin books to a shelf at the top of the sidebar; covers use the book's first image, or a text preview when there is none.
 - **Reader in a tab** — table of contents, font size, line height, paragraph spacing, content width, first-line indent and line numbers, each resettable on its own.
 - **Progress and history** — remembers where you stopped in every book and keeps a configurable list of recently read books.

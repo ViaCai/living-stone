@@ -1,18 +1,22 @@
 import { ItemView, Notice, WorkspaceLeaf, debounce } from "obsidian";
 import { setPluginIcon } from "../icons";
 import { BookMeta, CoverSize, TreeNode } from "../types";
-import { Library, normalizeRoot, rootDisplayName } from "../library";
+import { Library, naturalCompare, normalizeRoot, rootDisplayName } from "../library";
 import { SearchPane } from "./search-pane";
-import { attachClearButton } from "../ui";
+import { appendHit, attachClearButton } from "../ui";
 import { showPopup, PopupItem } from "../menu";
 import { attachPathSuggest, foldersFromFiles, PathSuggestHandle } from "../suggest";
 import { openFloat, FloatPanel } from "../float";
 import { coverLink, plainPreview } from "../cover";
+import { ConfirmModal } from "../confirm";
+import { formatIndexInfo, type SearchIndexStatus } from "../search-index";
 import type LivingStonePlugin from "../main";
 
 export const VIEW_TYPE_LIBRARY = "living-stone-library";
 
 const BOOKS_PER_PAGE = 300;
+/** 每个分类默认画多少本；组末「继续显示」只加载本类，不影响别的组 */
+const FLAT_CAT_PAGE = 20;
 
 /** 左侧栏的两个子页 */
 type Tab = "library" | "search";
@@ -21,6 +25,42 @@ const TAB_META: Record<Tab, { label: string; icon: string }> = {
   library: { label: "书库", icon: "library" },
   search: { label: "搜索", icon: "search" },
 };
+
+/** 文件列表 / 回收站这些接口没有稳定公开类型，只声明本插件用得到的几个方法 */
+interface VaultFileLike {
+  path: string;
+  children?: unknown[];
+}
+/** 文件列表内部的条目：parent 用来展开上级目录，selfEl 用来滚动并闪一下 */
+interface FileItemLike {
+  selfEl?: HTMLElement;
+  parent?: FileItemLike;
+  collapsed?: boolean;
+  setCollapsed?: (collapsed: boolean) => void;
+}
+interface FileExplorerLike {
+  fileItems?: Record<string, FileItemLike>;
+  containerEl?: HTMLElement;
+  revealInFolder?: (file: VaultFileLike) => void;
+  tree?: {
+    setFocusedItem?: (item: FileItemLike, scrollIntoView?: boolean) => void;
+  };
+}
+interface WorkspaceLike {
+  getLeavesOfType?: (type: string) => { view?: FileExplorerLike; containerEl?: HTMLElement }[];
+  revealLeaf?: (leaf: unknown) => void;
+  openLinkText?: (link: string, source: string, newLeaf?: boolean) => Promise<void> | void;
+  executeCommand?: (id: string) => void;
+}
+interface VaultLike {
+  getAbstractFileByPath?: (path: string) => VaultFileLike | null;
+  trash?: (file: VaultFileLike, system: boolean) => Promise<void>;
+  delete?: (file: VaultFileLike, force?: boolean) => Promise<void>;
+}
+interface FileManagerLike {
+  trashFile?: (file: VaultFileLike) => Promise<void>;
+  trashFolder?: (file: VaultFileLike) => Promise<void>;
+}
 
 /** 设置面板的内部 API：没有公开类型，只探测用得到的两三个方法 */
 interface SettingPanel {
@@ -36,6 +76,12 @@ export class LibrarySidebarView extends ItemView {
   private tab: Tab = "library";
   /** 书库子页的筛选词（只筛书名，不动目录结构） */
   private libFilter = "";
+  /** 筛选结果里用户手动收起的书库 / 分类，默认全展开 */
+  private filterCollapsed = new Set<string>();
+  /** 分类各自已加载到第几本；收起一个大类不影响别的类 */
+  private filterPages = new Map<string, number>();
+  /** 上次筛选词：换词时清空折叠与分页，重新按命中量决定默认展开方式 */
+  private flatQuery = "";
   /** 搜索子页的关键词，与书库筛选各记各的，切页不会互相覆盖 */
   private searchQuery = "";
   private pane: SearchPane | null = null;
@@ -60,6 +106,8 @@ export class LibrarySidebarView extends ItemView {
   /** 齿轮按钮：浮窗贴着它弹，重绘后要重新绑 */
   private libBtn: HTMLButtonElement | null = null;
   private libFloat: FloatPanel | null = null;
+  /** 书库管理面板里的索引状态订阅：面板关闭或重画时退订 */
+  private libIndexUnsub: (() => void) | null = null;
   /** 「添加书库」路径补全的句柄：面板关掉时要把挂 body 的列表一起撤掉 */
   private pathSuggest: PathSuggestHandle | null = null;
   /** 「正在阅读」书架是否展开：默认展开，收起只是临时状态，不写进设置 */
@@ -71,6 +119,12 @@ export class LibrarySidebarView extends ItemView {
    * 不记的话书库会跳回顶部（书架是横滑的，高度不变，按像素还原就够准）。
    */
   private scrollMemo = { tree: 0, rail: 0 };
+  /** 文件列表定位的临时高亮：同一行重复定位时重置计时，别让旧计时器提前撤掉标记 */
+  private revealTimers = new WeakMap<HTMLElement, number>();
+  /** 当前正在标记的条目，换目标时先把旧标记撤掉 */
+  private revealMarked = new Set<HTMLElement>();
+  /** 每次定位 +1：旧定位的延迟重试看到令牌变了就不再滚动，避免把新目标挤走 */
+  private revealToken = 0;
 
   /** 书库分组在展开清单里的键，和目录 rel 分开存，避免撞名 */
   private rootKey(i: number): string {
@@ -78,7 +132,7 @@ export class LibrarySidebarView extends ItemView {
   }
 
   /** 按设置顺序把书分到各根目录，各自建树：侧栏先显示书库名，再显示该库的分类 */
-  private rootGroups(): { key: string; name: string; path: string; tree: TreeNode }[] {
+  private rootGroups(): { key: string; name: string; path: string; index: number; tree: TreeNode }[] {
     const roots = this.plugin.settings.dataRoots ?? [];
     const names = this.plugin.settings.dataRootNames ?? [];
     const buckets: BookMeta[][] = roots.map(() => []);
@@ -90,13 +144,46 @@ export class LibrarySidebarView extends ItemView {
       key: this.rootKey(i),
       name: rootDisplayName(root, names[i]),
       path: root,
+      index: i,
       // 空文件夹也补进树里，书库能反映真实目录结构
       tree: this.library.buildTreeOf(buckets[i], this.library.emptyDirsOf(i)),
     }));
     // 缓存里若有不属于当前任何根目录的书（例如刚改过设置还没重建），单独归一组，别丢掉
     const orphans = this.library.books.filter((b) => this.library.rootIndexOf(b) < 0);
     if (orphans.length) {
-      groups.push({ key: "@root:other", name: "其他", path: "", tree: this.library.buildTreeOf(orphans) });
+      groups.push({
+        key: "@root:other",
+        name: "其他",
+        path: "",
+        index: -1,
+        tree: this.library.buildTreeOf(orphans),
+      });
+    }
+    return groups;
+  }
+
+  /**
+   * 书名筛选专用的轻量分桶：只要书库名和书，不要目录树。
+   * 每敲一个字都会走这里，不能每次都 buildTreeOf 重建整棵目录。
+   */
+  private flatGroups(): { key: string; name: string; path: string; index: number; books: BookMeta[] }[] {
+    const roots = this.plugin.settings.dataRoots ?? [];
+    const names = this.plugin.settings.dataRootNames ?? [];
+    const groups = roots.map((root, i) => ({
+      key: this.rootKey(i),
+      name: rootDisplayName(root, names[i]),
+      path: root,
+      index: i,
+      books: [] as BookMeta[],
+    }));
+    const orphans: BookMeta[] = [];
+    for (const b of this.library.books) {
+      const i = this.library.rootIndexOf(b);
+      if (i >= 0 && groups[i]) groups[i].books.push(b);
+      else orphans.push(b);
+    }
+    if (orphans.length) {
+      groups.push({ key: "@root:other", name: "其他", path: "", index: -1, books: orphans });
     }
     return groups;
   }
@@ -140,6 +227,8 @@ export class LibrarySidebarView extends ItemView {
 
   async onClose() {
     // 浮窗挂在 body 上，不随 contentEl 一起清掉，得自己收
+    this.libIndexUnsub?.();
+    this.libIndexUnsub = null;
     this.libFloat?.close();
     this.pane?.unmount();
     this.contentEl.empty();
@@ -278,6 +367,9 @@ export class LibrarySidebarView extends ItemView {
         this.pane?.onQueryChange(this.searchQuery);
       } else {
         this.libFilter = input.value;
+        // 输入词时只重绘树，正文书架会留在原地挡在结果上面；就地收掉，清空再放回来
+        const shelf = this.contentEl.querySelector<HTMLElement>(".lsb-now");
+        shelf?.classList.toggle("lsr-hidden", !!this.libFilter);
         this.renderTree();
       }
     });
@@ -326,6 +418,8 @@ export class LibrarySidebarView extends ItemView {
     const anchor = this.libBtn;
     if (!anchor || !anchor.isConnected) return;
     // 重绘后重开：先收旧的（onClose 只清引用），再按新位置建一个
+    this.libIndexUnsub?.();
+    this.libIndexUnsub = null;
     this.libFloat?.close();
     const float = openFloat({
       anchor,
@@ -335,6 +429,8 @@ export class LibrarySidebarView extends ItemView {
       // 路径补全列表挂 body，点它不算「点外面」
       inside: () => Array.from(activeDocument.querySelectorAll(".ls-path-ac")),
       onClose: () => {
+        this.libIndexUnsub?.();
+        this.libIndexUnsub = null;
         this.libFloat = null;
         this.libPanelOpen = false;
         this.pathSuggest?.destroy();
@@ -498,6 +594,8 @@ export class LibrarySidebarView extends ItemView {
       });
     }
 
+    this.renderLibIndexActions(panel);
+
     const add = panel.createDiv({ cls: "lsb-libpanel-add" });
     add.createDiv({ cls: "lsb-libpanel-add-title", text: "＋ 添加书库" });
     const pathField = add.createDiv({ cls: "lsb-libpanel-add-field" });
@@ -545,6 +643,85 @@ export class LibrarySidebarView extends ItemView {
         submit();
       }
     });
+  }
+
+  /** 书库管理浮窗里的索引入口：状态一句话 + 增量更新 / 全部重建 */
+  private renderLibIndexActions(parent: HTMLElement) {
+    const box = parent.createDiv({ cls: "lsb-libpanel-index" });
+    const head = box.createDiv({ cls: "lsb-libpanel-index-head" });
+    head.createSpan({ cls: "lsb-libpanel-index-title", text: "正文检索索引" });
+    const actions = head.createDiv({ cls: "lsb-libpanel-index-actions" });
+    const incremental = actions.createEl("button", {
+      cls: "lsb-libpanel-index-btn",
+      text: "增量更新",
+      attr: { "aria-label": "只更新修改过的文档", title: "只重新读取修改过的文档" },
+    });
+    const rebuild = actions.createEl("button", {
+      cls: "lsb-libpanel-index-btn",
+      text: "全部重建",
+      attr: { "aria-label": "全部重新生成索引", title: "清空后重新读取所有正文" },
+    });
+    const stateEl = box.createDiv({ cls: "lsb-libpanel-index-state" });
+    const unavailable: SearchIndexStatus = {
+      state: "unavailable", done: 0, total: 0, docs: 0, bytes: 0, builtAt: 0,
+    };
+    let updating: "inc" | "full" | null = null;
+
+    const show = (s: SearchIndexStatus) => {
+      let text: string;
+      if (s.state === "building") {
+        const pct = s.total ? Math.round((s.done / s.total) * 100) : 0;
+        text = `正在建立：${s.done} / ${s.total}（${pct}%）…`;
+      } else if (s.state === "ready") {
+        text = `已就绪：${s.docs} 篇${formatIndexInfo(s)}`;
+      } else if (s.state === "unavailable") {
+        text = "不可用，检索会扫描全库";
+      } else {
+        text = "尚未建立，启动后会自动建立";
+      }
+      stateEl.setText(text);
+      stateEl.className = "lsb-libpanel-index-state is-" + s.state;
+      const busy = !!updating || s.state === "building";
+      incremental.disabled = busy;
+      rebuild.disabled = busy;
+      incremental.setText(
+        updating === "inc" || (!updating && s.state === "building") ? "更新中…" : "增量更新"
+      );
+      rebuild.setText(updating === "full" ? "重建中…" : "全部重建");
+    };
+
+    const run = (mode: "inc" | "full") => {
+      if (updating || this.plugin.searchIndex?.getStatus?.().state === "building") return;
+      updating = mode;
+      show(this.plugin.searchIndex?.getStatus?.() ?? unavailable);
+      const task = mode === "inc" ? this.plugin.updateIndex() : this.plugin.rebuildIndex();
+      void Promise.resolve(task)
+        .then(() => {
+          updating = null;
+          this.library = this.plugin.library;
+          this.plugin.refreshViews?.();
+          this.render();
+          show(this.plugin.searchIndex?.getStatus?.() ?? unavailable);
+        })
+        .catch((e) => {
+          console.warn(`[Living Stone] ${mode === "inc" ? "增量更新" : "全部重建"}索引失败`, e);
+          updating = null;
+          show(this.plugin.searchIndex?.getStatus?.() ?? unavailable);
+        });
+    };
+
+    incremental.addEventListener("click", (e) => {
+      e.preventDefault();
+      run("inc");
+    });
+    rebuild.addEventListener("click", (e) => {
+      e.preventDefault();
+      run("full");
+    });
+
+    this.libIndexUnsub?.();
+    this.libIndexUnsub = this.plugin.searchIndex?.subscribe(show) ?? null;
+    if (!this.libIndexUnsub) show(unavailable);
   }
 
   // ------------------------------------------------------------------ 书库 / 搜索 子页
@@ -877,7 +1054,7 @@ export class LibrarySidebarView extends ItemView {
       filled = true;
       // 分类缩进一级，让「书库名 → 分类 → 子目录 → 书」的层级一眼可辨；
       // 根目录下直接放的 Markdown 没有分类，也要一起列出来（之前只渲染 children 会漏掉）
-      this.renderChildren(kids, group.tree, 0);
+      this.renderChildren(kids, group.tree, 0, group.path);
     };
     const apply = (open: boolean) => {
       row.toggleClass("is-open", open);
@@ -967,6 +1144,11 @@ export class LibrarySidebarView extends ItemView {
     });
   }
 
+  /**
+   * 筛选结果：书库 → 分类 → 书。
+   * 每组默认展开先画一小组，组末按类加载更多；收起某组只清掉它自己的书行，
+   * 其他组的书始终直接可见，也不用先点开分类才看到书。
+   */
   private renderFlat(box: HTMLElement) {
     const q = this.libFilter.toLowerCase();
     const hits = this.library.books.filter((b) =>
@@ -976,22 +1158,114 @@ export class LibrarySidebarView extends ItemView {
       box.createDiv({ cls: "lsb-empty", text: `没有匹配「${this.libFilter}」的书名。` });
       return;
     }
-    box.createDiv({ cls: "lsb-flat-head", text: `${hits.length} 篇` });
-    for (const b of hits.slice(0, 300)) {
-      const row = box.createDiv({ cls: "lsb-book lsb-flat" });
-      this.decorateBookRow(row, b);
+    // 换词重新决定默认展开方式；同一个词继续输入则保留用户点开过的分类
+    if (q !== this.flatQuery) {
+      this.flatQuery = q;
+      this.filterCollapsed.clear();
+      this.filterPages.clear();
     }
-    if (hits.length > 300) {
-      box.createDiv({ cls: "lsb-more", text: `还有 ${hits.length - 300} 篇，请输入更精确的关键词` });
+    const current = this.plugin.activeReaderPath?.() ?? "";
+    const groups = this.flatGroups()
+      .map((g) => ({
+        ...g,
+        books: hits.filter((b) => {
+          const i = this.library.rootIndexOf(b);
+          return g.index < 0 ? i < 0 : i === g.index;
+        }),
+      }))
+      .filter((g) => g.books.length);
+    let catCount = 0;
+    for (const g of groups) {
+      catCount += new Set(g.books.map((b) => b.cat || "（未分类）")).size;
+    }
+    box.createDiv({ cls: "lsb-flat-head", text: `找到 ${hits.length} 篇 · ${catCount} 类` });
+
+    for (const g of groups) {
+      const rootRow = box.createDiv({ cls: "lsb-dir lsb-lib lsb-filter-root" });
+      setPluginIcon(rootRow.createSpan({ cls: "lsb-caret" }), "chevron-right", "▸");
+      const rootName = rootRow.createSpan({
+        cls: "lsb-dir-name",
+        attr: { title: g.path || g.name },
+      });
+      appendHit(rootName, g.name, this.libFilter);
+      rootRow.createSpan({ cls: "lsb-count", text: String(g.books.length) });
+      const rootKids = box.createDiv({ cls: "lsb-kids" });
+      this.bindFilterFold(rootRow, rootKids, g.key);
+
+      const byCat = new Map<string, BookMeta[]>();
+      for (const b of g.books) {
+        const cat = b.cat || "（未分类）";
+        const arr = byCat.get(cat);
+        if (arr) arr.push(b);
+        else byCat.set(cat, [b]);
+      }
+      for (const cat of Array.from(byCat.keys()).sort(naturalCompare)) {
+        const books = byCat.get(cat) ?? [];
+        const key = g.key + "|" + cat;
+        const catRow = rootKids.createDiv({ cls: "lsb-dir lsb-filter-cat" });
+        setPluginIcon(catRow.createSpan({ cls: "lsb-caret" }), "chevron-right", "▸");
+        appendHit(catRow.createSpan({ cls: "lsb-dir-name" }), cat, this.libFilter);
+        catRow.createSpan({ cls: "lsb-count", text: String(books.length) });
+        const kids = rootKids.createDiv({ cls: "lsb-kids" });
+        const fill = () => {
+          kids.empty();
+          const page = this.filterPages.get(key) ?? FLAT_CAT_PAGE;
+          for (const b of books.slice(0, page)) {
+            const row = kids.createDiv({ cls: "lsb-book lsb-flat lsb-filter-book" });
+            this.decorateBookRow(row, b, current, this.libFilter);
+          }
+          if (books.length > page) {
+            const more = kids.createDiv({
+              cls: "lsb-more",
+              text: `继续显示本类剩余 ${books.length - page} 本`,
+            });
+            more.addEventListener("click", (e) => {
+              e.stopPropagation();
+              this.filterPages.set(key, page + FLAT_CAT_PAGE);
+              fill();
+            });
+          }
+        };
+        this.bindFilterFold(catRow, kids, key, fill);
+      }
     }
   }
 
-  private decorateBookRow(row: HTMLElement, book: BookMeta) {
+  /**
+   * 筛选结果里一行标题的开合。带 fill 的分类按需画书：
+   * 收起时把书行从 DOM 摘掉，点开再画，大分类才不会一直占着渲染量。
+   */
+  private bindFilterFold(row: HTMLElement, kids: HTMLElement, key: string, fill?: () => void) {
+    const apply = () => {
+      const open = !this.filterCollapsed.has(key);
+      row.toggleClass("is-open", open);
+      row.querySelector(".lsb-caret")?.toggleClass("is-open", open);
+      kids.toggleClass("lsb-hidden", !open);
+      if (!open && fill) kids.empty();
+      else if (open && fill && !kids.children.length) {
+        if (!this.filterPages.has(key)) this.filterPages.set(key, FLAT_CAT_PAGE);
+        fill();
+      }
+    };
+    row.addEventListener("click", () => {
+      if (this.filterCollapsed.has(key)) this.filterCollapsed.delete(key);
+      else this.filterCollapsed.add(key);
+      apply();
+    });
+    apply();
+  }
+
+  private decorateBookRow(
+    row: HTMLElement,
+    book: BookMeta,
+    current = this.plugin.activeReaderPath?.() ?? "",
+    query = ""
+  ) {
     row.setAttr("data-path", book.path);
     row.createSpan({ cls: "lsb-book-icon" }).setText("•");
     const main = row.createDiv({ cls: "lsb-book-main" });
-    main.createDiv({ cls: "lsb-book-title", text: book.title });
-    if (book.group) main.createDiv({ cls: "lsb-book-meta", text: book.group });
+    appendHit(main.createDiv({ cls: "lsb-book-title" }), book.title, query);
+    if (book.group) appendHit(main.createDiv({ cls: "lsb-book-meta" }), book.group, query);
     row.setAttribute("title", "单击切换书籍 · 长按在新标签页打开");
 
     // 右侧「更多」：加入正在阅读 / 分享 / 另开 / 忽略，都收在这一个入口里
@@ -1009,7 +1283,6 @@ export class LibrarySidebarView extends ItemView {
     });
 
     // 多标签时标出当前正在看的那本（侧栏重绘后也能认出来）
-    const current = this.plugin.activeReaderPath?.() ?? "";
     row.toggleClass("is-current", !!current && current === book.path);
 
     this.bindLongPress(
@@ -1047,13 +1320,286 @@ export class LibrarySidebarView extends ItemView {
         onClick: () => void this.plugin.openInNewTab(book),
       },
       {
+        icon: "folder",
+        label: "在文件列表中定位",
+        onClick: () => this.revealInFiles(book.path, book.title),
+      },
+      {
         icon: "eye-off",
         label: "忽略这本书",
-        danger: true,
         onClick: () => void this.ignoreBook(book),
+      },
+      {
+        icon: "trash",
+        label: "删除这本书",
+        danger: true,
+        sep: true,
+        onClick: () => void this.deleteBooks([book], `《${book.title}》`),
       },
     ];
     showPopup(anchor, items, book.title, book.group || book.path);
+  }
+
+  /** vault 里的真实文件对象（测试桩用普通对象，按 path 认） */
+  private fileOfPath(path: string): VaultFileLike | null {
+    const vault = this.app.vault as unknown as VaultLike;
+    const f = vault.getAbstractFileByPath?.(path);
+    return f && f.path === path ? f : null;
+  }
+
+  private fileOf(book: BookMeta): VaultFileLike | null {
+    return this.fileOfPath(book.path);
+  }
+
+  /** 给文件列表里的目标行（及其父目录）加临时标记 */
+  private markRevealed(el: HTMLElement, target: boolean) {
+    const cls = target ? "ls-reveal-flash" : "ls-reveal-parent";
+    el.removeClass(target ? "ls-reveal-parent" : "ls-reveal-flash");
+    const prev = this.revealTimers.get(el);
+    if (prev) window.clearTimeout(prev);
+    el.addClass(cls);
+    this.revealMarked.add(el);
+    const timer = window.setTimeout(() => {
+      el.removeClass(cls);
+      this.revealTimers.delete(el);
+      this.revealMarked.delete(el);
+    }, 4000);
+    this.revealTimers.set(el, timer);
+  }
+
+  /** 找到文件列表真正可滚的容器；目标还没渲染出来时也能从 view 里找到 */
+  private explorerScroller(explorer: FileExplorerLike, el?: HTMLElement): HTMLElement | null {
+    let fallback: HTMLElement | null = null;
+    if (el?.isConnected) {
+      let cur: HTMLElement | null = el.parentElement;
+      while (cur) {
+        const overflow = window.getComputedStyle(cur).overflowY;
+        if (overflow === "auto" || overflow === "scroll") {
+          if (cur.clientHeight > 0) return cur;
+          fallback ??= cur;
+        }
+        cur = cur.parentElement;
+      }
+    }
+    if (fallback) return fallback;
+    const root = explorer.containerEl;
+    if (!root) return null;
+    const nav = root.querySelector<HTMLElement>(".nav-files-container");
+    if (nav) return nav;
+    for (const candidate of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+      const overflow = window.getComputedStyle(candidate).overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && candidate.clientHeight > 0) {
+        return candidate;
+      }
+    }
+    return root;
+  }
+
+  /**
+   * 把条目滚到可视区域中央。条目已被虚拟列表收起来时，按当前可见的 fileItems
+   * 顺序估算落点，等它渲染出来再按 rect 精调 —— 只靠 scrollIntoView 在长列表里常常没反应。
+   */
+  private scrollRevealItem(
+    el: HTMLElement,
+    container: HTMLElement | null,
+    items: Record<string, FileItemLike> | undefined,
+    item: FileItemLike
+  ) {
+    if (!container) {
+      el.scrollIntoView({ block: "center", inline: "nearest" });
+      return;
+    }
+    if (el.isConnected && activeDocument.body.contains(el)) {
+      const er = el.getBoundingClientRect();
+      if (er.height > 0) {
+        const cr = container.getBoundingClientRect();
+        const wanted = er.top - cr.top + container.scrollTop - container.clientHeight / 2 + er.height / 2;
+        const next = Math.max(0, wanted);
+        if (Math.abs(next - container.scrollTop) > 1) container.scrollTop = next;
+        return;
+      }
+    }
+    // 虚拟列表把行卸载了：按比例估算，后续重试会把它精确居中
+    if (!items) return;
+    const all = Object.values(items);
+    const visible = all.filter((it) => {
+      let p = it.parent;
+      while (p) {
+        if (p.collapsed) return false;
+        p = p.parent;
+      }
+      return true;
+    });
+    const idx = visible.indexOf(item);
+    if (idx < 0) return;
+    const inner = container.firstElementChild as HTMLElement | null;
+    const total = inner
+      ? parseFloat(inner.style.minHeight) || inner.scrollHeight || container.scrollHeight
+      : container.scrollHeight;
+    const ratio = idx / Math.max(1, visible.length - 1);
+    container.scrollTop = Math.max(0, ratio * total - container.clientHeight / 2);
+  }
+
+  /**
+   * 跳到左侧文件列表里的对应文件 / 文件夹，标出目标并滚到可见处；不打开文件正文。
+   * 优先用文件列表内部的 fileItems（展开父目录 + 自己算滚动位置），
+   * 拿不到再退回核心插件的 revealInFolder —— 两条路都不会打开书。
+   */
+  private revealInFiles(path: string, label: string, folder = false) {
+    // 新一轮定位：撤掉旧标记，并让上一轮还在排队的重试全部作废
+    const token = ++this.revealToken;
+    for (const el of Array.from(this.revealMarked)) {
+      window.clearTimeout(this.revealTimers.get(el) ?? 0);
+      el.removeClass("ls-reveal-flash");
+      el.removeClass("ls-reveal-parent");
+      this.revealTimers.delete(el);
+    }
+    this.revealMarked.clear();
+
+    const file = this.fileOfPath(path);
+    if (!file) {
+      new Notice(`找不到${folder ? "文件夹" : "文件"}：${path}`);
+      return;
+    }
+    const ws = this.app.workspace as unknown as WorkspaceLike;
+    const leaves = ws.getLeavesOfType?.("file-explorer") ?? [];
+    // 多窗口时优先用看得见的那个文件列表
+    const visible = (leaf: { containerEl?: HTMLElement }) =>
+      !!leaf.containerEl?.isConnected && window.getComputedStyle(leaf.containerEl).display !== "none";
+    const ordered = leaves.slice().sort((a, b) => Number(visible(b)) - Number(visible(a)));
+    for (const leaf of ordered) {
+      const explorer = leaf?.view;
+      if (!explorer) continue;
+      ws.revealLeaf?.(leaf);
+      const items = explorer.fileItems;
+      const item = items?.[path];
+      if (item) {
+        // 先让 Obsidian 自己把目标展开并带进视野；虚拟列表的滚动它最清楚。
+        // 之后我们再补一次居中与标记，两条路都不打开正文。
+        if (typeof explorer.revealInFolder === "function") explorer.revealInFolder(file);
+        try {
+          explorer.tree?.setFocusedItem?.(item, true);
+        } catch (e) {
+          console.warn("[Living Stone] 文件列表聚焦失败", path, e);
+        }
+        const parents: HTMLElement[] = [];
+        let p = item.parent;
+        while (p) {
+          p.setCollapsed?.(false);
+          if (p.selfEl && p.selfEl !== item.selfEl) parents.push(p.selfEl);
+          p = p.parent;
+        }
+        const el = item.selfEl;
+        const container = this.explorerScroller(explorer, el);
+        const tryCenter = () => {
+          if (token !== this.revealToken) return;
+          // 目标还没被虚拟列表渲染出来时也要先滚，否则永远等不到它出现
+          if (el) this.scrollRevealItem(el, container, items, item);
+          if (!el || !el.isConnected || !activeDocument.body.contains(el)) return;
+          this.markRevealed(el, true);
+          for (const parent of parents) this.markRevealed(parent, false);
+        };
+        // 展开父目录后，虚拟列表往往晚几帧才把目标渲染出来，反复校准到居中
+        tryCenter();
+        window.requestAnimationFrame(() => {
+          tryCenter();
+          window.requestAnimationFrame(() => tryCenter());
+        });
+        window.setTimeout(tryCenter, 80);
+        window.setTimeout(tryCenter, 220);
+        window.setTimeout(tryCenter, 500);
+        new Notice(`已在文件列表定位：${label}`);
+        return;
+      }
+      if (!folder && typeof explorer.revealInFolder === "function") {
+        explorer.revealInFolder(file);
+        new Notice(`已在文件列表定位：${label}`);
+        return;
+      }
+    }
+    new Notice("没有找到文件列表，请先打开左侧文件列表再定位");
+  }
+
+  private confirmDelete(title: string, message: string, confirmText: string): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      new ConfirmModal(this.app, {
+        title,
+        message,
+        confirmText,
+        danger: true,
+        onConfirm: () => resolve(true),
+        onCancel: () => resolve(false),
+      }).open();
+    });
+  }
+
+  /** 删除书籍：先二次确认，再把文件移进回收站（不做永久删除） */
+  private async deleteBooks(books: BookMeta[], label: string) {
+    const files = books
+      .map((b) => this.fileOf(b))
+      .filter((f): f is VaultFileLike => !!f);
+    if (!files.length) {
+      new Notice("找不到对应的 md 文件，可能已被移动或删除");
+      return;
+    }
+    const ok = await this.confirmDelete(
+      `删除${label}`,
+      `确定要删除${label}吗？共 ${books.length} 篇文档。\n文件会移到系统回收站（不可用时移入书库内的 .trash），可以从回收站恢复；文件夹会保留。`,
+      `删除 ${books.length} 篇`
+    );
+    if (!ok) return;
+    let done = 0;
+    const vault = this.app.vault as unknown as VaultLike;
+    const manager = (this.app as unknown as { fileManager?: FileManagerLike }).fileManager;
+    for (const file of files) {
+      try {
+        if (typeof vault.trash === "function") await vault.trash(file, true);
+        else if (typeof manager?.trashFile === "function") await manager.trashFile(file);
+        else await vault.delete?.(file, true);
+        done++;
+      } catch (e) {
+        console.warn("[Living Stone] 删除失败", file.path, e);
+      }
+    }
+    new Notice(done ? `已删除 ${done} 篇，可在回收站恢复` : "删除失败，请检查文件权限");
+    this.scheduleRebuild();
+    this.plugin.refreshViews?.();
+  }
+
+  /**
+   * 删除真正空的文件夹。书库树里的「空」只表示没有 Markdown，
+   * 所以删之前再看一眼 TFolder 的真实 children，里面还有别的文件就不动它。
+   */
+  private async deleteEmptyFolder(node: TreeNode, rootPath: string) {
+    const path = rootPath ? `${rootPath}/${node.rel}` : node.rel;
+    const vault = this.app.vault as unknown as VaultLike;
+    const folder = vault.getAbstractFileByPath?.(path);
+    if (!folder) {
+      new Notice(`找不到文件夹：${path}`);
+      return;
+    }
+    if (Array.isArray(folder.children) && folder.children.length) {
+      new Notice("这个文件夹里还有其他文件，不能按空文件夹删除");
+      return;
+    }
+    const ok = await this.confirmDelete(
+      `删除文件夹「${node.name}」`,
+      `确定要删除文件夹「${node.name}」吗？\n文件夹会移到系统回收站（不可用时移入书库内的 .trash），可以从回收站恢复。`,
+      "删除文件夹"
+    );
+    if (!ok) return;
+    const manager = (this.app as unknown as { fileManager?: FileManagerLike }).fileManager;
+    try {
+      if (typeof vault.trash === "function") await vault.trash(folder, true);
+      else if (typeof manager?.trashFolder === "function") await manager.trashFolder(folder);
+      else await vault.delete?.(folder, true);
+      new Notice("已删除文件夹，可在回收站恢复");
+      this.scheduleRebuild();
+      this.plugin.refreshViews?.();
+    } catch (e) {
+      console.warn("[Living Stone] 删除文件夹失败", path, e);
+      new Notice("删除失败，请检查文件权限");
+    }
   }
 
   /** 分类下的全部书（含子分类），打包分享用 */
@@ -1064,7 +1610,7 @@ export class LibrarySidebarView extends ItemView {
   }
 
   /** 分类行的「更多」菜单：整包分享 + 忽略 */
-  private openDirMenu(anchor: HTMLElement, node: TreeNode) {
+  private openDirMenu(anchor: HTMLElement, node: TreeNode, rootPath = "") {
     const books = this.booksOf(node);
     const items: PopupItem[] = [];
     if (books.length) {
@@ -1080,19 +1626,37 @@ export class LibrarySidebarView extends ItemView {
         hint: `${books.length} 篇打包`,
         onClick: () => void this.plugin.shareBooks(books, node.name),
       });
+      const dirPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
+      items.push({
+        icon: "folder",
+        label: "在文件列表中定位",
+        hint: `${books.length} 篇`,
+        onClick: () => this.revealInFiles(dirPath, node.name, true),
+      });
     }
+    // 「删除」永远是最后一项：危险操作放末尾，不会被顺手点到
     items.push({
       icon: "eye-off",
       label: "忽略此文件夹",
       danger: true,
-      sep: true,
+      sep: !!books.length,
       onClick: () => void this.ignoreDir(node.rel),
     });
+    if (books.length) {
+      items.push({
+        icon: "trash",
+        label: "删除整个分类",
+        hint: `${books.length} 篇`,
+        danger: true,
+        sep: true,
+        onClick: () => void this.deleteBooks(books, `分类「${node.name}」`),
+      });
+    }
     // 顶层目录的 rel 和名字一样，就别在菜单头里重复一遍
     showPopup(anchor, items, node.name, node.rel === node.name ? "" : node.rel);
   }
 
-  private renderNode(parent: HTMLElement, node: TreeNode, depth: number) {
+  private renderNode(parent: HTMLElement, node: TreeNode, depth: number, rootPath = "") {
     const row = parent.createDiv({ cls: "lsb-dir" });
     row.style.paddingLeft = 6 + depth * 12 + "px";
 
@@ -1116,14 +1680,27 @@ export class LibrarySidebarView extends ItemView {
       moreBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        const folderPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
         showPopup(
           moreBtn,
           [
+            {
+              icon: "folder",
+              label: "在文件列表中定位",
+              onClick: () => this.revealInFiles(folderPath, node.name, true),
+            },
             {
               icon: "eye-off",
               label: "隐藏这个空文件夹",
               danger: true,
               onClick: () => void this.ignoreDir(node.rel),
+            },
+            {
+              icon: "trash",
+              label: "删除这个空文件夹",
+              danger: true,
+              sep: true,
+              onClick: () => void this.deleteEmptyFolder(node, rootPath),
             },
           ],
           node.name,
@@ -1151,7 +1728,7 @@ export class LibrarySidebarView extends ItemView {
     }
     moreBtn.addEventListener("click", (e) => {
       e.preventDefault();
-      this.openDirMenu(moreBtn, node);
+      this.openDirMenu(moreBtn, node, rootPath);
     });
 
     const kids = parent.createDiv({ cls: "lsb-kids" });
@@ -1161,7 +1738,7 @@ export class LibrarySidebarView extends ItemView {
     const fill = () => {
       if (filled) return;
       filled = true;
-      this.renderChildren(kids, node, depth);
+      this.renderChildren(kids, node, depth, rootPath);
     };
 
     const apply = (open: boolean) => {
@@ -1182,8 +1759,8 @@ export class LibrarySidebarView extends ItemView {
     apply(this.expanded.has(node.rel));
   }
 
-  private renderChildren(kids: HTMLElement, node: TreeNode, depth: number) {
-    for (const child of node.children) this.renderNode(kids, child, depth + 1);
+  private renderChildren(kids: HTMLElement, node: TreeNode, depth: number, rootPath = "") {
+    for (const child of node.children) this.renderNode(kids, child, depth + 1, rootPath);
 
     const pad = 18 + depth * 12 + "px";
     let shown = 0;

@@ -23,7 +23,7 @@ __export(main_exports, {
   default: () => LivingStonePlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian11 = require("obsidian");
+var import_obsidian12 = require("obsidian");
 
 // src/library.ts
 var import_obsidian = require("obsidian");
@@ -594,7 +594,7 @@ var TYPO_DEFAULTS = {
 };
 
 // src/views/library.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian5 = require("obsidian");
 
 // src/icons.ts
 var import_obsidian2 = require("obsidian");
@@ -949,6 +949,37 @@ async function fullTextSearch(query, books, read, hooks = {}) {
 }
 
 // src/ui.ts
+function appendHit(el, text, query) {
+  const terms = String(query != null ? query : "").trim().split(/[\s\u3000]+/).filter(Boolean).map((t) => t.toLowerCase());
+  if (!terms.length) {
+    el.setText(text);
+    return;
+  }
+  const low = text.toLowerCase();
+  const ranges = [];
+  for (const term of terms) {
+    let from = 0;
+    while (from <= low.length - term.length) {
+      const i = low.indexOf(term, from);
+      if (i < 0) break;
+      ranges.push([i, i + term.length]);
+      from = i + term.length;
+    }
+  }
+  if (!ranges.length) {
+    el.setText(text);
+    return;
+  }
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    if (start < cursor) continue;
+    if (start > cursor) el.appendText(text.slice(cursor, start));
+    el.createEl("mark", { cls: "ls-hit", text: text.slice(start, end) });
+    cursor = end;
+  }
+  if (cursor < text.length) el.appendText(text.slice(cursor));
+}
 function attachClearButton(parent, input) {
   const btn = parent.createEl("button", {
     cls: "ls-input-clear",
@@ -1107,6 +1138,17 @@ var SearchPane = class {
     this.progressEl = null;
     /** 结果统计 + 翻页：固定在结果列表上方，不随滚动移动 */
     this.fixedEl = null;
+    /** 顶部索引状态条：只留一句话，详情放设置页 */
+    this.indexEl = null;
+    this.indexStatus = {
+      state: "idle",
+      done: 0,
+      total: 0,
+      docs: 0,
+      bytes: 0,
+      builtAt: 0
+    };
+    this.unsubIndex = null;
     this.progressLabel = null;
     this.progressFill = null;
     // 范围选择：按钮在侧栏搜索框右边（视图创建后交进来），面板是挂 body 的浮窗
@@ -1119,8 +1161,12 @@ var SearchPane = class {
     this.scopeSumEl = null;
     this.scopeResetEl = null;
     this.scopeRows = /* @__PURE__ */ new Map();
+    /** 书库分组头的三态勾选框：一点全选 / 取消整个书库 */
+    this.scopeGroupBoxes = [];
     /** 打开面板时取一次目录树：每敲一个字都重建整棵树太浪费 */
     this.scopeNodeCache = [];
+    /** 目录树按书库切开后的分组（顺序即设置里的书库顺序） */
+    this.scopeGroupsCache = [];
     /** 目录树的父子索引，跟着 scopeNodeCache 一起失效 */
     this.scopeTree = null;
     this.scopeOpen = false;
@@ -1134,16 +1180,25 @@ var SearchPane = class {
   }
   // ---------------------------------------------------------------- 生命周期
   mount(parent, initialQuery) {
+    var _a, _b, _c;
     if (initialQuery !== void 0) this.query = initialQuery;
     this.root = parent.createDiv({ cls: "lss lss-inline" });
+    (_a = this.unsubIndex) == null ? void 0 : _a.call(this);
+    this.unsubIndex = (_c = (_b = this.plugin.searchIndex) == null ? void 0 : _b.subscribe((status) => {
+      this.indexStatus = status;
+      this.renderIndexStatus();
+    })) != null ? _c : null;
     this.render();
   }
   unmount() {
-    var _a;
+    var _a, _b;
     window.clearTimeout(this.runTimer);
+    (_a = this.unsubIndex) == null ? void 0 : _a.call(this);
+    this.unsubIndex = null;
+    this.indexEl = null;
     this.token++;
     this.closeScopePanel();
-    (_a = this.root) == null ? void 0 : _a.remove();
+    (_b = this.root) == null ? void 0 : _b.remove();
     this.root = null;
     this.listEl = null;
     this.progressEl = null;
@@ -1158,7 +1213,9 @@ var SearchPane = class {
     this.scopeSumEl = null;
     this.scopeResetEl = null;
     this.scopeRows.clear();
+    this.scopeGroupBoxes = [];
     this.scopeNodeCache = [];
+    this.scopeGroupsCache = [];
     this.scopeTree = null;
   }
   refresh() {
@@ -1232,6 +1289,8 @@ var SearchPane = class {
     this.scopeListEl = null;
     this.scopeSumEl = null;
     this.scopeResetEl = null;
+    this.indexEl = root.createDiv({ cls: "lss-index-status" });
+    this.renderIndexStatus();
     this.progressEl = root.createDiv({ cls: "lss-progress lsr-hidden" });
     this.progressLabel = this.progressEl.createDiv({ cls: "lss-progress-label", text: "" });
     const track = this.progressEl.createDiv({ cls: "lss-progress-track" });
@@ -1241,10 +1300,76 @@ var SearchPane = class {
     this.renderResults();
     if (this.query.trim() && !this.results) window.setTimeout(() => void this.run(), 0);
   }
+  /**
+   * 索引状态条：侧栏很窄，只说「建好没 / 多少篇」。
+   * 体积、更新时间与更新按钮都放设置页，不在这里堆一长串。
+   */
+  renderIndexStatus() {
+    const el = this.indexEl;
+    if (!el) return;
+    const s = this.indexStatus;
+    let text;
+    let extra = "";
+    if (s.state === "building") {
+      const pct = s.total ? Math.round(s.done / s.total * 100) : 0;
+      text = `\u6B63\u5728\u5EFA\u7ACB\u7D22\u5F15\uFF1A${s.done} / ${s.total}\uFF08${pct}%\uFF09`;
+      extra = " is-building";
+    } else if (s.state === "ready") {
+      text = `\u2713 \u7D22\u5F15\u5DF2\u5C31\u7EEA\uFF08${s.docs} \u7BC7\uFF09`;
+      extra = " is-ready";
+    } else if (s.state === "unavailable") {
+      text = "\u7D22\u5F15\u4E0D\u53EF\u7528\uFF0C\u68C0\u7D22\u4F1A\u626B\u63CF\u5168\u5E93";
+      extra = " is-off";
+    } else {
+      text = "\u7D22\u5F15\u51C6\u5907\u4E2D\u2026\uFF08\u540E\u53F0\u81EA\u52A8\u5EFA\u7ACB\uFF09";
+    }
+    el.className = "lss-index-status" + extra;
+    el.setText(text);
+  }
   // ---------------------------------------------------------------- 范围（多选）
+  /**
+   * 按书库分别建树，顺序跟左侧书库一致；同名目录只算一个范围。
+   * 面板只展示分组，范围本身仍按 rel 记账，老设置无需迁移。
+   */
+  scopeGroups() {
+    var _a, _b;
+    const roots = (_a = this.plugin.settings.dataRoots) != null ? _a : [];
+    const names = (_b = this.plugin.settings.dataRootNames) != null ? _b : [];
+    const groups = [];
+    const seen = /* @__PURE__ */ new Set();
+    const collect = (books, label) => {
+      const tree = this.plugin.library.buildTreeOf(books);
+      const nodes = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (c.count === 0) continue;
+          if (!seen.has(c.rel)) {
+            seen.add(c.rel);
+            nodes.push(c);
+          }
+          walk(c);
+        }
+      };
+      walk(tree);
+      if (nodes.length) groups.push({ name: label, nodes });
+    };
+    roots.forEach((root, i) => {
+      collect(
+        this.plugin.library.books.filter((b) => this.plugin.library.rootIndexOf(b) === i),
+        rootDisplayName(root, names[i])
+      );
+    });
+    const orphans = this.plugin.library.books.filter(
+      (b) => this.plugin.library.rootIndexOf(b) < 0
+    );
+    if (orphans.length) collect(orphans, "\u5176\u4ED6");
+    return groups;
+  }
   /** 去掉已经不存在的目录（改过库结构后老设置可能失效），顺手把嵌套范围收成最上层 */
   pruneScopes() {
-    const nodes = this.plugin.library.scopeNodes();
+    const groups = this.scopeGroups();
+    this.scopeGroupsCache = groups;
+    const nodes = groups.reduce((all, g) => all.concat(g.nodes), []);
     this.scopeNodeCache = nodes;
     this.scopeTree = null;
     const valid = new Set(nodes.map((n) => n.rel));
@@ -1327,6 +1452,7 @@ var SearchPane = class {
     this.scopeSumEl = null;
     this.scopeResetEl = null;
     this.scopeRows.clear();
+    this.scopeGroupBoxes = [];
     this.scopeFilter = "";
     if (had) this.syncScopeButton();
   }
@@ -1419,7 +1545,9 @@ var SearchPane = class {
     foot.createSpan({ cls: "lss-scope-tip", text: "\u52FE\u9009\u7236\u76EE\u5F55\uFF0C\u5176\u4E0B\u5B50\u76EE\u5F55\u4E00\u5E76\u8BA1\u5165" });
     const done = foot.createEl("button", { cls: "lss-scope-done", text: "\u5B8C\u6210" });
     done.addEventListener("click", () => this.closeScopePanel());
-    this.scopeNodeCache = this.plugin.library.scopeNodes();
+    const groups = this.scopeGroups();
+    this.scopeGroupsCache = groups;
+    this.scopeNodeCache = groups.reduce((all, g) => all.concat(g.nodes), []);
     this.scopeTree = null;
     this.renderScopeList();
     this.syncScopeChrome();
@@ -1434,6 +1562,7 @@ var SearchPane = class {
     const keep = list.scrollTop;
     list.empty();
     this.scopeRows.clear();
+    this.scopeGroupBoxes = [];
     const nodes = this.scopeNodeCache;
     const { kids } = this.treeIndex();
     const checked = this.checkedSet();
@@ -1449,9 +1578,9 @@ var SearchPane = class {
         }
       }
     }
-    const addRow = (node, depth, hasKids) => {
+    const addRow = (host, node, depth, hasKids) => {
       const on = checked.has(node.rel);
-      const row = list.createDiv({
+      const row = host.createDiv({
         cls: "lss-scope-row" + (depth ? " is-child" : "") + (hasKids ? " has-kids" : "") + (on ? " is-checked" : ""),
         attr: {
           role: "checkbox",
@@ -1485,17 +1614,57 @@ var SearchPane = class {
       });
       this.scopeRows.set(node.rel, { row, box });
     };
-    const walk = (parent, depth) => {
+    const walk = (host, items, depth) => {
       var _a, _b;
-      for (const node of (_a = kids.get(parent)) != null ? _a : []) {
+      for (const node of items) {
         if (q && !shown.has(node.rel)) continue;
-        const childCount = ((_b = kids.get(node.rel)) != null ? _b : []).length;
-        addRow(node, depth, childCount > 0);
-        if (childCount && (q || this.scopeExpanded.has(node.rel))) walk(node.rel, depth + 1);
+        const childCount = ((_a = kids.get(node.rel)) != null ? _a : []).length;
+        addRow(host, node, depth, childCount > 0);
+        if (childCount && (q || this.scopeExpanded.has(node.rel))) {
+          walk(host, (_b = kids.get(node.rel)) != null ? _b : [], depth + 1);
+        }
       }
     };
-    walk("", 0);
-    if (!list.children.length) {
+    const groups = this.scopeGroupsCache.length ? this.scopeGroupsCache : [{ name: "\u4E66\u5E93", nodes }];
+    const allRels = new Set(nodes.map((n) => n.rel));
+    let shownGroups = 0;
+    for (const g of groups) {
+      if (q && !g.nodes.some((n) => shown.has(n.rel))) continue;
+      const tops = g.nodes.filter((n) => !allRels.has(this.parentOf(n.rel)));
+      const rels = /* @__PURE__ */ new Set();
+      for (const n of tops.length ? tops : g.nodes) {
+        rels.add(n.rel);
+        for (const d of this.descendants(n.rel)) rels.add(d);
+      }
+      const ids = Array.from(rels);
+      const state = this.scopeGroupState(ids, checked);
+      const head = list.createDiv({
+        cls: "lss-scope-root" + (shownGroups++ ? "" : " is-first") + (state === "all" ? " is-checked" : state === "some" ? " is-partial" : ""),
+        attr: {
+          role: "checkbox",
+          "aria-checked": state === "all" ? "true" : state === "some" ? "mixed" : "false",
+          tabindex: "0",
+          title: state === "all" ? "\u53D6\u6D88\u6574\u4E2A\u4E66\u5E93" : "\u5168\u9009\u6574\u4E2A\u4E66\u5E93"
+        }
+      });
+      const box = head.createDiv({ cls: "lss-scope-root-box" });
+      box.setText(state === "all" ? "\u2713" : state === "some" ? "\u2013" : "");
+      head.createSpan({ cls: "lss-scope-root-name", text: g.name });
+      head.createSpan({
+        cls: "lss-scope-root-count",
+        text: `${g.nodes.length} \u7C7B`,
+        attr: { title: "\u8BE5\u4E66\u5E93\u7684\u5206\u7C7B\u6570" }
+      });
+      head.addEventListener("click", () => this.toggleScopeGroup(ids));
+      head.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        this.toggleScopeGroup(ids);
+      });
+      this.scopeGroupBoxes.push({ head, box, rels: ids });
+      walk(list, tops, 0);
+    }
+    if (!list.querySelector(".lss-scope-row")) {
       list.createDiv({
         cls: "lss-hint",
         text: q ? `\u6CA1\u6709\u5339\u914D\u300C${this.scopeFilter.trim()}\u300D\u7684\u76EE\u5F55` : "\u4E66\u5E93\u91CC\u8FD8\u6CA1\u6709\u5206\u7C7B\u76EE\u5F55"
@@ -1508,7 +1677,11 @@ var SearchPane = class {
   }
   /** 目录树的父子索引（只含面板里真显示的目录）；换缓存时一起失效 */
   treeIndex() {
-    if (!this.scopeNodeCache.length) this.scopeNodeCache = this.plugin.library.scopeNodes();
+    if (!this.scopeNodeCache.length) {
+      const groups = this.scopeGroups();
+      this.scopeGroupsCache = groups;
+      this.scopeNodeCache = groups.reduce((all, g) => all.concat(g.nodes), []);
+    }
     if (this.scopeTree) return this.scopeTree;
     const kids = /* @__PURE__ */ new Map();
     const parent = /* @__PURE__ */ new Map();
@@ -1598,6 +1771,36 @@ var SearchPane = class {
     }
     this.commitScopes(this.collapseScopes(on));
   }
+  /** 整个书库的勾选状态：一个都没勾 / 勾了一部分 / 全勾 */
+  scopeGroupState(rels, on) {
+    const hits = rels.reduce((n, r) => n + (on.has(r) ? 1 : 0), 0);
+    if (!hits) return "none";
+    return hits === rels.length ? "all" : "some";
+  }
+  /** 点书库头：没全勾就整库选上，已经全勾就整库取消 */
+  toggleScopeGroup(rels) {
+    var _a, _b, _c;
+    if (!rels.length) return;
+    const on = this.checkedSet();
+    const all = rels.every((r) => on.has(r));
+    for (const r of rels) {
+      if (all) on.delete(r);
+      else on.add(r);
+    }
+    const { kids, parent } = this.treeIndex();
+    const seen = /* @__PURE__ */ new Set();
+    for (const r of rels) {
+      let a = (_a = parent.get(r)) != null ? _a : "";
+      while (a && !seen.has(a)) {
+        seen.add(a);
+        const ks = (_b = kids.get(a)) != null ? _b : [];
+        if (ks.length && ks.every((k) => on.has(k.rel))) on.add(a);
+        else on.delete(a);
+        a = (_c = parent.get(a)) != null ? _c : "";
+      }
+    }
+    this.commitScopes(this.collapseScopes(on));
+  }
   syncScopePanel() {
     const on = this.checkedSet();
     for (const [rel, { row, box }] of this.scopeRows) {
@@ -1605,6 +1808,14 @@ var SearchPane = class {
       row.toggleClass("is-checked", checked);
       row.setAttr("aria-checked", checked ? "true" : "false");
       box.setText(checked ? "\u2713" : "");
+    }
+    for (const { head, box, rels } of this.scopeGroupBoxes) {
+      const state = this.scopeGroupState(rels, on);
+      head.toggleClass("is-checked", state === "all");
+      head.toggleClass("is-partial", state === "some");
+      head.setAttr("aria-checked", state === "all" ? "true" : state === "some" ? "mixed" : "false");
+      head.setAttr("title", state === "all" ? "\u53D6\u6D88\u6574\u4E2A\u4E66\u5E93" : "\u5168\u9009\u6574\u4E2A\u4E66\u5E93");
+      box.setText(state === "all" ? "\u2713" : state === "some" ? "\u2013" : "");
     }
   }
   commitScopes(next) {
@@ -1629,7 +1840,7 @@ var SearchPane = class {
   }
   // ---------------------------------------------------------------- 检索
   async run() {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c, _d, _e, _f, _g;
     if (!this.listEl) return;
     const q = this.query.trim();
     const token = ++this.token;
@@ -1639,17 +1850,19 @@ var SearchPane = class {
       return;
     }
     const books = this.books();
+    const candidate = (_b = (_a = this.plugin.searchIndex) == null ? void 0 : _a.candidates(q, books)) != null ? _b : null;
+    const scan = candidate ? books.filter((b) => candidate.has(b.path)) : books;
     this.results = null;
     this.listEl.empty();
-    (_a = this.fixedEl) == null ? void 0 : _a.empty();
+    (_c = this.fixedEl) == null ? void 0 : _c.empty();
     this.listEl.createDiv({
       cls: "lss-hint",
-      text: `\u6B63\u5728\u68C0\u7D22\u300C${q}\u300D\u2026\uFF08${books.length} \u7BC7\uFF09`
+      text: `\u6B63\u5728\u68C0\u7D22\u300C${q}\u300D\u2026\uFF08${scan.length} \u7BC7${candidate ? "\u5019\u9009" : ""}\uFF09`
     });
-    (_b = this.progressEl) == null ? void 0 : _b.removeClass("lsr-hidden");
+    (_d = this.progressEl) == null ? void 0 : _d.removeClass("lsr-hidden");
     if (this.progressFill) this.progressFill.style.removeProperty("width");
-    (_c = this.progressLabel) == null ? void 0 : _c.setText(`0 / ${books.length}\uFF080%\uFF09`);
-    const hits = await fullTextSearch(q, books, (b) => this.plugin.library.read(b), {
+    (_e = this.progressLabel) == null ? void 0 : _e.setText(`0 / ${scan.length}\uFF080%\uFF09`);
+    const hits = await fullTextSearch(q, scan, (b) => this.plugin.library.read(b), {
       limit: 2e3,
       cancelled: () => token !== this.token,
       onProgress: (done, total) => {
@@ -1662,8 +1875,8 @@ var SearchPane = class {
     });
     if (token !== this.token) return;
     if (q !== this.query.trim()) return;
-    if (!((_d = this.listEl) == null ? void 0 : _d.isConnected)) return;
-    (_e = this.progressEl) == null ? void 0 : _e.addClass("lsr-hidden");
+    if (!((_f = this.listEl) == null ? void 0 : _f.isConnected)) return;
+    (_g = this.progressEl) == null ? void 0 : _g.addClass("lsr-hidden");
     this.results = hits;
     this.renderResults();
   }
@@ -1764,7 +1977,7 @@ var SearchPane = class {
     if (pageCount > 1) this.renderPager(fixed, pageCount);
     for (const h of slice) {
       const row = box.createDiv({ cls: "lss-hit" });
-      row.createDiv({ cls: "lss-hit-title", text: h.book.title });
+      appendHit(row.createDiv({ cls: "lss-hit-title" }), h.book.title, q);
       const meta = row.createDiv({ cls: "lss-hit-meta" });
       meta.createSpan({ text: h.book.cat });
       if (h.book.group) {
@@ -2114,14 +2327,382 @@ function plainPreview(raw, max = 140) {
   return out.join(" ").slice(0, max).trim();
 }
 
+// src/confirm.ts
+var import_obsidian4 = require("obsidian");
+var ConfirmModal = class extends import_obsidian4.Modal {
+  constructor(app, opts) {
+    super(app);
+    this.opts = opts;
+    this.settled = false;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.createDiv({ cls: "ls-confirm-title", text: this.opts.title });
+    contentEl.createDiv({ cls: "ls-confirm-msg", text: this.opts.message });
+    const bar = contentEl.createDiv({ cls: "ls-confirm-bar" });
+    const cancel = bar.createEl("button", { cls: "ls-confirm-btn", text: "\u53D6\u6D88" });
+    cancel.addEventListener("click", () => this.close());
+    const ok = bar.createEl("button", {
+      cls: "ls-confirm-btn ls-confirm-btn" + (this.opts.danger ? " mod-warning" : " mod-cta"),
+      text: this.opts.confirmText || "\u786E\u5B9A"
+    });
+    ok.addEventListener("click", () => {
+      this.settled = true;
+      this.close();
+      void this.opts.onConfirm();
+    });
+  }
+  onClose() {
+    var _a, _b;
+    if (!this.settled) (_b = (_a = this.opts).onCancel) == null ? void 0 : _b.call(_a);
+    this.contentEl.empty();
+  }
+};
+
+// src/search-index.ts
+var BLOOM_BYTES = 512;
+var BLOOM_MASK = BLOOM_BYTES * 8 - 1;
+var SEEDS = [2654435769, 2246822507, 3266489909];
+var INDEX_VERSION2 = 1;
+var PAIR_CAP = 64;
+function fold(code) {
+  return code >= 65 && code <= 90 ? code + 32 : code;
+}
+function isGap(code) {
+  return code <= 32 || code === 12288 || code === 160;
+}
+function queryPairs(query) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const piece of String(query != null ? query : "").split(/[\s\u3000]+/)) {
+    if (!piece) continue;
+    let prev = -1;
+    for (let i = 0; i < piece.length; i++) {
+      const c = fold(piece.charCodeAt(i));
+      if (isGap(c)) {
+        prev = -1;
+        continue;
+      }
+      if (prev >= 0) {
+        const key = prev << 16 | c;
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push([prev, c]);
+        }
+      }
+      prev = c;
+      if (out.length >= PAIR_CAP) return out;
+    }
+  }
+  return out;
+}
+function bitOf(a, b, seed) {
+  let h = seed >>> 0;
+  h = Math.imul(h ^ a, 16777619) >>> 0;
+  h = Math.imul(h ^ b, 16777619) >>> 0;
+  return h & BLOOM_MASK;
+}
+function addText(bits, text) {
+  let prev = -1;
+  for (let i = 0; i < text.length; i++) {
+    const c = fold(text.charCodeAt(i));
+    if (isGap(c)) {
+      prev = -1;
+      continue;
+    }
+    if (prev >= 0) {
+      for (const seed of SEEDS) {
+        const bit = bitOf(prev, c, seed);
+        bits[bit >>> 3] |= 1 << (bit & 7);
+      }
+    }
+    prev = c;
+  }
+}
+function hasPair(bits, a, b) {
+  for (const seed of SEEDS) {
+    const bit = bitOf(a, b, seed);
+    if (!(bits[bit >>> 3] & 1 << (bit & 7))) return false;
+  }
+  return true;
+}
+var DB_NAME = "living-stone-search";
+var IdbSearchIndexStore = class _IdbSearchIndexStore {
+  /** 库名参与 DB 名：手机上多个库共用 WebView 同源，不能让 A 库的签名串到 B 库 */
+  constructor(dbName = DB_NAME) {
+    this.dbName = dbName;
+    this.db = null;
+  }
+  async open() {
+    if (this.db) return this.db;
+    if (typeof indexedDB === "undefined") throw new Error("IndexedDB \u4E0D\u53EF\u7528");
+    this.db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open(this.dbName, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
+        if (!db.objectStoreNames.contains("docs")) db.createObjectStore("docs", { keyPath: "path" });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => {
+        var _a;
+        return reject(new Error(String((_a = req.error) != null ? _a : "IndexedDB \u6253\u5F00\u5931\u8D25")));
+      };
+    });
+    return this.db;
+  }
+  static req(request) {
+    return new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => {
+        var _a;
+        return reject(new Error(String((_a = request.error) != null ? _a : "IndexedDB \u8BFB\u53D6\u5931\u8D25")));
+      };
+    });
+  }
+  async load() {
+    const db = await this.open();
+    const tx = db.transaction(["meta", "docs"], "readonly");
+    const meta = await _IdbSearchIndexStore.req(
+      tx.objectStore("meta").get("meta")
+    );
+    const docs = await _IdbSearchIndexStore.req(
+      tx.objectStore("docs").getAll()
+    );
+    return { meta: meta != null ? meta : null, docs: docs != null ? docs : [] };
+  }
+  async save(meta, docs) {
+    const db = await this.open();
+    const tx = db.transaction(["meta", "docs"], "readwrite");
+    const store = tx.objectStore("docs");
+    store.clear();
+    for (const doc of docs) store.put(doc);
+    tx.objectStore("meta").put(meta, "meta");
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => {
+        var _a;
+        return reject(new Error(String((_a = tx.error) != null ? _a : "IndexedDB \u5199\u5165\u5931\u8D25")));
+      };
+      tx.onabort = () => {
+        var _a;
+        return reject(new Error(String((_a = tx.error) != null ? _a : "IndexedDB \u5199\u5165\u4E2D\u65AD")));
+      };
+    });
+  }
+  async clear() {
+    const db = await this.open();
+    const tx = db.transaction(["meta", "docs"], "readwrite");
+    tx.objectStore("docs").clear();
+    tx.objectStore("meta").delete("meta");
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => {
+        var _a;
+        return reject(new Error(String((_a = tx.error) != null ? _a : "IndexedDB \u6E05\u7A7A\u5931\u8D25")));
+      };
+      tx.onabort = () => {
+        var _a;
+        return reject(new Error(String((_a = tx.error) != null ? _a : "IndexedDB \u6E05\u7A7A\u4E2D\u65AD")));
+      };
+    });
+  }
+};
+function formatIndexInfo(s) {
+  if (!s.bytes || !s.builtAt) return "";
+  const mb = s.bytes >= 1048576;
+  const size = mb ? `${(s.bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(s.bytes / 1024))} KB`;
+  const d = new Date(s.builtAt);
+  const pad = (n) => String(n).padStart(2, "0");
+  const when = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `\uFF0C\u7EA6 ${size}\uFF0C\u66F4\u65B0\u4E8E ${when}`;
+}
+var SearchIndex = class _SearchIndex {
+  constructor(store, read) {
+    this.store = store;
+    this.read = read;
+    this.ready = false;
+    this.building = false;
+    /** clear() 要等正在跑的 ensure 结束，否则它最后那次写盘会把旧索引写回来 */
+    this.buildDone = null;
+    this.finishBuild = null;
+    /** 存储清不掉时也要强制全量重建，不能拿旧签名凑数 */
+    this.forceFull = false;
+    this.docs = /* @__PURE__ */ new Map();
+    this.bytes = 0;
+    this.builtAt = 0;
+    this.status = {
+      state: "idle",
+      done: 0,
+      total: 0,
+      docs: 0,
+      bytes: 0,
+      builtAt: 0
+    };
+    this.listeners = /* @__PURE__ */ new Set();
+  }
+  getStatus() {
+    return { ...this.status };
+  }
+  /** 订阅状态变化；订阅时立刻收到当前状态，返回取消订阅函数 */
+  subscribe(fn) {
+    this.listeners.add(fn);
+    fn(this.getStatus());
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+  /** 512 字节签名 + 路径与时间戳的粗略开销，够给用户看个量级 */
+  measure() {
+    let out = 0;
+    for (const d of this.docs.values()) out += BLOOM_BYTES + d.path.length * 2 + 48;
+    return out;
+  }
+  emit(patch) {
+    this.status = { ...this.status, bytes: this.bytes, builtAt: this.builtAt, ...patch };
+    const snapshot = { ...this.status };
+    for (const fn of this.listeners) fn(snapshot);
+  }
+  static stamp(book) {
+    var _a, _b;
+    return { mtime: (_a = book.mtime) != null ? _a : 0, size: (_b = book.size) != null ? _b : 0 };
+  }
+  /** 后台建索引：指纹变了全量重建，否则只重建修改过的书 */
+  async ensure(books, fingerprint, onProgress) {
+    var _a;
+    if (this.building || books.length === 0) return;
+    this.building = true;
+    this.buildDone = new Promise((resolve) => {
+      this.finishBuild = resolve;
+    });
+    this.emit({ state: "building", done: 0, total: books.length, docs: this.docs.size });
+    try {
+      const { meta, docs } = await this.store.load();
+      const usable = !this.forceFull && !!meta && meta.version === INDEX_VERSION2 && meta.fingerprint === fingerprint && docs.length > 0;
+      const loaded = /* @__PURE__ */ new Map();
+      if (usable) {
+        for (const doc of docs) loaded.set(doc.path, doc);
+      }
+      this.docs = loaded;
+      this.builtAt = usable && meta ? meta.builtAt : 0;
+      this.bytes = this.measure();
+      const wanted = new Set(books.map((b) => b.path));
+      let pruned = 0;
+      for (const path of Array.from(this.docs.keys())) {
+        if (!wanted.has(path)) {
+          this.docs.delete(path);
+          pruned++;
+        }
+      }
+      const dirty = usable ? books.filter((b) => {
+        const old = this.docs.get(b.path);
+        const now = _SearchIndex.stamp(b);
+        return !old || old.mtime !== now.mtime || old.size !== now.size;
+      }) : books.slice();
+      this.emit({ state: "building", done: 0, total: dirty.length, docs: this.docs.size });
+      if (dirty.length || pruned > 0) {
+        for (let i = 0; i < dirty.length; i++) {
+          const book = dirty[i];
+          const now = _SearchIndex.stamp(book);
+          try {
+            const raw = await this.read(book);
+            const bloom = new Uint8Array(BLOOM_BYTES);
+            addText(bloom, raw);
+            this.docs.set(book.path, { path: book.path, ...now, bloom });
+          } catch (e) {
+            this.docs.delete(book.path);
+            console.warn("[Living Stone] \u641C\u7D22\u7D22\u5F15\u8DF3\u8FC7", book.path, e);
+          }
+          onProgress == null ? void 0 : onProgress(i + 1, dirty.length);
+          this.bytes = this.measure();
+          this.emit({
+            state: "building",
+            done: i + 1,
+            total: dirty.length,
+            docs: this.docs.size
+          });
+          if (i % 16 === 15) await new Promise((r) => window.setTimeout(r, 0));
+        }
+        const next = { version: INDEX_VERSION2, fingerprint, builtAt: Date.now() };
+        await this.store.save(next, Array.from(this.docs.values()));
+        this.builtAt = next.builtAt;
+        this.bytes = this.measure();
+        this.forceFull = false;
+      }
+      this.ready = true;
+      onProgress == null ? void 0 : onProgress(dirty.length, dirty.length);
+      this.emit({
+        state: "ready",
+        done: this.docs.size,
+        total: this.docs.size,
+        docs: this.docs.size
+      });
+    } catch (e) {
+      this.ready = false;
+      this.builtAt = 0;
+      this.bytes = 0;
+      this.emit({ state: "unavailable", done: 0, total: 0, docs: 0 });
+      console.warn("[Living Stone] \u641C\u7D22\u7D22\u5F15\u4E0D\u53EF\u7528\uFF0C\u6539\u7528\u5168\u5E93\u626B\u63CF", e);
+    } finally {
+      this.building = false;
+      this.buildDone = null;
+      (_a = this.finishBuild) == null ? void 0 : _a.call(this);
+      this.finishBuild = null;
+    }
+  }
+  /**
+   * 返回可能命中的书路径；null 表示索引没建好或关键词太短，调用方应扫全库。
+   * 文件已改动但索引还没重建时，一并放进候选，宁可多读也不能漏。
+   */
+  candidates(query, books) {
+    if (!this.ready || !this.docs.size) return null;
+    const pairs = queryPairs(query);
+    if (!pairs.length) return null;
+    const out = /* @__PURE__ */ new Set();
+    for (const book of books) {
+      const doc = this.docs.get(book.path);
+      const now = _SearchIndex.stamp(book);
+      if (!doc || doc.mtime !== now.mtime || doc.size !== now.size) {
+        out.add(book.path);
+        continue;
+      }
+      let ok = true;
+      for (const [a, b] of pairs) {
+        if (!hasPair(doc.bloom, a, b)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) out.add(book.path);
+    }
+    return out;
+  }
+  /** 真正的「重建」：连持久化的签名一起清掉，下一次 ensure 全量重建 */
+  async clear() {
+    if (this.buildDone) await this.buildDone;
+    this.docs.clear();
+    this.ready = false;
+    this.forceFull = true;
+    this.builtAt = 0;
+    this.bytes = 0;
+    this.emit({ state: "idle", done: 0, total: 0, docs: 0 });
+    try {
+      await this.store.clear();
+    } catch (e) {
+      console.warn("[Living Stone] \u6E05\u7A7A\u641C\u7D22\u7D22\u5F15\u5931\u8D25\uFF0C\u4E0B\u6B21\u5C06\u5F3A\u5236\u5168\u91CF\u91CD\u5EFA", e);
+    }
+  }
+};
+
 // src/views/library.ts
 var VIEW_TYPE_LIBRARY = "living-stone-library";
 var BOOKS_PER_PAGE = 300;
+var FLAT_CAT_PAGE = 20;
 var TAB_META = {
   library: { label: "\u4E66\u5E93", icon: "library" },
   search: { label: "\u641C\u7D22", icon: "search" }
 };
-var LibrarySidebarView = class extends import_obsidian4.ItemView {
+var LibrarySidebarView = class extends import_obsidian5.ItemView {
   constructor(leaf, plugin) {
     var _a;
     super(leaf);
@@ -2129,6 +2710,12 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
     this.tab = "library";
     /** 书库子页的筛选词（只筛书名，不动目录结构） */
     this.libFilter = "";
+    /** 筛选结果里用户手动收起的书库 / 分类，默认全展开 */
+    this.filterCollapsed = /* @__PURE__ */ new Set();
+    /** 分类各自已加载到第几本；收起一个大类不影响别的类 */
+    this.filterPages = /* @__PURE__ */ new Map();
+    /** 上次筛选词：换词时清空折叠与分页，重新按命中量决定默认展开方式 */
+    this.flatQuery = "";
     /** 搜索子页的关键词，与书库筛选各记各的，切页不会互相覆盖 */
     this.searchQuery = "";
     this.pane = null;
@@ -2152,6 +2739,8 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
     /** 齿轮按钮：浮窗贴着它弹，重绘后要重新绑 */
     this.libBtn = null;
     this.libFloat = null;
+    /** 书库管理面板里的索引状态订阅：面板关闭或重画时退订 */
+    this.libIndexUnsub = null;
     /** 「添加书库」路径补全的句柄：面板关掉时要把挂 body 的列表一起撤掉 */
     this.pathSuggest = null;
     /** 「正在阅读」书架是否展开：默认展开，收起只是临时状态，不写进设置 */
@@ -2163,7 +2752,13 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
      * 不记的话书库会跳回顶部（书架是横滑的，高度不变，按像素还原就够准）。
      */
     this.scrollMemo = { tree: 0, rail: 0 };
-    this.scheduleRebuild = (0, import_obsidian4.debounce)(
+    /** 文件列表定位的临时高亮：同一行重复定位时重置计时，别让旧计时器提前撤掉标记 */
+    this.revealTimers = /* @__PURE__ */ new WeakMap();
+    /** 当前正在标记的条目，换目标时先把旧标记撤掉 */
+    this.revealMarked = /* @__PURE__ */ new Set();
+    /** 每次定位 +1：旧定位的延迟重试看到令牌变了就不再滚动，避免把新目标挤走 */
+    this.revealToken = 0;
+    this.scheduleRebuild = (0, import_obsidian5.debounce)(
       () => {
         this.library.build(this.plugin.settings.dataRoots);
         this.render();
@@ -2171,7 +2766,7 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
       1500,
       true
     );
-    this.persistExpanded = (0, import_obsidian4.debounce)(() => {
+    this.persistExpanded = (0, import_obsidian5.debounce)(() => {
       this.plugin.settings.expanded = Array.from(this.expanded);
       void this.plugin.saveSettings();
     }, 500);
@@ -2197,12 +2792,45 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
       key: this.rootKey(i),
       name: rootDisplayName(root, names[i]),
       path: root,
+      index: i,
       // 空文件夹也补进树里，书库能反映真实目录结构
       tree: this.library.buildTreeOf(buckets[i], this.library.emptyDirsOf(i))
     }));
     const orphans = this.library.books.filter((b) => this.library.rootIndexOf(b) < 0);
     if (orphans.length) {
-      groups.push({ key: "@root:other", name: "\u5176\u4ED6", path: "", tree: this.library.buildTreeOf(orphans) });
+      groups.push({
+        key: "@root:other",
+        name: "\u5176\u4ED6",
+        path: "",
+        index: -1,
+        tree: this.library.buildTreeOf(orphans)
+      });
+    }
+    return groups;
+  }
+  /**
+   * 书名筛选专用的轻量分桶：只要书库名和书，不要目录树。
+   * 每敲一个字都会走这里，不能每次都 buildTreeOf 重建整棵目录。
+   */
+  flatGroups() {
+    var _a, _b;
+    const roots = (_a = this.plugin.settings.dataRoots) != null ? _a : [];
+    const names = (_b = this.plugin.settings.dataRootNames) != null ? _b : [];
+    const groups = roots.map((root, i) => ({
+      key: this.rootKey(i),
+      name: rootDisplayName(root, names[i]),
+      path: root,
+      index: i,
+      books: []
+    }));
+    const orphans = [];
+    for (const b of this.library.books) {
+      const i = this.library.rootIndexOf(b);
+      if (i >= 0 && groups[i]) groups[i].books.push(b);
+      else orphans.push(b);
+    }
+    if (orphans.length) {
+      groups.push({ key: "@root:other", name: "\u5176\u4ED6", path: "", index: -1, books: orphans });
     }
     return groups;
   }
@@ -2232,9 +2860,11 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
     this.render();
   }
   async onClose() {
-    var _a, _b;
-    (_a = this.libFloat) == null ? void 0 : _a.close();
-    (_b = this.pane) == null ? void 0 : _b.unmount();
+    var _a, _b, _c;
+    (_a = this.libIndexUnsub) == null ? void 0 : _a.call(this);
+    this.libIndexUnsub = null;
+    (_b = this.libFloat) == null ? void 0 : _b.close();
+    (_c = this.pane) == null ? void 0 : _c.unmount();
     this.contentEl.empty();
   }
   refresh() {
@@ -2341,6 +2971,8 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
         (_a = this.pane) == null ? void 0 : _a.onQueryChange(this.searchQuery);
       } else {
         this.libFilter = input.value;
+        const shelf = this.contentEl.querySelector(".lsb-now");
+        shelf == null ? void 0 : shelf.classList.toggle("lsr-hidden", !!this.libFilter);
         this.renderTree();
       }
     });
@@ -2381,10 +3013,12 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
   }
   /** 点齿轮：在侧栏之上弹一个浮窗，侧栏再矮也不占它的高度 */
   openLibPanel() {
-    var _a;
+    var _a, _b;
     const anchor = this.libBtn;
     if (!anchor || !anchor.isConnected) return;
-    (_a = this.libFloat) == null ? void 0 : _a.close();
+    (_a = this.libIndexUnsub) == null ? void 0 : _a.call(this);
+    this.libIndexUnsub = null;
+    (_b = this.libFloat) == null ? void 0 : _b.close();
     const float = openFloat({
       anchor,
       cls: "lsb-libpanel lsb-libpop",
@@ -2393,10 +3027,12 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
       // 路径补全列表挂 body，点它不算「点外面」
       inside: () => Array.from(activeDocument.querySelectorAll(".ls-path-ac")),
       onClose: () => {
-        var _a2;
+        var _a2, _b2;
+        (_a2 = this.libIndexUnsub) == null ? void 0 : _a2.call(this);
+        this.libIndexUnsub = null;
         this.libFloat = null;
         this.libPanelOpen = false;
-        (_a2 = this.pathSuggest) == null ? void 0 : _a2.destroy();
+        (_b2 = this.pathSuggest) == null ? void 0 : _b2.destroy();
         this.pathSuggest = null;
         this.syncLibButton();
       }
@@ -2440,7 +3076,7 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
         setting.open();
         (_a2 = setting.openTabById) == null ? void 0 : _a2.call(setting, this.plugin.manifest.id);
       } else {
-        new import_obsidian4.Notice("\u8BF7\u5230 \u8BBE\u7F6E \u2192 \u7B2C\u4E09\u65B9\u63D2\u4EF6 \u2192 Living Stone \u7BA1\u7406\u4E66\u5E93");
+        new import_obsidian5.Notice("\u8BF7\u5230 \u8BBE\u7F6E \u2192 \u7B2C\u4E09\u65B9\u63D2\u4EF6 \u2192 Living Stone \u7BA1\u7406\u4E66\u5E93");
       }
     });
     const close = head.createEl("button", {
@@ -2547,6 +3183,7 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
         void this.plugin.setCoverSize(item.key);
       });
     }
+    this.renderLibIndexActions(panel);
     const add = panel.createDiv({ cls: "lsb-libpanel-add" });
     add.createDiv({ cls: "lsb-libpanel-add-title", text: "\uFF0B \u6DFB\u52A0\u4E66\u5E93" });
     const pathField = add.createDiv({ cls: "lsb-libpanel-add-field" });
@@ -2575,7 +3212,7 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
       const path = normalizeRoot(pathInput.value.trim());
       if (!path) return;
       if (roots.some((r) => normalizeRoot(r) === path)) {
-        new import_obsidian4.Notice("\u8FD9\u4E2A\u4E66\u5E93\u5DF2\u7ECF\u6DFB\u52A0\u8FC7\u4E86");
+        new import_obsidian5.Notice("\u8FD9\u4E2A\u4E66\u5E93\u5DF2\u7ECF\u6DFB\u52A0\u8FC7\u4E86");
         return;
       }
       void commit([...roots, path], [...names, nameInput.value.trim()]);
@@ -2593,6 +3230,87 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
         submit();
       }
     });
+  }
+  /** 书库管理浮窗里的索引入口：状态一句话 + 增量更新 / 全部重建 */
+  renderLibIndexActions(parent) {
+    var _a, _b, _c;
+    const box = parent.createDiv({ cls: "lsb-libpanel-index" });
+    const head = box.createDiv({ cls: "lsb-libpanel-index-head" });
+    head.createSpan({ cls: "lsb-libpanel-index-title", text: "\u6B63\u6587\u68C0\u7D22\u7D22\u5F15" });
+    const actions = head.createDiv({ cls: "lsb-libpanel-index-actions" });
+    const incremental = actions.createEl("button", {
+      cls: "lsb-libpanel-index-btn",
+      text: "\u589E\u91CF\u66F4\u65B0",
+      attr: { "aria-label": "\u53EA\u66F4\u65B0\u4FEE\u6539\u8FC7\u7684\u6587\u6863", title: "\u53EA\u91CD\u65B0\u8BFB\u53D6\u4FEE\u6539\u8FC7\u7684\u6587\u6863" }
+    });
+    const rebuild = actions.createEl("button", {
+      cls: "lsb-libpanel-index-btn",
+      text: "\u5168\u90E8\u91CD\u5EFA",
+      attr: { "aria-label": "\u5168\u90E8\u91CD\u65B0\u751F\u6210\u7D22\u5F15", title: "\u6E05\u7A7A\u540E\u91CD\u65B0\u8BFB\u53D6\u6240\u6709\u6B63\u6587" }
+    });
+    const stateEl = box.createDiv({ cls: "lsb-libpanel-index-state" });
+    const unavailable = {
+      state: "unavailable",
+      done: 0,
+      total: 0,
+      docs: 0,
+      bytes: 0,
+      builtAt: 0
+    };
+    let updating = null;
+    const show = (s) => {
+      let text;
+      if (s.state === "building") {
+        const pct = s.total ? Math.round(s.done / s.total * 100) : 0;
+        text = `\u6B63\u5728\u5EFA\u7ACB\uFF1A${s.done} / ${s.total}\uFF08${pct}%\uFF09\u2026`;
+      } else if (s.state === "ready") {
+        text = `\u5DF2\u5C31\u7EEA\uFF1A${s.docs} \u7BC7${formatIndexInfo(s)}`;
+      } else if (s.state === "unavailable") {
+        text = "\u4E0D\u53EF\u7528\uFF0C\u68C0\u7D22\u4F1A\u626B\u63CF\u5168\u5E93";
+      } else {
+        text = "\u5C1A\u672A\u5EFA\u7ACB\uFF0C\u542F\u52A8\u540E\u4F1A\u81EA\u52A8\u5EFA\u7ACB";
+      }
+      stateEl.setText(text);
+      stateEl.className = "lsb-libpanel-index-state is-" + s.state;
+      const busy = !!updating || s.state === "building";
+      incremental.disabled = busy;
+      rebuild.disabled = busy;
+      incremental.setText(
+        updating === "inc" || !updating && s.state === "building" ? "\u66F4\u65B0\u4E2D\u2026" : "\u589E\u91CF\u66F4\u65B0"
+      );
+      rebuild.setText(updating === "full" ? "\u91CD\u5EFA\u4E2D\u2026" : "\u5168\u90E8\u91CD\u5EFA");
+    };
+    const run = (mode) => {
+      var _a2, _b2, _c2, _d, _e;
+      if (updating || ((_b2 = (_a2 = this.plugin.searchIndex) == null ? void 0 : _a2.getStatus) == null ? void 0 : _b2.call(_a2).state) === "building") return;
+      updating = mode;
+      show((_e = (_d = (_c2 = this.plugin.searchIndex) == null ? void 0 : _c2.getStatus) == null ? void 0 : _d.call(_c2)) != null ? _e : unavailable);
+      const task = mode === "inc" ? this.plugin.updateIndex() : this.plugin.rebuildIndex();
+      void Promise.resolve(task).then(() => {
+        var _a3, _b3, _c3, _d2, _e2;
+        updating = null;
+        this.library = this.plugin.library;
+        (_b3 = (_a3 = this.plugin).refreshViews) == null ? void 0 : _b3.call(_a3);
+        this.render();
+        show((_e2 = (_d2 = (_c3 = this.plugin.searchIndex) == null ? void 0 : _c3.getStatus) == null ? void 0 : _d2.call(_c3)) != null ? _e2 : unavailable);
+      }).catch((e) => {
+        var _a3, _b3, _c3;
+        console.warn(`[Living Stone] ${mode === "inc" ? "\u589E\u91CF\u66F4\u65B0" : "\u5168\u90E8\u91CD\u5EFA"}\u7D22\u5F15\u5931\u8D25`, e);
+        updating = null;
+        show((_c3 = (_b3 = (_a3 = this.plugin.searchIndex) == null ? void 0 : _a3.getStatus) == null ? void 0 : _b3.call(_a3)) != null ? _c3 : unavailable);
+      });
+    };
+    incremental.addEventListener("click", (e) => {
+      e.preventDefault();
+      run("inc");
+    });
+    rebuild.addEventListener("click", (e) => {
+      e.preventDefault();
+      run("full");
+    });
+    (_a = this.libIndexUnsub) == null ? void 0 : _a.call(this);
+    this.libIndexUnsub = (_c = (_b = this.plugin.searchIndex) == null ? void 0 : _b.subscribe(show)) != null ? _c : null;
+    if (!this.libIndexUnsub) show(unavailable);
   }
   // ------------------------------------------------------------------ 书库 / 搜索 子页
   /** 切换子页：只重建下半部分，头部与输入框原地复用 */
@@ -2883,7 +3601,7 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
     const fill = () => {
       if (filled) return;
       filled = true;
-      this.renderChildren(kids, group.tree, 0);
+      this.renderChildren(kids, group.tree, 0, group.path);
     };
     const apply = (open) => {
       row.toggleClass("is-open", open);
@@ -2966,7 +3684,13 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
       if (this.ignoreOpen) fill();
     });
   }
+  /**
+   * 筛选结果：书库 → 分类 → 书。
+   * 每组默认展开先画一小组，组末按类加载更多；收起某组只清掉它自己的书行，
+   * 其他组的书始终直接可见，也不用先点开分类才看到书。
+   */
   renderFlat(box) {
+    var _a, _b, _c, _d;
     const q = this.libFilter.toLowerCase();
     const hits = this.library.books.filter(
       (b) => (b.title + " " + b.rel).toLowerCase().includes(q)
@@ -2975,22 +3699,104 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
       box.createDiv({ cls: "lsb-empty", text: `\u6CA1\u6709\u5339\u914D\u300C${this.libFilter}\u300D\u7684\u4E66\u540D\u3002` });
       return;
     }
-    box.createDiv({ cls: "lsb-flat-head", text: `${hits.length} \u7BC7` });
-    for (const b of hits.slice(0, 300)) {
-      const row = box.createDiv({ cls: "lsb-book lsb-flat" });
-      this.decorateBookRow(row, b);
+    if (q !== this.flatQuery) {
+      this.flatQuery = q;
+      this.filterCollapsed.clear();
+      this.filterPages.clear();
     }
-    if (hits.length > 300) {
-      box.createDiv({ cls: "lsb-more", text: `\u8FD8\u6709 ${hits.length - 300} \u7BC7\uFF0C\u8BF7\u8F93\u5165\u66F4\u7CBE\u786E\u7684\u5173\u952E\u8BCD` });
+    const current = (_c = (_b = (_a = this.plugin).activeReaderPath) == null ? void 0 : _b.call(_a)) != null ? _c : "";
+    const groups = this.flatGroups().map((g) => ({
+      ...g,
+      books: hits.filter((b) => {
+        const i = this.library.rootIndexOf(b);
+        return g.index < 0 ? i < 0 : i === g.index;
+      })
+    })).filter((g) => g.books.length);
+    let catCount = 0;
+    for (const g of groups) {
+      catCount += new Set(g.books.map((b) => b.cat || "\uFF08\u672A\u5206\u7C7B\uFF09")).size;
+    }
+    box.createDiv({ cls: "lsb-flat-head", text: `\u627E\u5230 ${hits.length} \u7BC7 \xB7 ${catCount} \u7C7B` });
+    for (const g of groups) {
+      const rootRow = box.createDiv({ cls: "lsb-dir lsb-lib lsb-filter-root" });
+      setPluginIcon(rootRow.createSpan({ cls: "lsb-caret" }), "chevron-right", "\u25B8");
+      const rootName = rootRow.createSpan({
+        cls: "lsb-dir-name",
+        attr: { title: g.path || g.name }
+      });
+      appendHit(rootName, g.name, this.libFilter);
+      rootRow.createSpan({ cls: "lsb-count", text: String(g.books.length) });
+      const rootKids = box.createDiv({ cls: "lsb-kids" });
+      this.bindFilterFold(rootRow, rootKids, g.key);
+      const byCat = /* @__PURE__ */ new Map();
+      for (const b of g.books) {
+        const cat = b.cat || "\uFF08\u672A\u5206\u7C7B\uFF09";
+        const arr = byCat.get(cat);
+        if (arr) arr.push(b);
+        else byCat.set(cat, [b]);
+      }
+      for (const cat of Array.from(byCat.keys()).sort(naturalCompare)) {
+        const books = (_d = byCat.get(cat)) != null ? _d : [];
+        const key = g.key + "|" + cat;
+        const catRow = rootKids.createDiv({ cls: "lsb-dir lsb-filter-cat" });
+        setPluginIcon(catRow.createSpan({ cls: "lsb-caret" }), "chevron-right", "\u25B8");
+        appendHit(catRow.createSpan({ cls: "lsb-dir-name" }), cat, this.libFilter);
+        catRow.createSpan({ cls: "lsb-count", text: String(books.length) });
+        const kids = rootKids.createDiv({ cls: "lsb-kids" });
+        const fill = () => {
+          var _a2;
+          kids.empty();
+          const page = (_a2 = this.filterPages.get(key)) != null ? _a2 : FLAT_CAT_PAGE;
+          for (const b of books.slice(0, page)) {
+            const row = kids.createDiv({ cls: "lsb-book lsb-flat lsb-filter-book" });
+            this.decorateBookRow(row, b, current, this.libFilter);
+          }
+          if (books.length > page) {
+            const more = kids.createDiv({
+              cls: "lsb-more",
+              text: `\u7EE7\u7EED\u663E\u793A\u672C\u7C7B\u5269\u4F59 ${books.length - page} \u672C`
+            });
+            more.addEventListener("click", (e) => {
+              e.stopPropagation();
+              this.filterPages.set(key, page + FLAT_CAT_PAGE);
+              fill();
+            });
+          }
+        };
+        this.bindFilterFold(catRow, kids, key, fill);
+      }
     }
   }
-  decorateBookRow(row, book) {
-    var _a, _b, _c;
+  /**
+   * 筛选结果里一行标题的开合。带 fill 的分类按需画书：
+   * 收起时把书行从 DOM 摘掉，点开再画，大分类才不会一直占着渲染量。
+   */
+  bindFilterFold(row, kids, key, fill) {
+    const apply = () => {
+      var _a;
+      const open = !this.filterCollapsed.has(key);
+      row.toggleClass("is-open", open);
+      (_a = row.querySelector(".lsb-caret")) == null ? void 0 : _a.toggleClass("is-open", open);
+      kids.toggleClass("lsb-hidden", !open);
+      if (!open && fill) kids.empty();
+      else if (open && fill && !kids.children.length) {
+        if (!this.filterPages.has(key)) this.filterPages.set(key, FLAT_CAT_PAGE);
+        fill();
+      }
+    };
+    row.addEventListener("click", () => {
+      if (this.filterCollapsed.has(key)) this.filterCollapsed.delete(key);
+      else this.filterCollapsed.add(key);
+      apply();
+    });
+    apply();
+  }
+  decorateBookRow(row, book, current = ((_c) => (_c = ((_a) => ((_b) => (_b = (_a = this.plugin).activeReaderPath) == null ? void 0 : _b.call(_a))())()) != null ? _c : "")(), query = "") {
     row.setAttr("data-path", book.path);
     row.createSpan({ cls: "lsb-book-icon" }).setText("\u2022");
     const main = row.createDiv({ cls: "lsb-book-main" });
-    main.createDiv({ cls: "lsb-book-title", text: book.title });
-    if (book.group) main.createDiv({ cls: "lsb-book-meta", text: book.group });
+    appendHit(main.createDiv({ cls: "lsb-book-title" }), book.title, query);
+    if (book.group) appendHit(main.createDiv({ cls: "lsb-book-meta" }), book.group, query);
     row.setAttribute("title", "\u5355\u51FB\u5207\u6362\u4E66\u7C4D \xB7 \u957F\u6309\u5728\u65B0\u6807\u7B7E\u9875\u6253\u5F00");
     const moreBtn = row.createEl("button", {
       cls: "lsb-book-more clickable-icon",
@@ -3004,7 +3810,6 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
       e.preventDefault();
       this.openBookMenu(moreBtn, book);
     });
-    const current = (_c = (_b = (_a = this.plugin).activeReaderPath) == null ? void 0 : _b.call(_a)) != null ? _c : "";
     row.toggleClass("is-current", !!current && current === book.path);
     this.bindLongPress(
       row,
@@ -3041,13 +3846,268 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
         onClick: () => void this.plugin.openInNewTab(book)
       },
       {
+        icon: "folder",
+        label: "\u5728\u6587\u4EF6\u5217\u8868\u4E2D\u5B9A\u4F4D",
+        onClick: () => this.revealInFiles(book.path, book.title)
+      },
+      {
         icon: "eye-off",
         label: "\u5FFD\u7565\u8FD9\u672C\u4E66",
-        danger: true,
         onClick: () => void this.ignoreBook(book)
+      },
+      {
+        icon: "trash",
+        label: "\u5220\u9664\u8FD9\u672C\u4E66",
+        danger: true,
+        sep: true,
+        onClick: () => void this.deleteBooks([book], `\u300A${book.title}\u300B`)
       }
     ];
     showPopup(anchor, items, book.title, book.group || book.path);
+  }
+  /** vault 里的真实文件对象（测试桩用普通对象，按 path 认） */
+  fileOfPath(path) {
+    var _a;
+    const vault = this.app.vault;
+    const f = (_a = vault.getAbstractFileByPath) == null ? void 0 : _a.call(vault, path);
+    return f && f.path === path ? f : null;
+  }
+  fileOf(book) {
+    return this.fileOfPath(book.path);
+  }
+  /** 给文件列表里的目标行（及其父目录）加临时标记 */
+  markRevealed(el, target) {
+    const cls = target ? "ls-reveal-flash" : "ls-reveal-parent";
+    el.removeClass(target ? "ls-reveal-parent" : "ls-reveal-flash");
+    const prev = this.revealTimers.get(el);
+    if (prev) window.clearTimeout(prev);
+    el.addClass(cls);
+    this.revealMarked.add(el);
+    const timer = window.setTimeout(() => {
+      el.removeClass(cls);
+      this.revealTimers.delete(el);
+      this.revealMarked.delete(el);
+    }, 4e3);
+    this.revealTimers.set(el, timer);
+  }
+  /** 找到文件列表真正可滚的容器；目标还没渲染出来时也能从 view 里找到 */
+  explorerScroller(explorer, el) {
+    let fallback = null;
+    if (el == null ? void 0 : el.isConnected) {
+      let cur = el.parentElement;
+      while (cur) {
+        const overflow = window.getComputedStyle(cur).overflowY;
+        if (overflow === "auto" || overflow === "scroll") {
+          if (cur.clientHeight > 0) return cur;
+          fallback != null ? fallback : fallback = cur;
+        }
+        cur = cur.parentElement;
+      }
+    }
+    if (fallback) return fallback;
+    const root = explorer.containerEl;
+    if (!root) return null;
+    const nav = root.querySelector(".nav-files-container");
+    if (nav) return nav;
+    for (const candidate of Array.from(root.querySelectorAll("*"))) {
+      const overflow = window.getComputedStyle(candidate).overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && candidate.clientHeight > 0) {
+        return candidate;
+      }
+    }
+    return root;
+  }
+  /**
+   * 把条目滚到可视区域中央。条目已被虚拟列表收起来时，按当前可见的 fileItems
+   * 顺序估算落点，等它渲染出来再按 rect 精调 —— 只靠 scrollIntoView 在长列表里常常没反应。
+   */
+  scrollRevealItem(el, container, items, item) {
+    if (!container) {
+      el.scrollIntoView({ block: "center", inline: "nearest" });
+      return;
+    }
+    if (el.isConnected && activeDocument.body.contains(el)) {
+      const er = el.getBoundingClientRect();
+      if (er.height > 0) {
+        const cr = container.getBoundingClientRect();
+        const wanted = er.top - cr.top + container.scrollTop - container.clientHeight / 2 + er.height / 2;
+        const next = Math.max(0, wanted);
+        if (Math.abs(next - container.scrollTop) > 1) container.scrollTop = next;
+        return;
+      }
+    }
+    if (!items) return;
+    const all = Object.values(items);
+    const visible = all.filter((it) => {
+      let p = it.parent;
+      while (p) {
+        if (p.collapsed) return false;
+        p = p.parent;
+      }
+      return true;
+    });
+    const idx = visible.indexOf(item);
+    if (idx < 0) return;
+    const inner = container.firstElementChild;
+    const total = inner ? parseFloat(inner.style.minHeight) || inner.scrollHeight || container.scrollHeight : container.scrollHeight;
+    const ratio = idx / Math.max(1, visible.length - 1);
+    container.scrollTop = Math.max(0, ratio * total - container.clientHeight / 2);
+  }
+  /**
+   * 跳到左侧文件列表里的对应文件 / 文件夹，标出目标并滚到可见处；不打开文件正文。
+   * 优先用文件列表内部的 fileItems（展开父目录 + 自己算滚动位置），
+   * 拿不到再退回核心插件的 revealInFolder —— 两条路都不会打开书。
+   */
+  revealInFiles(path, label, folder = false) {
+    var _a, _b, _c, _d, _e, _f, _g;
+    const token = ++this.revealToken;
+    for (const el of Array.from(this.revealMarked)) {
+      window.clearTimeout((_a = this.revealTimers.get(el)) != null ? _a : 0);
+      el.removeClass("ls-reveal-flash");
+      el.removeClass("ls-reveal-parent");
+      this.revealTimers.delete(el);
+    }
+    this.revealMarked.clear();
+    const file = this.fileOfPath(path);
+    if (!file) {
+      new import_obsidian5.Notice(`\u627E\u4E0D\u5230${folder ? "\u6587\u4EF6\u5939" : "\u6587\u4EF6"}\uFF1A${path}`);
+      return;
+    }
+    const ws = this.app.workspace;
+    const leaves = (_c = (_b = ws.getLeavesOfType) == null ? void 0 : _b.call(ws, "file-explorer")) != null ? _c : [];
+    const visible = (leaf) => {
+      var _a2;
+      return !!((_a2 = leaf.containerEl) == null ? void 0 : _a2.isConnected) && window.getComputedStyle(leaf.containerEl).display !== "none";
+    };
+    const ordered = leaves.slice().sort((a, b) => Number(visible(b)) - Number(visible(a)));
+    for (const leaf of ordered) {
+      const explorer = leaf == null ? void 0 : leaf.view;
+      if (!explorer) continue;
+      (_d = ws.revealLeaf) == null ? void 0 : _d.call(ws, leaf);
+      const items = explorer.fileItems;
+      const item = items == null ? void 0 : items[path];
+      if (item) {
+        if (typeof explorer.revealInFolder === "function") explorer.revealInFolder(file);
+        try {
+          (_f = (_e = explorer.tree) == null ? void 0 : _e.setFocusedItem) == null ? void 0 : _f.call(_e, item, true);
+        } catch (e) {
+          console.warn("[Living Stone] \u6587\u4EF6\u5217\u8868\u805A\u7126\u5931\u8D25", path, e);
+        }
+        const parents = [];
+        let p = item.parent;
+        while (p) {
+          (_g = p.setCollapsed) == null ? void 0 : _g.call(p, false);
+          if (p.selfEl && p.selfEl !== item.selfEl) parents.push(p.selfEl);
+          p = p.parent;
+        }
+        const el = item.selfEl;
+        const container = this.explorerScroller(explorer, el);
+        const tryCenter = () => {
+          if (token !== this.revealToken) return;
+          if (el) this.scrollRevealItem(el, container, items, item);
+          if (!el || !el.isConnected || !activeDocument.body.contains(el)) return;
+          this.markRevealed(el, true);
+          for (const parent of parents) this.markRevealed(parent, false);
+        };
+        tryCenter();
+        window.requestAnimationFrame(() => {
+          tryCenter();
+          window.requestAnimationFrame(() => tryCenter());
+        });
+        window.setTimeout(tryCenter, 80);
+        window.setTimeout(tryCenter, 220);
+        window.setTimeout(tryCenter, 500);
+        new import_obsidian5.Notice(`\u5DF2\u5728\u6587\u4EF6\u5217\u8868\u5B9A\u4F4D\uFF1A${label}`);
+        return;
+      }
+      if (!folder && typeof explorer.revealInFolder === "function") {
+        explorer.revealInFolder(file);
+        new import_obsidian5.Notice(`\u5DF2\u5728\u6587\u4EF6\u5217\u8868\u5B9A\u4F4D\uFF1A${label}`);
+        return;
+      }
+    }
+    new import_obsidian5.Notice("\u6CA1\u6709\u627E\u5230\u6587\u4EF6\u5217\u8868\uFF0C\u8BF7\u5148\u6253\u5F00\u5DE6\u4FA7\u6587\u4EF6\u5217\u8868\u518D\u5B9A\u4F4D");
+  }
+  confirmDelete(title, message, confirmText) {
+    return new Promise((resolve) => {
+      new ConfirmModal(this.app, {
+        title,
+        message,
+        confirmText,
+        danger: true,
+        onConfirm: () => resolve(true),
+        onCancel: () => resolve(false)
+      }).open();
+    });
+  }
+  /** 删除书籍：先二次确认，再把文件移进回收站（不做永久删除） */
+  async deleteBooks(books, label) {
+    var _a, _b, _c;
+    const files = books.map((b) => this.fileOf(b)).filter((f) => !!f);
+    if (!files.length) {
+      new import_obsidian5.Notice("\u627E\u4E0D\u5230\u5BF9\u5E94\u7684 md \u6587\u4EF6\uFF0C\u53EF\u80FD\u5DF2\u88AB\u79FB\u52A8\u6216\u5220\u9664");
+      return;
+    }
+    const ok = await this.confirmDelete(
+      `\u5220\u9664${label}`,
+      `\u786E\u5B9A\u8981\u5220\u9664${label}\u5417\uFF1F\u5171 ${books.length} \u7BC7\u6587\u6863\u3002
+\u6587\u4EF6\u4F1A\u79FB\u5230\u7CFB\u7EDF\u56DE\u6536\u7AD9\uFF08\u4E0D\u53EF\u7528\u65F6\u79FB\u5165\u4E66\u5E93\u5185\u7684 .trash\uFF09\uFF0C\u53EF\u4EE5\u4ECE\u56DE\u6536\u7AD9\u6062\u590D\uFF1B\u6587\u4EF6\u5939\u4F1A\u4FDD\u7559\u3002`,
+      `\u5220\u9664 ${books.length} \u7BC7`
+    );
+    if (!ok) return;
+    let done = 0;
+    const vault = this.app.vault;
+    const manager = this.app.fileManager;
+    for (const file of files) {
+      try {
+        if (typeof vault.trash === "function") await vault.trash(file, true);
+        else if (typeof (manager == null ? void 0 : manager.trashFile) === "function") await manager.trashFile(file);
+        else await ((_a = vault.delete) == null ? void 0 : _a.call(vault, file, true));
+        done++;
+      } catch (e) {
+        console.warn("[Living Stone] \u5220\u9664\u5931\u8D25", file.path, e);
+      }
+    }
+    new import_obsidian5.Notice(done ? `\u5DF2\u5220\u9664 ${done} \u7BC7\uFF0C\u53EF\u5728\u56DE\u6536\u7AD9\u6062\u590D` : "\u5220\u9664\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u6587\u4EF6\u6743\u9650");
+    this.scheduleRebuild();
+    (_c = (_b = this.plugin).refreshViews) == null ? void 0 : _c.call(_b);
+  }
+  /**
+   * 删除真正空的文件夹。书库树里的「空」只表示没有 Markdown，
+   * 所以删之前再看一眼 TFolder 的真实 children，里面还有别的文件就不动它。
+   */
+  async deleteEmptyFolder(node, rootPath) {
+    var _a, _b, _c, _d;
+    const path = rootPath ? `${rootPath}/${node.rel}` : node.rel;
+    const vault = this.app.vault;
+    const folder = (_a = vault.getAbstractFileByPath) == null ? void 0 : _a.call(vault, path);
+    if (!folder) {
+      new import_obsidian5.Notice(`\u627E\u4E0D\u5230\u6587\u4EF6\u5939\uFF1A${path}`);
+      return;
+    }
+    if (Array.isArray(folder.children) && folder.children.length) {
+      new import_obsidian5.Notice("\u8FD9\u4E2A\u6587\u4EF6\u5939\u91CC\u8FD8\u6709\u5176\u4ED6\u6587\u4EF6\uFF0C\u4E0D\u80FD\u6309\u7A7A\u6587\u4EF6\u5939\u5220\u9664");
+      return;
+    }
+    const ok = await this.confirmDelete(
+      `\u5220\u9664\u6587\u4EF6\u5939\u300C${node.name}\u300D`,
+      `\u786E\u5B9A\u8981\u5220\u9664\u6587\u4EF6\u5939\u300C${node.name}\u300D\u5417\uFF1F
+\u6587\u4EF6\u5939\u4F1A\u79FB\u5230\u7CFB\u7EDF\u56DE\u6536\u7AD9\uFF08\u4E0D\u53EF\u7528\u65F6\u79FB\u5165\u4E66\u5E93\u5185\u7684 .trash\uFF09\uFF0C\u53EF\u4EE5\u4ECE\u56DE\u6536\u7AD9\u6062\u590D\u3002`,
+      "\u5220\u9664\u6587\u4EF6\u5939"
+    );
+    if (!ok) return;
+    const manager = this.app.fileManager;
+    try {
+      if (typeof vault.trash === "function") await vault.trash(folder, true);
+      else if (typeof (manager == null ? void 0 : manager.trashFolder) === "function") await manager.trashFolder(folder);
+      else await ((_b = vault.delete) == null ? void 0 : _b.call(vault, folder, true));
+      new import_obsidian5.Notice("\u5DF2\u5220\u9664\u6587\u4EF6\u5939\uFF0C\u53EF\u5728\u56DE\u6536\u7AD9\u6062\u590D");
+      this.scheduleRebuild();
+      (_d = (_c = this.plugin).refreshViews) == null ? void 0 : _d.call(_c);
+    } catch (e) {
+      console.warn("[Living Stone] \u5220\u9664\u6587\u4EF6\u5939\u5931\u8D25", path, e);
+      new import_obsidian5.Notice("\u5220\u9664\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u6587\u4EF6\u6743\u9650");
+    }
   }
   /** 分类下的全部书（含子分类），打包分享用 */
   booksOf(node) {
@@ -3056,7 +4116,7 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
     return out;
   }
   /** 分类行的「更多」菜单：整包分享 + 忽略 */
-  openDirMenu(anchor, node) {
+  openDirMenu(anchor, node, rootPath = "") {
     const books = this.booksOf(node);
     const items = [];
     if (books.length) {
@@ -3072,17 +4132,34 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
         hint: `${books.length} \u7BC7\u6253\u5305`,
         onClick: () => void this.plugin.shareBooks(books, node.name)
       });
+      const dirPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
+      items.push({
+        icon: "folder",
+        label: "\u5728\u6587\u4EF6\u5217\u8868\u4E2D\u5B9A\u4F4D",
+        hint: `${books.length} \u7BC7`,
+        onClick: () => this.revealInFiles(dirPath, node.name, true)
+      });
     }
     items.push({
       icon: "eye-off",
       label: "\u5FFD\u7565\u6B64\u6587\u4EF6\u5939",
       danger: true,
-      sep: true,
+      sep: !!books.length,
       onClick: () => void this.ignoreDir(node.rel)
     });
+    if (books.length) {
+      items.push({
+        icon: "trash",
+        label: "\u5220\u9664\u6574\u4E2A\u5206\u7C7B",
+        hint: `${books.length} \u7BC7`,
+        danger: true,
+        sep: true,
+        onClick: () => void this.deleteBooks(books, `\u5206\u7C7B\u300C${node.name}\u300D`)
+      });
+    }
     showPopup(anchor, items, node.name, node.rel === node.name ? "" : node.rel);
   }
-  renderNode(parent, node, depth) {
+  renderNode(parent, node, depth, rootPath = "") {
     const row = parent.createDiv({ cls: "lsb-dir" });
     row.style.paddingLeft = 6 + depth * 12 + "px";
     if (node.count === 0 && node.children.length === 0 && node.books.length === 0) {
@@ -3102,14 +4179,27 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
       moreBtn2.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        const folderPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
         showPopup(
           moreBtn2,
           [
+            {
+              icon: "folder",
+              label: "\u5728\u6587\u4EF6\u5217\u8868\u4E2D\u5B9A\u4F4D",
+              onClick: () => this.revealInFiles(folderPath, node.name, true)
+            },
             {
               icon: "eye-off",
               label: "\u9690\u85CF\u8FD9\u4E2A\u7A7A\u6587\u4EF6\u5939",
               danger: true,
               onClick: () => void this.ignoreDir(node.rel)
+            },
+            {
+              icon: "trash",
+              label: "\u5220\u9664\u8FD9\u4E2A\u7A7A\u6587\u4EF6\u5939",
+              danger: true,
+              sep: true,
+              onClick: () => void this.deleteEmptyFolder(node, rootPath)
             }
           ],
           node.name,
@@ -3135,14 +4225,14 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
     }
     moreBtn.addEventListener("click", (e) => {
       e.preventDefault();
-      this.openDirMenu(moreBtn, node);
+      this.openDirMenu(moreBtn, node, rootPath);
     });
     const kids = parent.createDiv({ cls: "lsb-kids" });
     let filled = false;
     const fill = () => {
       if (filled) return;
       filled = true;
-      this.renderChildren(kids, node, depth);
+      this.renderChildren(kids, node, depth, rootPath);
     };
     const apply = (open) => {
       row.toggleClass("is-open", open);
@@ -3159,8 +4249,8 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
     });
     apply(this.expanded.has(node.rel));
   }
-  renderChildren(kids, node, depth) {
-    for (const child of node.children) this.renderNode(kids, child, depth + 1);
+  renderChildren(kids, node, depth, rootPath = "") {
+    for (const child of node.children) this.renderNode(kids, child, depth + 1, rootPath);
     const pad = 18 + depth * 12 + "px";
     let shown = 0;
     const more = kids.createDiv({ cls: "lsb-more", text: `\u8FD8\u6709 ${node.books.length} \u7BC7\u2026` });
@@ -3187,7 +4277,7 @@ var LibrarySidebarView = class extends import_obsidian4.ItemView {
 };
 
 // src/views/reader.ts
-var import_obsidian5 = require("obsidian");
+var import_obsidian6 = require("obsidian");
 
 // src/debug.ts
 var DEBUG_FLAG = "living-stone-debug";
@@ -3237,7 +4327,7 @@ function readViewState(raw) {
   };
 }
 var DEBUG_BADGE = false;
-var ReaderView = class extends import_obsidian5.ItemView {
+var ReaderView = class extends import_obsidian6.ItemView {
   constructor(leaf, plugin) {
     var _a, _b;
     super(leaf);
@@ -3257,6 +4347,8 @@ var ReaderView = class extends import_obsidian5.ItemView {
     this.bodyEl = null;
     this.tocEl = null;
     this.railEl = null;
+    /** 指针沿滑轨扫过时「路过」的那个圆点：显示它的纲目，离开就收 */
+    this.railNear = null;
     /** 底部状态栏：总字数 + 全文进度 + 当前章节进度 */
     this.statusEl = null;
     this.statusCharsEl = null;
@@ -3522,6 +4614,7 @@ var ReaderView = class extends import_obsidian5.ItemView {
     const wrap = main.createDiv({ cls: "lsr-reader" });
     this.readerEl = wrap;
     this.railEl = main.createDiv({ cls: "lsr-rail" });
+    this.bindRailTrack();
     if (this.loading || !this.prepared) {
       this.renderTocPlaceholder(toc);
       wrap.createDiv({ cls: "lsr-loading", text: "\u8F7D\u5165\u4E2D\u2026" });
@@ -3547,7 +4640,7 @@ var ReaderView = class extends import_obsidian5.ItemView {
     this.bodyEl = body;
     const prepared = this.prepared;
     const token = this.loadToken;
-    import_obsidian5.MarkdownRenderer.render(this.app, prepared.text, body, this.currentBook.path, this).then(() => {
+    import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, body, this.currentBook.path, this).then(() => {
       if (token !== this.loadToken) return;
       this.decorateBody(body);
       this.renderToc(toc);
@@ -4135,6 +5228,7 @@ var ReaderView = class extends import_obsidian5.ItemView {
     const rail = this.railEl;
     if (!rail) return;
     rail.empty();
+    this.railNear = null;
     const toc = this.tocEntries;
     if (!toc.length || !this.plugin.settings.railDots) {
       rail.addClass("lsr-hidden");
@@ -4158,6 +5252,76 @@ var ReaderView = class extends import_obsidian5.ItemView {
       });
     }
     this.layoutRail();
+  }
+  /**
+   * 指针沿着滑轨上下扫过时，路过哪个圆点就显示哪个圆点的纲目。
+   * 滑轨本身 pointer-events:none（不挡右侧滚动条、也不干扰正文选中），
+   * 收不到自己的鼠标事件，所以监听挂在它的父容器上，按纵向距离找最近的那个圆点。
+   */
+  bindRailTrack() {
+    var _a, _b;
+    const host = (_a = this.railEl) == null ? void 0 : _a.parentElement;
+    if (!host) return;
+    host.addEventListener("mousemove", (ev) => {
+      if (!this.railBandHit(ev.clientX)) {
+        this.setRailNear(null);
+        return;
+      }
+      this.setRailNear(this.nearestRailDot(ev.clientY, 9));
+    });
+    host.addEventListener("mouseleave", () => {
+      this.setRailNear(null);
+    });
+    (_b = this.railEl) == null ? void 0 : _b.addEventListener(
+      "wheel",
+      (ev) => {
+        const reader = this.readerEl;
+        if (!reader) return;
+        const delta = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaMode === 2 ? ev.deltaY * reader.clientHeight : ev.deltaY;
+        if (!delta) return;
+        reader.addClass("lsr-instant");
+        reader.scrollTop += delta;
+        reader.removeClass("lsr-instant");
+        ev.preventDefault();
+      },
+      { passive: false }
+    );
+  }
+  /** 指针是否落在贴滑轨的那一小条里（正文区中间移动不触发） */
+  railBandHit(x) {
+    const rail = this.railEl;
+    if (!rail || !rail.isConnected) return false;
+    const r = rail.getBoundingClientRect();
+    return r.width > 0 && x >= r.left - 26 && x <= r.right + 4;
+  }
+  /**
+   * 离给定纵坐标最近的圆点：按百分比位置换算，不逐个读 rect，避免滚动时抖动。
+   * 传了 tolerance 时，超出这个纵向距离就当作没点到圆点（空白处不弹纲目）。
+   */
+  nearestRailDot(y, tolerance = Infinity) {
+    const rail = this.railEl;
+    if (!rail) return null;
+    const rect = rail.getBoundingClientRect();
+    const height = rect.height || rail.clientHeight;
+    let best = null;
+    let bestDist = Infinity;
+    for (const dot of Array.from(rail.querySelectorAll(".lsr-rail-dot"))) {
+      const pct = Number.parseFloat(dot.style.top);
+      if (!Number.isFinite(pct)) continue;
+      const dist = Math.abs(rect.top + pct / 100 * height - y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = dot;
+      }
+    }
+    return bestDist <= tolerance ? best : null;
+  }
+  setRailNear(dot) {
+    var _a, _b;
+    if (dot === this.railNear) return;
+    (_a = this.railNear) == null ? void 0 : _a.removeClass("is-near");
+    this.railNear = dot;
+    (_b = this.railNear) == null ? void 0 : _b.addClass("is-near");
   }
   /** 圆点百分比 = 标题在正文中的位置 ÷ 可滚动距离；点一下就跳到对应标题 */
   layoutRail() {
@@ -4479,9 +5643,9 @@ var ReaderView = class extends import_obsidian5.ItemView {
 };
 
 // src/views/search-legacy.ts
-var import_obsidian6 = require("obsidian");
+var import_obsidian7 = require("obsidian");
 var VIEW_TYPE_SEARCH = "living-stone-search";
-var LegacySearchView = class extends import_obsidian6.ItemView {
+var LegacySearchView = class extends import_obsidian7.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -4513,10 +5677,10 @@ var LegacySearchView = class extends import_obsidian6.ItemView {
 };
 
 // src/settings.ts
-var import_obsidian8 = require("obsidian");
+var import_obsidian9 = require("obsidian");
 
 // src/update.ts
-var import_obsidian7 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 var UPDATE_REPO = "ViaCai/living-stone";
 var UPDATE_BRANCH = "main";
 var UPDATE_BASE = `https://raw.githubusercontent.com/${UPDATE_REPO}/${UPDATE_BRANCH}/`;
@@ -4544,7 +5708,24 @@ var CHANGELOG_1_1_0 = `## [1.1.0] - 2026-11-27
 - \u8DEF\u5F84\u8F93\u5165\u6846\u7684\u81EA\u52A8\u8865\u5168\u5217\u8868\u5728\u6D6E\u5C42\u5173\u6389\u540E\u4ECD\u7559\u5728\u9875\u9762\u4E0A\uFF0C\u5DF2\u6E05\u7406\u3002
 - \u624B\u673A\u6A2A\u5C4F\u3001\u7A97\u53E3\u5F88\u77EE\u65F6\u6D6E\u5C42\u4E0D\u518D\u8D85\u51FA\u5C4F\u5E55\u3002
 `;
+var CHANGELOG_1_1_1 = `## [1.1.1] - 2026-11-28
+
+\u8FD9\u4E00\u7248\u628A\u627E\u4E66\u3001\u8BA4\u4E66\u3001\u8BFB\u4E66\u4E09\u4E2A\u73AF\u8282\u91CC\u6700\u5BB9\u6613\u5361\u624B\u7684\u5730\u65B9\u4E00\u4E00\u4FEE\u4E86\uFF0C\u4E66\u5E93\u91CC\u7684 md \u6587\u4EF6\u4E0D\u7528\u52A8\uFF0C\u8986\u76D6\u5B89\u88C5\u5373\u53EF\u3002
+
+### \u6539\u8FDB
+- **\u5728\u6587\u4EF6\u5217\u8868\u4E2D\u5B9A\u4F4D**\u91CD\u505A\uFF1A\u70B9\u4E66\u6216\u6587\u4EF6\u5939\u7684 \u22EF \u2192 \u5728\u6587\u4EF6\u5217\u8868\u4E2D\u5B9A\u4F4D\uFF0C\u4F1A\u81EA\u52A8\u5C55\u5F00\u6587\u4EF6\u5217\u8868\u3001\u6EDA\u5230\u76EE\u6807\u5E76\u505C\u5728\u53EF\u89C6\u533A\u4E2D\u592E\uFF0C\u76EE\u6807\u6587\u4EF6\u95EA\u4E00\u4E0B\u3001\u6240\u5728\u6587\u4EF6\u5939\u4E5F\u4F1A\u6807\u51FA\u6765\u3002\u5217\u8868\u5F88\u957F\u3001\u8FDE\u7740\u70B9\u597D\u51E0\u672C\u3001\u7A7A\u6587\u4EF6\u5939\u90FD\u80FD\u6B63\u786E\u5B9A\u4F4D\u3002
+- **\u4E66\u540D\u548C\u6587\u4EF6\u540D\u4E0A\u7684\u5173\u952E\u8BCD\u66F4\u9192\u76EE**\uFF1A\u9AD8\u4EAE\u6539\u7528\u4E3B\u9898\u5F3A\u8C03\u8272\u5E95\u3001\u53CD\u767D\u52A0\u7C97\uFF0C\u4E66\u540D\u548C\u6587\u4EF6\u540D\u90FD\u4F1A\u6807\u51FA\u6765\u3002
+- **\u7D22\u5F15\u53EF\u4EE5\u6309\u9700\u8981\u91CD\u7B97**\uFF1A\u8BBE\u7F6E\u9875\u300C\u641C\u7D22\u300D\u5206\u7EC4\u80FD\u770B\u5230\u7D22\u5F15\u7BC7\u6570\u3001\u5927\u5C0F\u3001\u66F4\u65B0\u65F6\u95F4\uFF0C\u5E76\u63D0\u4F9B\u300C\u589E\u91CF\u66F4\u65B0\u300D\uFF08\u53EA\u8865\u6539\u52A8\u8FC7\u7684\u4E66\uFF09\u548C\u300C\u5168\u90E8\u91CD\u5EFA\u300D\uFF1B\u4E66\u5E93\u4FA7\u680F\u9F7F\u8F6E\u6D6E\u5C42\u91CC\u4E5F\u6709\u8FD9\u4E24\u4E2A\u6309\u94AE\u3002
+- **\u641C\u7D22\u9875\u66F4\u6E05\u723D**\uFF1A\u7D22\u5F15\u8BE6\u60C5\u6536\u6210\u4E00\u884C\u300C\u2713 \u7D22\u5F15\u5DF2\u5C31\u7EEA\uFF08N \u7BC7\uFF09\u300D\u3002
+
+### \u4FEE\u590D
+- \u53F3\u4FA7\u6ED1\u8F68\u7684\u7AE0\u8282\u540D\u88AB\u6B63\u6587\u76D6\u4F4F\uFF1A\u7EB2\u76EE\u6539\u4E3A\u8D34\u7740\u6A2A\u7EBF\u4E0A\u6CBF\u7684\u5B9E\u5E95\u8D34\u6761\uFF0C\u5BBD\u5EA6\u4E0E\u6A2A\u7EBF\u4E00\u81F4\u3002
+- \u9F20\u6807\u79FB\u5230\u4E24\u5706\u70B9\u4E4B\u95F4\u7684\u7A7A\u767D\u5904\uFF0C\u4E0D\u518D\u5F39\u51FA\u65C1\u8FB9\u7AE0\u8282\u7684\u7EB2\u76EE\u3002
+- \u9F20\u6807\u538B\u5728\u5706\u70B9\u4E0A\u6EDA\u6EDA\u8F6E\u65F6\u6B63\u6587\u6EDA\u4E0D\u52A8\uFF0C\u5DF2\u4FEE\u597D\u3002
+- \u62D6\u52A8\u53F3\u4FA7\u6EDA\u52A8\u6761\u65F6\u4E0D\u518D\u8BEF\u89E6\u53D1\u7EB2\u76EE\u3002
+`;
 var CHANGELOG_CONTENT = {
+  "1.1.1": CHANGELOG_1_1_1,
   "1.1.0": CHANGELOG_1_1_0,
   "1.0.0": `## [1.0.0] - 2026-11-27
 
@@ -4581,9 +5762,9 @@ function compareVersion(a, b) {
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
-    new import_obsidian7.Notice(`\u5DF2\u590D\u5236\uFF1A${text}`);
+    new import_obsidian8.Notice(`\u5DF2\u590D\u5236\uFF1A${text}`);
   } catch (e) {
-    new import_obsidian7.Notice(`\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u8BB0\u4E0B\uFF1A${text}`);
+    new import_obsidian8.Notice(`\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u8BB0\u4E0B\uFF1A${text}`);
   }
 }
 function renderChangelog(container, text) {
@@ -4619,7 +5800,7 @@ function renderInline(parent, text) {
     }
   }
 }
-var UpdateModal = class extends import_obsidian7.Modal {
+var UpdateModal = class extends import_obsidian8.Modal {
   constructor(app, plugin, version, content, opts = {}) {
     var _a;
     super(app);
@@ -4709,7 +5890,7 @@ var UpdateModal = class extends import_obsidian7.Modal {
     this.contentEl.empty();
   }
 };
-var BookDocGuideModal = class extends import_obsidian7.Modal {
+var BookDocGuideModal = class extends import_obsidian8.Modal {
   constructor(app) {
     super(app);
   }
@@ -4793,7 +5974,7 @@ var BookDocGuideModal = class extends import_obsidian7.Modal {
 };
 async function fetchRemote(file) {
   try {
-    const res = await (0, import_obsidian7.requestUrl)({ url: UPDATE_BASE + file, method: "GET", throw: false });
+    const res = await (0, import_obsidian8.requestUrl)({ url: UPDATE_BASE + file, method: "GET", throw: false });
     if (!res || res.status !== 200) return null;
     return res;
   } catch (e) {
@@ -4816,6 +5997,10 @@ var ROWS = {
   onboarding: {
     name: "\u65B0\u624B\u5F15\u5BFC",
     desc: "\u56FE\u6587\u8FC7\u4E00\u904D\u4E66\u5E93\u3001\u68C0\u7D22\u4E0E\u9605\u8BFB\u5668\uFF0C\u6BCF\u4E00\u6B65\u90FD\u80FD\u70B9\u4E00\u70B9\u8BD5\u8BD5\u3002\u7B2C\u4E00\u6B21\u5B89\u88C5\u4F1A\u81EA\u52A8\u5F39\u51FA\uFF0C\u4E4B\u540E\u53EF\u4EE5\u5728\u8FD9\u91CC\u91CD\u770B\u3002"
+  },
+  searchIndex: {
+    name: "\u5168\u6587\u68C0\u7D22\u7D22\u5F15",
+    desc: "\u9996\u6B21\u5B89\u88C5\u540E\u4F1A\u5728\u540E\u53F0\u81EA\u52A8\u5EFA\u7ACB\u3002\u4E0B\u9762\u53EF\u4EE5\u770B\u5230\u5EFA\u7ACB\u8FDB\u5EA6\u3001\u7BC7\u6570\u3001\u5360\u7528\u7A7A\u95F4\u548C\u66F4\u65B0\u65F6\u95F4\uFF0C\u4E5F\u53EF\u4EE5\u624B\u52A8\u91CD\u65B0\u5EFA\u7ACB\u3002"
   },
   coverSize: {
     name: "\u300C\u6B63\u5728\u9605\u8BFB\u300D\u5C01\u9762\u5927\u5C0F",
@@ -4869,10 +6054,17 @@ var ROWS = {
   },
   history: { name: "\u5386\u53F2\u66F4\u65B0", desc: "\u67E5\u770B\u6240\u6709\u5386\u53F2\u7248\u672C\u7684\u66F4\u65B0\u5185\u5BB9\u3002" }
 };
-var LibrarySettingTab = class extends import_obsidian8.PluginSettingTab {
+var LibrarySettingTab = class extends import_obsidian9.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
+    this.unsubIndexStatus = null;
     this.plugin = plugin;
+  }
+  hide() {
+    var _a;
+    (_a = this.unsubIndexStatus) == null ? void 0 : _a.call(this);
+    this.unsubIndexStatus = null;
+    super.hide();
   }
   typography() {
     var _a;
@@ -4902,14 +6094,16 @@ var LibrarySettingTab = class extends import_obsidian8.PluginSettingTab {
     this.desc(containerEl, INTRO);
     this.row(containerEl, "mdDoc");
     this.row(containerEl, "onboarding");
-    new import_obsidian8.Setting(containerEl).setName("\u4E66\u5E93").setHeading();
+    new import_obsidian9.Setting(containerEl).setName("\u4E66\u5E93").setHeading();
     this.desc(containerEl, ROOTS_DESC);
     this.renderRootsCard(containerEl);
     this.row(containerEl, "coverSize");
-    new import_obsidian8.Setting(containerEl).setName("\u5FFD\u7565\u7684\u6587\u4EF6\u5939\u4E0E\u4E66").setHeading();
+    new import_obsidian9.Setting(containerEl).setName("\u5FFD\u7565\u7684\u6587\u4EF6\u5939\u4E0E\u4E66").setHeading();
     this.desc(containerEl, IGNORE_DESC);
     this.renderIgnoreCard(containerEl);
-    new import_obsidian8.Setting(containerEl).setName("\u6392\u7248").setHeading();
+    new import_obsidian9.Setting(containerEl).setName("\u641C\u7D22").setHeading();
+    this.row(containerEl, "searchIndex");
+    new import_obsidian9.Setting(containerEl).setName("\u6392\u7248").setHeading();
     this.desc(containerEl, TYPO_DESC);
     this.row(containerEl, "fontSize");
     this.row(containerEl, "lineHeight");
@@ -4918,11 +6112,11 @@ var LibrarySettingTab = class extends import_obsidian8.PluginSettingTab {
     this.row(containerEl, "fullWidth");
     this.row(containerEl, "indent");
     this.row(containerEl, "lineNumbers");
-    new import_obsidian8.Setting(containerEl).setName("\u9605\u8BFB").setHeading();
+    new import_obsidian9.Setting(containerEl).setName("\u9605\u8BFB").setHeading();
     this.row(containerEl, "tocVisible");
     this.row(containerEl, "historyLimit");
     this.row(containerEl, "railDots");
-    new import_obsidian8.Setting(containerEl).setName("\u66F4\u65B0").setHeading();
+    new import_obsidian9.Setting(containerEl).setName("\u66F4\u65B0").setHeading();
     this.row(containerEl, "autoCheck");
     this.row(containerEl, "checkNow");
     this.row(containerEl, "currentChangelog");
@@ -4974,6 +6168,11 @@ var LibrarySettingTab = class extends import_obsidian8.PluginSettingTab {
       },
       {
         type: "group",
+        heading: "\u641C\u7D22",
+        items: [row("searchIndex")]
+      },
+      {
+        type: "group",
         heading: "\u6392\u7248",
         items: [
           row("fontSize"),
@@ -4999,7 +6198,7 @@ var LibrarySettingTab = class extends import_obsidian8.PluginSettingTab {
   }
   /** 设置页刷新：声明式模式下走 update() 重绘，老版本退回 display() */
   refresh() {
-    if ((0, import_obsidian8.requireApiVersion)("1.13.0") && Array.isArray(this.settingItems) && this.settingItems.length) {
+    if ((0, import_obsidian9.requireApiVersion)("1.13.0") && Array.isArray(this.settingItems) && this.settingItems.length) {
       this.update();
       return;
     }
@@ -5012,7 +6211,7 @@ var LibrarySettingTab = class extends import_obsidian8.PluginSettingTab {
   }
   /** display() 用：建一行并接线 */
   row(parent, id) {
-    const setting = new import_obsidian8.Setting(parent).setName(ROWS[id].name).setDesc(this.rowDesc(id));
+    const setting = new import_obsidian9.Setting(parent).setName(ROWS[id].name).setDesc(this.rowDesc(id));
     this.wire(id, setting);
   }
   /** 所有行的控件接线都收在这里，display() 与声明式定义共用 */
@@ -5030,6 +6229,10 @@ var LibrarySettingTab = class extends import_obsidian8.PluginSettingTab {
         setting.addButton(
           (b) => b.setButtonText("\u67E5\u770B\u65B0\u624B\u5F15\u5BFC").setTooltip("\u56FE\u6587\u8FC7\u4E00\u904D\u4E66\u5E93\u3001\u68C0\u7D22\u4E0E\u9605\u8BFB\u5668\uFF0C\u53EF\u4EE5\u8FB9\u770B\u8FB9\u70B9").onClick(() => this.plugin.showOnboarding())
         );
+        return;
+      case "searchIndex":
+        setting.settingEl.addClass("ls-def-card");
+        this.renderIndexCard(setting.settingEl);
         return;
       case "coverSize":
         setting.addDropdown(
@@ -5151,6 +6354,82 @@ var LibrarySettingTab = class extends import_obsidian8.PluginSettingTab {
     var _a, _b, _c, _d;
     return foldersFromFiles((_d = (_c = (_b = (_a = this.plugin.app) == null ? void 0 : _a.vault) == null ? void 0 : _b.getFiles) == null ? void 0 : _c.call(_b)) != null ? _d : []);
   }
+  /**
+   * 搜索索引卡片：侧栏只保留「已就绪（N 篇）」一句话，
+   * 篇数之外的体积、更新时间与更新入口都收在这里。
+   */
+  renderIndexCard(parent) {
+    var _a, _b, _c;
+    const card = parent.createDiv({ cls: "ls-card ls-index-card" });
+    const head = card.createDiv({ cls: "ls-index-head" });
+    head.createSpan({ cls: "ls-index-title", text: "\u6B63\u6587\u68C0\u7D22\u7D22\u5F15" });
+    const actions = head.createDiv({ cls: "ls-index-actions" });
+    const incremental = actions.createEl("button", {
+      cls: "ls-card-btn ls-index-update",
+      text: "\u589E\u91CF\u66F4\u65B0",
+      attr: { "aria-label": "\u53EA\u66F4\u65B0\u4FEE\u6539\u8FC7\u7684\u6587\u6863", title: "\u53EA\u91CD\u65B0\u8BFB\u53D6\u4FEE\u6539\u8FC7\u7684\u6587\u6863" }
+    });
+    const rebuild = actions.createEl("button", {
+      cls: "ls-card-btn ls-index-rebuild",
+      text: "\u5168\u90E8\u91CD\u5EFA",
+      attr: { "aria-label": "\u5168\u90E8\u91CD\u65B0\u751F\u6210\u7D22\u5F15", title: "\u6E05\u7A7A\u540E\u91CD\u65B0\u8BFB\u53D6\u6240\u6709\u6B63\u6587" }
+    });
+    const stateEl = card.createDiv({ cls: "ls-search-index-state" });
+    const unavailable = {
+      state: "unavailable",
+      done: 0,
+      total: 0,
+      docs: 0,
+      bytes: 0,
+      builtAt: 0
+    };
+    let updating = null;
+    const showState = (s) => {
+      let text;
+      if (s.state === "building") {
+        const pct = s.total ? Math.round(s.done / s.total * 100) : 0;
+        text = `\u6B63\u5728\u5EFA\u7ACB\uFF1A${s.done} / ${s.total}\uFF08${pct}%\uFF09\u2026`;
+      } else if (s.state === "ready") {
+        text = `\u5DF2\u5C31\u7EEA\uFF1A${s.docs} \u7BC7${formatIndexInfo(s)} \u2014\u2014 \u68C0\u7D22\u4F1A\u66F4\u5FEB`;
+      } else if (s.state === "unavailable") {
+        text = "\u4E0D\u53EF\u7528\uFF0C\u68C0\u7D22\u4F1A\u626B\u63CF\u5168\u5E93\uFF08\u7ED3\u679C\u4E0D\u53D7\u5F71\u54CD\uFF09";
+      } else {
+        text = "\u5C1A\u672A\u5EFA\u7ACB\uFF08\u542F\u52A8\u540E\u4F1A\u5728\u540E\u53F0\u81EA\u52A8\u5EFA\u7ACB\uFF09";
+      }
+      stateEl.setText(text);
+      stateEl.className = "ls-search-index-state is-" + s.state;
+      const busy = !!updating || s.state === "building";
+      incremental.disabled = busy;
+      rebuild.disabled = busy;
+      incremental.setText(
+        updating === "inc" || !updating && s.state === "building" ? "\u66F4\u65B0\u4E2D\u2026" : "\u589E\u91CF\u66F4\u65B0"
+      );
+      rebuild.setText(updating === "full" ? "\u91CD\u5EFA\u4E2D\u2026" : "\u5168\u90E8\u91CD\u5EFA");
+    };
+    const run = (mode) => {
+      var _a2, _b2, _c2, _d, _e;
+      if (updating || ((_b2 = (_a2 = this.plugin.searchIndex) == null ? void 0 : _a2.getStatus) == null ? void 0 : _b2.call(_a2).state) === "building") return;
+      updating = mode;
+      showState((_e = (_d = (_c2 = this.plugin.searchIndex) == null ? void 0 : _c2.getStatus) == null ? void 0 : _d.call(_c2)) != null ? _e : unavailable);
+      const task = mode === "inc" ? this.plugin.updateIndex() : this.plugin.rebuildIndex();
+      void Promise.resolve(task).then(() => {
+        var _a3, _b3, _c3, _d2, _e2;
+        updating = null;
+        (_b3 = (_a3 = this.plugin).refreshViews) == null ? void 0 : _b3.call(_a3);
+        showState((_e2 = (_d2 = (_c3 = this.plugin.searchIndex) == null ? void 0 : _c3.getStatus) == null ? void 0 : _d2.call(_c3)) != null ? _e2 : unavailable);
+      }).catch((e) => {
+        var _a3, _b3, _c3;
+        console.warn(`[Living Stone] ${mode === "inc" ? "\u589E\u91CF\u66F4\u65B0" : "\u5168\u90E8\u91CD\u5EFA"}\u7D22\u5F15\u5931\u8D25`, e);
+        updating = null;
+        showState((_c3 = (_b3 = (_a3 = this.plugin.searchIndex) == null ? void 0 : _a3.getStatus) == null ? void 0 : _b3.call(_a3)) != null ? _c3 : unavailable);
+      });
+    };
+    incremental.addEventListener("click", () => run("inc"));
+    rebuild.addEventListener("click", () => run("full"));
+    (_a = this.unsubIndexStatus) == null ? void 0 : _a.call(this);
+    this.unsubIndexStatus = (_c = (_b = this.plugin.searchIndex) == null ? void 0 : _b.subscribe(showState)) != null ? _c : null;
+    if (!this.unsubIndexStatus) showState(unavailable);
+  }
   /** 书库根目录：可增删、起名、调顺序；改动即重建索引 */
   renderRootsCard(parent) {
     var _a;
@@ -5164,18 +6443,6 @@ var LibrarySettingTab = class extends import_obsidian8.PluginSettingTab {
     headText.createSpan({
       cls: "ls-roots-sum",
       text: roots.length ? `\u5DF2\u914D\u7F6E ${roots.length} \u4E2A\u4E66\u5E93 \xB7 \u987A\u5E8F\u5C31\u662F\u4E66\u5E93\u754C\u9762\u7684\u663E\u793A\u987A\u5E8F` : "\u8FD8\u6CA1\u6709\u4E66\u5E93\u6839\u76EE\u5F55\uFF0C\u5728\u4E0B\u65B9\u6DFB\u52A0\u4E00\u4E2A\u3002"
-    });
-    const rebuild = head.createEl("button", {
-      cls: "ls-card-btn",
-      text: "\u91CD\u5EFA\u7D22\u5F15",
-      attr: { "aria-label": "\u91CD\u5EFA\u4E66\u5E93\u7D22\u5F15", title: "\u6309\u5F53\u524D\u6839\u76EE\u5F55\u91CD\u65B0\u626B\u63CF Markdown \u6587\u6863" }
-    });
-    rebuild.addEventListener("click", () => {
-      void this.plugin.rebuildIndex().then(() => {
-        this.plugin.refreshViews();
-        rebuild.setText("\u5DF2\u91CD\u5EFA");
-        window.setTimeout(() => rebuild.setText("\u91CD\u5EFA\u7D22\u5F15"), 1500);
-      });
     });
     const list = card.createDiv({ cls: "ls-ignore-list ls-roots-list" });
     const commit = async (nextRoots, nextNames) => {
@@ -5471,7 +6738,7 @@ var LibrarySettingTab = class extends import_obsidian8.PluginSettingTab {
 };
 
 // src/share.ts
-var import_obsidian9 = require("obsidian");
+var import_obsidian10 = require("obsidian");
 
 // src/zip.ts
 var CRC_TABLE = (() => {
@@ -5656,10 +6923,10 @@ function shareDesktop(files) {
   }
   if (!wrote.length) return null;
   const electron = nodeModule("electron");
-  if (import_obsidian9.Platform.isWin && ((_b = electron == null ? void 0 : electron.clipboard) == null ? void 0 : _b.writeBuffer)) {
+  if (import_obsidian10.Platform.isWin && ((_b = electron == null ? void 0 : electron.clipboard) == null ? void 0 : _b.writeBuffer)) {
     try {
       electron.clipboard.writeBuffer("FileNameW", utf16z(winPath(wrote[0])));
-      new import_obsidian9.Notice(`\u5DF2\u590D\u5236\u300C${files[0].name}\u300D\uFF0C\u53EF\u76F4\u63A5\u7C98\u8D34\u5230\u5FAE\u4FE1\u6216\u6587\u4EF6\u5939\u3002`);
+      new import_obsidian10.Notice(`\u5DF2\u590D\u5236\u300C${files[0].name}\u300D\uFF0C\u53EF\u76F4\u63A5\u7C98\u8D34\u5230\u5FAE\u4FE1\u6216\u6587\u4EF6\u5939\u3002`);
       return "clipboard-file";
     } catch (e) {
     }
@@ -5671,17 +6938,17 @@ function shareDesktop(files) {
 async function copyText2(text, tip, failTip = "\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D\u590D\u5236\u3002") {
   try {
     await navigator.clipboard.writeText(text);
-    new import_obsidian9.Notice(tip);
+    new import_obsidian10.Notice(tip);
     return true;
   } catch (e) {
-    new import_obsidian9.Notice(failTip);
+    new import_obsidian10.Notice(failTip);
     return false;
   }
 }
 async function deliverFiles(files, title, hooks = {}) {
   if (!files.length) return "failed";
   const first = files[0];
-  if (import_obsidian9.Platform.isMobile) {
+  if (import_obsidian10.Platform.isMobile) {
     if (await shareNative(files, title)) return "shared";
     if (typeof first.data === "string") {
       const ok2 = await copyText2(
@@ -5693,17 +6960,17 @@ async function deliverFiles(files, title, hooks = {}) {
     if (hooks.saveToVault) {
       const path = await hooks.saveToVault(first);
       if (path) {
-        new import_obsidian9.Notice(`\u5DF2\u4FDD\u5B58\u5230\u5E93\u5185\u300C${path}\u300D\uFF0C\u53EF\u5728\u7CFB\u7EDF\u300C\u6587\u4EF6\u300D\u91CC\u627E\u5230\u5E76\u5206\u4EAB\u3002`, 8e3);
+        new import_obsidian10.Notice(`\u5DF2\u4FDD\u5B58\u5230\u5E93\u5185\u300C${path}\u300D\uFF0C\u53EF\u5728\u7CFB\u7EDF\u300C\u6587\u4EF6\u300D\u91CC\u627E\u5230\u5E76\u5206\u4EAB\u3002`, 8e3);
         return "saved-to-vault";
       }
     }
-    new import_obsidian9.Notice("\u5F53\u524D\u8BBE\u5907\u65E0\u6CD5\u76F4\u63A5\u5206\u4EAB\u6587\u4EF6\uFF1A\u8BF7\u5728\u7535\u8111\u4E0A\u5206\u4EAB\uFF0C\u6216\u5728\u624B\u673A\u300C\u6587\u4EF6\u300D\u91CC\u64CD\u4F5C\u3002");
+    new import_obsidian10.Notice("\u5F53\u524D\u8BBE\u5907\u65E0\u6CD5\u76F4\u63A5\u5206\u4EAB\u6587\u4EF6\uFF1A\u8BF7\u5728\u7535\u8111\u4E0A\u5206\u4EAB\uFF0C\u6216\u5728\u624B\u673A\u300C\u6587\u4EF6\u300D\u91CC\u64CD\u4F5C\u3002");
     return "failed";
   }
   const desktop = shareDesktop(files);
   if (desktop) return desktop;
   if (typeof first.data !== "string") {
-    new import_obsidian9.Notice("\u5206\u4EAB\u5931\u8D25\uFF1A\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u53D1\u9001\u6587\u4EF6\uFF0C\u53EF\u5728\u684C\u9762\u7248\u6216\u624B\u673A\u4E0A\u91CD\u8BD5\u3002");
+    new import_obsidian10.Notice("\u5206\u4EAB\u5931\u8D25\uFF1A\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u53D1\u9001\u6587\u4EF6\uFF0C\u53EF\u5728\u684C\u9762\u7248\u6216\u624B\u673A\u4E0A\u91CD\u8BD5\u3002");
     return "failed";
   }
   const ok = await copyText2(first.data, `\u5DF2\u590D\u5236\u300C${first.name}\u300D\u7684\u6B63\u6587\uFF0C\u53EF\u7C98\u8D34\u5230\u4EFB\u4F55\u5730\u65B9\u3002`);
@@ -5711,7 +6978,7 @@ async function deliverFiles(files, title, hooks = {}) {
 }
 
 // src/onboarding.ts
-var import_obsidian10 = require("obsidian");
+var import_obsidian11 = require("obsidian");
 var DEMO_BOOKS = [
   {
     cat: "07 \u4E66\u62A5",
@@ -5771,7 +7038,7 @@ function countOf(text, terms) {
     return n + text.toLowerCase().split(t.toLowerCase()).length - 1;
   }, 0);
 }
-var OnboardingModal = class extends import_obsidian10.Modal {
+var OnboardingModal = class extends import_obsidian11.Modal {
   constructor(app, opts = {}) {
     super(app);
     this.index = 0;
@@ -6324,10 +7591,12 @@ function readVersion(text) {
     return null;
   }
 }
-var LivingStonePlugin = class extends import_obsidian11.Plugin {
+var LivingStonePlugin = class extends import_obsidian12.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULT_SETTINGS };
+    /** 正文签名索引：查询时先把候选从几千篇压到几十篇；不可用时自动退回全库扫描 */
+    this.searchIndex = null;
     /** 兼容 v1 的 recent 路径清单；新数据统一放在 history 里 */
     this.recent = [];
     /** 按最近阅读时间倒序，最多 40 条；同一条同时保存该书的阅读位置 */
@@ -6344,6 +7613,8 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
     /** 引导已经开着：命令面板 / 设置页再点一次不该叠出第二个 */
     this.onboardingOpen = false;
     // ------------------------------------------------------------ 索引
+    /** 正文索引的防抖计时器：连续改动只重算一次 */
+    this.searchIndexTimer = 0;
     this.indexTry = 0;
     this.indexTimer = 0;
     /** 「文件数稳了再落盘」的确认定时器 */
@@ -6417,9 +7688,17 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
       dlog(`\u7528\u7F13\u5B58\u79D2\u5F00 \u4E66\u76EE ${this.library.books.length} \u7BC7`);
     }
     this.ensureIndex("onload");
-    const bump = this.debounce(() => this.ensureIndex("vault-change"), 900);
+    this.searchIndex = new SearchIndex(
+      new IdbSearchIndexStore(`${this.app.vault.getName()}|${this.app.vault.configDir}`),
+      (b) => this.library.read(b)
+    );
+    const bump = this.debounce(() => {
+      this.ensureIndex("vault-change");
+      this.queueSearchIndex();
+    }, 900);
     this.app.workspace.onLayoutReady(() => {
       this.ensureIndex("layout-ready");
+      window.setTimeout(() => this.queueSearchIndex(), 2500);
       this.dropLegacySearchLeaves();
       void this.cleanupUpdateBackups();
       void this.onUpdateFlow();
@@ -6478,6 +7757,7 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
   onunload() {
     window.clearTimeout(this.indexTimer);
     window.clearTimeout(this.settleTimer);
+    window.clearTimeout(this.searchIndexTimer);
     void this.saveData({
       settings: this.settings,
       recent: this.recent,
@@ -6523,6 +7803,22 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
       },
       onStart: () => void this.openWorkspace()
     }).open();
+  }
+  /** 书库根目录 / 忽略清单变了，整份索引作废重建 */
+  searchFingerprint() {
+    return JSON.stringify([
+      this.settings.dataRoots,
+      this.settings.ignoreFolders,
+      this.settings.ignoreBooks
+    ]);
+  }
+  queueSearchIndex() {
+    if (!this.searchIndex) return;
+    window.clearTimeout(this.searchIndexTimer);
+    this.searchIndexTimer = window.setTimeout(() => {
+      var _a;
+      void ((_a = this.searchIndex) == null ? void 0 : _a.ensure(this.library.books, this.searchFingerprint()));
+    }, 1500);
   }
   debounce(fn, wait) {
     let t = 0;
@@ -6691,7 +7987,7 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
     }
     dlog(`\u515C\u5E952 \u5931\u8D25\uFF1A20 \u5E27\u540E\u4ECD\u65E0 reader \u5B9E\u4F8B\uFF0Cleaf.view=${(_q = (_p = (_o = leaf.view) == null ? void 0 : _o.getViewType) == null ? void 0 : _p.call(_o)) != null ? _q : "?"}`);
     console.warn("[Living Stone] \u9605\u8BFB\u5668\u89C6\u56FE\u672A\u5C31\u7EEA", book.path);
-    new import_obsidian11.Notice("\u300CLiving Stone\u300D\u9605\u8BFB\u5668\u6CA1\u52A0\u8F7D\u51FA\u6765\uFF0C\u8BF7\u6309 Ctrl+R \u91CD\u8F7D Obsidian \u518D\u8BD5\u3002");
+    new import_obsidian12.Notice("\u300CLiving Stone\u300D\u9605\u8BFB\u5668\u6CA1\u52A0\u8F7D\u51FA\u6765\uFF0C\u8BF7\u6309 Ctrl+R \u91CD\u8F7D Obsidian \u518D\u8BD5\u3002");
     return leaf;
   }
   dumpReaderLeaves(tag) {
@@ -6755,6 +8051,18 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
     this.library.setIgnoreBooks(this.settings.ignoreBooks);
     this.library.build(this.settings.dataRoots);
     await this.saveNow();
+    if (this.searchIndex) await this.searchIndex.clear();
+    this.queueSearchIndex();
+  }
+  /** 「增量更新」：只重读 mtime/size 变过的书，不动已经建好的签名 */
+  async updateIndex() {
+    this.library.setIgnore(this.settings.ignoreFolders);
+    this.library.setIgnoreBooks(this.settings.ignoreBooks);
+    this.library.build(this.settings.dataRoots);
+    await this.saveNow();
+    if (this.searchIndex) {
+      await this.searchIndex.ensure(this.library.books, this.searchFingerprint());
+    }
   }
   /**
    * 设置忽略的文件夹（增/删都走这里）。
@@ -6842,7 +8150,7 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
     this.settings.readingNow = has ? list.filter((p) => p !== path) : [...list, path];
     await this.saveNow();
     this.refreshViews();
-    new import_obsidian11.Notice(has ? "\u5DF2\u79FB\u51FA\u300C\u6B63\u5728\u9605\u8BFB\u300D" : "\u5DF2\u52A0\u5165\u300C\u6B63\u5728\u9605\u8BFB\u300D");
+    new import_obsidian12.Notice(has ? "\u5DF2\u79FB\u51FA\u300C\u6B63\u5728\u9605\u8BFB\u300D" : "\u5DF2\u52A0\u5165\u300C\u6B63\u5728\u9605\u8BFB\u300D");
     return !has;
   }
   /** 一次把整个分类的书加入「正在阅读」（保持原有顺序，已存在的跳过） */
@@ -6850,13 +8158,13 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
     const list = normalizeRoots(this.settings.readingNow);
     const add = normalizeRoots(paths).filter((p) => !list.includes(p));
     if (!add.length) {
-      new import_obsidian11.Notice("\u8FD9\u4E9B\u4E66\u5DF2\u7ECF\u5728\u300C\u6B63\u5728\u9605\u8BFB\u300D\u91CC\u4E86");
+      new import_obsidian12.Notice("\u8FD9\u4E9B\u4E66\u5DF2\u7ECF\u5728\u300C\u6B63\u5728\u9605\u8BFB\u300D\u91CC\u4E86");
       return;
     }
     this.settings.readingNow = [...list, ...add];
     await this.saveNow();
     this.refreshViews();
-    new import_obsidian11.Notice(`\u5DF2\u628A ${add.length} \u672C\u52A0\u5165\u300C\u6B63\u5728\u9605\u8BFB\u300D`);
+    new import_obsidian12.Notice(`\u5DF2\u628A ${add.length} \u672C\u52A0\u5165\u300C\u6B63\u5728\u9605\u8BFB\u300D`);
   }
   /** 书架封面尺寸：只有小 / 中 / 大三档 */
   async setCoverSize(size) {
@@ -6872,7 +8180,7 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
   async shareBooks(books, label) {
     const list = (books != null ? books : []).filter((b) => !!(b == null ? void 0 : b.path));
     if (!list.length) {
-      new import_obsidian11.Notice("\u8FD9\u91CC\u6CA1\u6709\u53EF\u5206\u4EAB\u7684 Markdown \u6587\u6863\u3002");
+      new import_obsidian12.Notice("\u8FD9\u91CC\u6CA1\u6709\u53EF\u5206\u4EAB\u7684 Markdown \u6587\u6863\u3002");
       return;
     }
     const used = /* @__PURE__ */ new Set();
@@ -6893,7 +8201,7 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
       files.push({ name, data: text, mime: "text/markdown" });
     }
     if (!files.length) {
-      new import_obsidian11.Notice("\u8BFB\u53D6\u6587\u6863\u5931\u8D25\uFF0C\u6CA1\u6CD5\u5206\u4EAB\u3002");
+      new import_obsidian12.Notice("\u8BFB\u53D6\u6587\u6863\u5931\u8D25\uFF0C\u6CA1\u6CD5\u5206\u4EAB\u3002");
       return;
     }
     if (files.length === 1) {
@@ -7002,18 +8310,18 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
       }
       const res = await fetchRemote("manifest.json");
       if (!res) {
-        if (manual) new import_obsidian11.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u65E0\u6CD5\u83B7\u53D6\u4E91\u7AEF\u7248\u672C\u4FE1\u606F\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5\u3002");
+        if (manual) new import_obsidian12.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u65E0\u6CD5\u83B7\u53D6\u4E91\u7AEF\u7248\u672C\u4FE1\u606F\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5\u3002");
         return;
       }
       const parsed = readVersion(res.text);
       if (parsed === null) {
-        if (manual) new import_obsidian11.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u4E91\u7AEF\u7248\u672C\u4FE1\u606F\u683C\u5F0F\u5F02\u5E38\u3002");
+        if (manual) new import_obsidian12.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u4E91\u7AEF\u7248\u672C\u4FE1\u606F\u683C\u5F0F\u5F02\u5E38\u3002");
         return;
       }
       const current = this.manifest.version;
       const latest = parsed;
       if (!latest) {
-        if (manual) new import_obsidian11.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u4E91\u7AEF\u6CA1\u6709\u7248\u672C\u53F7\u3002");
+        if (manual) new import_obsidian12.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u4E91\u7AEF\u6CA1\u6709\u7248\u672C\u53F7\u3002");
         return;
       }
       if (compareVersion(latest, current) > 0) {
@@ -7028,18 +8336,18 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
           this.showUpdateNotification(latest);
         }
       } else if (manual) {
-        new import_obsidian11.Notice(`\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C v${current}`);
+        new import_obsidian12.Notice(`\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C v${current}`);
       }
     } catch (e) {
       console.error("[Living Stone] \u68C0\u67E5\u66F4\u65B0\u5931\u8D25:", e);
-      if (manual) new import_obsidian11.Notice(`\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A${e.message}`);
+      if (manual) new import_obsidian12.Notice(`\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A${e.message}`);
     }
   }
   /** 更新通知：常驻右上角，提供「立即更新 / 查看详情 / 不再提醒」 */
   showUpdateNotification(latest) {
     if (this._updateNoticeShown === latest) return;
     this._updateNoticeShown = latest;
-    const notice = new import_obsidian11.Notice("", 0);
+    const notice = new import_obsidian12.Notice("", 0);
     const wrap = createDiv({ cls: "ls-upd-notice" });
     const title = wrap.createDiv({ cls: "ls-upd-notice-title", text: "\u{1F4E2} Living Stone \u6709\u65B0\u7248\u672C\u53EF\u66F4\u65B0" });
     const desc = wrap.createDiv({
@@ -7088,7 +8396,7 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
   }
   /** 下载并覆盖插件本体。备份只在替换过程中临时存在，成功后立即清除。 */
   async performUpdate(target) {
-    const tip = new import_obsidian11.Notice("\u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0\u2026", 0);
+    const tip = new import_obsidian12.Notice("\u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0\u2026", 0);
     const dir = this.pluginDir();
     const adapter = this.app.vault.adapter;
     const files = ["main.js", "manifest.json", "styles.css"];
@@ -7123,7 +8431,7 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
       this.settings.dismissedVersion = "";
       await this.saveNow();
       tip.hide();
-      new import_obsidian11.Notice(`\u2705 Living Stone \u5DF2\u66F4\u65B0\u81F3 v${target}\uFF0C\u8BF7\u91CD\u542F Obsidian \u751F\u6548\u3002`, 1e4);
+      new import_obsidian12.Notice(`\u2705 Living Stone \u5DF2\u66F4\u65B0\u81F3 v${target}\uFF0C\u8BF7\u91CD\u542F Obsidian \u751F\u6548\u3002`, 1e4);
       const note = await this.getChangelogFor(target);
       new UpdateModal(this.app, this, target, note, {
         title: `\u{1F389} Living Stone \u5DF2\u66F4\u65B0\u81F3 v${target}`
@@ -7141,7 +8449,7 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
       await this.dropBackups(dir, backed);
       tip.hide();
       console.error("[Living Stone] \u66F4\u65B0\u5931\u8D25:", e);
-      new import_obsidian11.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${e.message}\u3002\u53EF\u5728\u300C\u67E5\u770B\u8BE6\u60C5\u300D\u91CC\u524D\u5F80 Release \u9875\u9762\u624B\u52A8\u4E0B\u8F7D\u3002`, 8e3);
+      new import_obsidian12.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${e.message}\u3002\u53EF\u5728\u300C\u67E5\u770B\u8BE6\u60C5\u300D\u91CC\u524D\u5F80 Release \u9875\u9762\u624B\u52A8\u4E0B\u8F7D\u3002`, 8e3);
     }
   }
   /** 删除更新过程中留下的 .old 备份 */
@@ -7208,6 +8516,7 @@ var LivingStonePlugin = class extends import_obsidian11.Plugin {
   }
   async saveNow() {
     window.clearTimeout(this.saveTimer);
+    this.queueSearchIndex();
     await this.saveData({
       settings: this.settings,
       recent: this.recent,

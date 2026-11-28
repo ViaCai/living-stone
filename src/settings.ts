@@ -6,6 +6,7 @@ import { setPluginIcon } from "./icons";
 import { rootDisplayName } from "./library";
 import { attachPathSuggest, foldersFromFiles, DirItem } from "./suggest";
 import { BookDocGuideModal, copyText, MD_DOC_TIP, QQ_GROUP } from "./update";
+import { formatIndexInfo, type SearchIndexStatus } from "./search-index";
 
 /** 设置页开场那段说明：display() 与声明式定义共用 */
 const INTRO =
@@ -23,6 +24,7 @@ type TypographyRow = "fontSize" | "lineHeight" | "paragraphGap";
 type RowId =
   | "mdDoc"
   | "onboarding"
+  | "searchIndex"
   | "coverSize"
   | TypographyRow
   | "contentWidth"
@@ -50,6 +52,10 @@ const ROWS: Record<RowId, { name: string; desc: string | ((version: string) => s
   onboarding: {
     name: "新手引导",
     desc: "图文过一遍书库、检索与阅读器，每一步都能点一点试试。第一次安装会自动弹出，之后可以在这里重看。",
+  },
+  searchIndex: {
+    name: "全文检索索引",
+    desc: "首次安装后会在后台自动建立。下面可以看到建立进度、篇数、占用空间和更新时间，也可以手动重新建立。",
   },
   coverSize: {
     name: "「正在阅读」封面大小",
@@ -106,10 +112,17 @@ const ROWS: Record<RowId, { name: string; desc: string | ((version: string) => s
 
 export class LibrarySettingTab extends PluginSettingTab {
   plugin: LivingStonePlugin;
+  private unsubIndexStatus: (() => void) | null = null;
 
   constructor(app: App, plugin: LivingStonePlugin) {
     super(app, plugin);
     this.plugin = plugin;
+  }
+
+  hide() {
+    this.unsubIndexStatus?.();
+    this.unsubIndexStatus = null;
+    super.hide();
   }
 
   private typography() {
@@ -156,6 +169,10 @@ export class LibrarySettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("忽略的文件夹与书").setHeading();
     this.desc(containerEl, IGNORE_DESC);
     this.renderIgnoreCard(containerEl);
+
+    // ---------------------------------------------------------------- 搜索
+    new Setting(containerEl).setName("搜索").setHeading();
+    this.row(containerEl, "searchIndex");
 
     // ---------------------------------------------------------------- 排版
     new Setting(containerEl).setName("排版").setHeading();
@@ -227,6 +244,11 @@ export class LibrarySettingTab extends PluginSettingTab {
             },
           },
         ],
+      },
+      {
+        type: "group",
+        heading: "搜索",
+        items: [row("searchIndex")],
       },
       {
         type: "group",
@@ -302,6 +324,10 @@ export class LibrarySettingTab extends PluginSettingTab {
             .setTooltip("图文过一遍书库、检索与阅读器，可以边看边点")
             .onClick(() => this.plugin.showOnboarding())
         );
+        return;
+      case "searchIndex":
+        setting.settingEl.addClass("ls-def-card");
+        this.renderIndexCard(setting.settingEl);
         return;
       case "coverSize":
         setting.addDropdown((d) =>
@@ -447,6 +473,80 @@ export class LibrarySettingTab extends PluginSettingTab {
     return foldersFromFiles(this.plugin.app?.vault?.getFiles?.() ?? []);
   }
 
+  /**
+   * 搜索索引卡片：侧栏只保留「已就绪（N 篇）」一句话，
+   * 篇数之外的体积、更新时间与更新入口都收在这里。
+   */
+  private renderIndexCard(parent: HTMLElement) {
+    const card = parent.createDiv({ cls: "ls-card ls-index-card" });
+    const head = card.createDiv({ cls: "ls-index-head" });
+    head.createSpan({ cls: "ls-index-title", text: "正文检索索引" });
+    const actions = head.createDiv({ cls: "ls-index-actions" });
+    const incremental = actions.createEl("button", {
+      cls: "ls-card-btn ls-index-update",
+      text: "增量更新",
+      attr: { "aria-label": "只更新修改过的文档", title: "只重新读取修改过的文档" },
+    });
+    const rebuild = actions.createEl("button", {
+      cls: "ls-card-btn ls-index-rebuild",
+      text: "全部重建",
+      attr: { "aria-label": "全部重新生成索引", title: "清空后重新读取所有正文" },
+    });
+    const stateEl = card.createDiv({ cls: "ls-search-index-state" });
+    const unavailable: SearchIndexStatus = {
+      state: "unavailable", done: 0, total: 0, docs: 0, bytes: 0, builtAt: 0,
+    };
+    let updating: "inc" | "full" | null = null;
+
+    const showState = (s: SearchIndexStatus) => {
+      let text: string;
+      if (s.state === "building") {
+        const pct = s.total ? Math.round((s.done / s.total) * 100) : 0;
+        text = `正在建立：${s.done} / ${s.total}（${pct}%）…`;
+      } else if (s.state === "ready") {
+        text = `已就绪：${s.docs} 篇${formatIndexInfo(s)} —— 检索会更快`;
+      } else if (s.state === "unavailable") {
+        text = "不可用，检索会扫描全库（结果不受影响）";
+      } else {
+        text = "尚未建立（启动后会在后台自动建立）";
+      }
+      stateEl.setText(text);
+      stateEl.className = "ls-search-index-state is-" + s.state;
+      const busy = !!updating || s.state === "building";
+      incremental.disabled = busy;
+      rebuild.disabled = busy;
+      incremental.setText(
+        updating === "inc" || (!updating && s.state === "building") ? "更新中…" : "增量更新"
+      );
+      rebuild.setText(updating === "full" ? "重建中…" : "全部重建");
+    };
+
+    const run = (mode: "inc" | "full") => {
+      if (updating || this.plugin.searchIndex?.getStatus?.().state === "building") return;
+      updating = mode;
+      showState(this.plugin.searchIndex?.getStatus?.() ?? unavailable);
+      const task = mode === "inc" ? this.plugin.updateIndex() : this.plugin.rebuildIndex();
+      void Promise.resolve(task)
+        .then(() => {
+          updating = null;
+          this.plugin.refreshViews?.();
+          showState(this.plugin.searchIndex?.getStatus?.() ?? unavailable);
+        })
+        .catch((e) => {
+          console.warn(`[Living Stone] ${mode === "inc" ? "增量更新" : "全部重建"}索引失败`, e);
+          updating = null;
+          showState(this.plugin.searchIndex?.getStatus?.() ?? unavailable);
+        });
+    };
+
+    incremental.addEventListener("click", () => run("inc"));
+    rebuild.addEventListener("click", () => run("full"));
+
+    this.unsubIndexStatus?.();
+    this.unsubIndexStatus = this.plugin.searchIndex?.subscribe(showState) ?? null;
+    if (!this.unsubIndexStatus) showState(unavailable);
+  }
+
   /** 书库根目录：可增删、起名、调顺序；改动即重建索引 */
   private renderRootsCard(parent: HTMLElement) {
     const roots = this.plugin.settings.dataRoots.slice();
@@ -463,19 +563,7 @@ export class LibrarySettingTab extends PluginSettingTab {
         ? `已配置 ${roots.length} 个书库 · 顺序就是书库界面的显示顺序`
         : "还没有书库根目录，在下方添加一个。",
     });
-    const rebuild = head.createEl("button", {
-      cls: "ls-card-btn",
-      text: "重建索引",
-      attr: { "aria-label": "重建书库索引", title: "按当前根目录重新扫描 Markdown 文档" },
-    });
-    rebuild.addEventListener("click", () => {
-      void this.plugin.rebuildIndex().then(() => {
-        this.plugin.refreshViews();
-        rebuild.setText("已重建");
-        window.setTimeout(() => rebuild.setText("重建索引"), 1500);
-      });
-    });
-
+    // 索引的详情与「更新索引」按钮统一放在「搜索」分组，避免和书库目录混在一起
     const list = card.createDiv({ cls: "ls-ignore-list ls-roots-list" });
     const commit = async (nextRoots: string[], nextNames: string[]) => {
       await this.plugin.setDataRoots(nextRoots, nextNames);

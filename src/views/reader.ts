@@ -52,6 +52,8 @@ export class ReaderView extends ItemView {
   private bodyEl: HTMLElement | null = null;
   private tocEl: HTMLElement | null = null;
   private railEl: HTMLElement | null = null;
+  /** 指针沿滑轨扫过时「路过」的那个圆点：显示它的纲目，离开就收 */
+  private railNear: HTMLElement | null = null;
   /** 底部状态栏：总字数 + 全文进度 + 当前章节进度 */
   private statusEl: HTMLElement | null = null;
   private statusCharsEl: HTMLElement | null = null;
@@ -338,6 +340,7 @@ export class ReaderView extends ItemView {
     // rail 是 reader 的兄弟、贴在 main 右侧：放进 reader 会跟着内容一起滚，
     // 圆点就没法固定在滑轨上了。
     this.railEl = main.createDiv({ cls: "lsr-rail" });
+    this.bindRailTrack();
 
     if (this.loading || !this.prepared) {
       this.renderTocPlaceholder(toc);
@@ -1044,6 +1047,7 @@ export class ReaderView extends ItemView {
     const rail = this.railEl;
     if (!rail) return;
     rail.empty();
+    this.railNear = null;
     const toc = this.tocEntries;
     if (!toc.length || !this.plugin.settings.railDots) {
       rail.addClass("lsr-hidden");
@@ -1056,7 +1060,7 @@ export class ReaderView extends ItemView {
         attr: { "aria-label": t.text, role: "button" },
       });
       dot.dataset.id = t.id;
-      // 横线长度随标题字数变化；标签与横线同宽、贴着滑轨左缘完整显示。
+      // 横线长度随标题字数变化；底板与横线同宽、贴住横线上沿。
       // 点、线、字分成三层：悬停时只改线/字透明度，圆点这个命中目标尺寸恒定，不会闪。
       dot.style.setProperty("--rail-w", Math.min(320, Math.max(96, 26 + t.text.length * 14)) + "px");
       dot.createSpan({ cls: "lsr-rail-line" });
@@ -1069,6 +1073,87 @@ export class ReaderView extends ItemView {
       });
     }
     this.layoutRail();
+  }
+
+  /**
+   * 指针沿着滑轨上下扫过时，路过哪个圆点就显示哪个圆点的纲目。
+   * 滑轨本身 pointer-events:none（不挡右侧滚动条、也不干扰正文选中），
+   * 收不到自己的鼠标事件，所以监听挂在它的父容器上，按纵向距离找最近的那个圆点。
+   */
+  private bindRailTrack() {
+    const host = this.railEl?.parentElement;
+    if (!host) return;
+    host.addEventListener("mousemove", (ev) => {
+      if (!this.railBandHit(ev.clientX)) {
+        this.setRailNear(null);
+        return;
+      }
+      // 只在真的压在圆点那一小块上（圆点 12px 高，放宽到 ±9px）才算路过；
+      // 否则停在两个圆点之间的空白处，会莫名其妙弹出一条离得最近的纲目
+      this.setRailNear(this.nearestRailDot(ev.clientY, 9));
+    });
+    host.addEventListener("mouseleave", () => {
+      this.setRailNear(null);
+    });
+    // 圆点能接住指针（pointer-events:auto），但滑轨挂在滚动容器外面：
+    // 滚轮落在圆点上时浏览器找不到可滚的祖先，页面就不动了 —— 这里替它滚正文
+    this.railEl?.addEventListener(
+      "wheel",
+      (ev) => {
+        const reader = this.readerEl;
+        if (!reader) return;
+        const delta =
+          ev.deltaMode === 1
+            ? ev.deltaY * 16
+            : ev.deltaMode === 2
+              ? ev.deltaY * reader.clientHeight
+              : ev.deltaY;
+        if (!delta) return;
+        // 跟读时手感要跟手，别被 scroll-behavior: smooth 拖成滑行
+        reader.addClass("lsr-instant");
+        reader.scrollTop += delta;
+        reader.removeClass("lsr-instant");
+        ev.preventDefault();
+      },
+      { passive: false }
+    );
+  }
+
+  /** 指针是否落在贴滑轨的那一小条里（正文区中间移动不触发） */
+  private railBandHit(x: number) {
+    const rail = this.railEl;
+    if (!rail || !rail.isConnected) return false;
+    const r = rail.getBoundingClientRect();
+    return r.width > 0 && x >= r.left - 26 && x <= r.right + 4;
+  }
+
+  /**
+   * 离给定纵坐标最近的圆点：按百分比位置换算，不逐个读 rect，避免滚动时抖动。
+   * 传了 tolerance 时，超出这个纵向距离就当作没点到圆点（空白处不弹纲目）。
+   */  private nearestRailDot(y: number, tolerance = Infinity): HTMLElement | null {
+    const rail = this.railEl;
+    if (!rail) return null;
+    const rect = rail.getBoundingClientRect();
+    const height = rect.height || rail.clientHeight;
+    let best: HTMLElement | null = null;
+    let bestDist = Infinity;
+    for (const dot of Array.from(rail.querySelectorAll<HTMLElement>(".lsr-rail-dot"))) {
+      const pct = Number.parseFloat(dot.style.top);
+      if (!Number.isFinite(pct)) continue;
+      const dist = Math.abs(rect.top + (pct / 100) * height - y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = dot;
+      }
+    }
+    return bestDist <= tolerance ? best : null;
+  }
+
+  private setRailNear(dot: HTMLElement | null) {
+    if (dot === this.railNear) return;
+    this.railNear?.removeClass("is-near");
+    this.railNear = dot;
+    this.railNear?.addClass("is-near");
   }
 
   /** 圆点百分比 = 标题在正文中的位置 ÷ 可滚动距离；点一下就跳到对应标题 */
