@@ -2952,7 +2952,8 @@ var SearchIndex = class _SearchIndex {
 
 // src/views/library.ts
 var VIEW_TYPE_LIBRARY = "living-stone-library";
-var BOOKS_PER_PAGE = 300;
+var ROW_H = 38;
+var OVERSCAN = 8;
 var FLAT_CAT_PAGE = 20;
 var TAB_META = {
   library: { label: "\u4E66\u5E93", icon: "library" },
@@ -2987,6 +2988,15 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     /** 搜索框右边的「检索范围」图标按钮：只用来开合浮窗，状态由检索面板同步 */
     this.scopeBtn = null;
     this.scopeBadge = null;
+    /** 当前可见树的展平行；DOM 里只保留落在视口附近的一小段 */
+    this.flatRows = [];
+    this.treeWindowEl = null;
+    this.ignoredEl = null;
+    this.treeScrollRaf = 0;
+    /** 行元素 → 行数据，事件委托时按它找到对应的书/目录 */
+    this.rowData = /* @__PURE__ */ new WeakMap();
+    /** 长按状态放在容器上，滚动重建行时不会残留旧监听器 */
+    this.press = { row: null, timer: 0, fired: false, x: 0, y: 0 };
     this.treeEl = null;
     /** 「已忽略」区块是否展开：默认折叠，只留一行计数，点开才列出被拿掉的目录 */
     this.ignoreOpen = false;
@@ -3117,6 +3127,7 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
   }
   async onClose() {
     var _a, _b, _c;
+    this.resetTreeRuntime();
     (_a = this.libIndexUnsub) == null ? void 0 : _a.call(this);
     this.libIndexUnsub = null;
     (_b = this.libFloat) == null ? void 0 : _b.close();
@@ -3145,8 +3156,40 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     }
   }
   // ------------------------------------------------------------------ 渲染
+  /** 重绘/关闭时把上一轮的滚动帧与长按计时作废，别让旧状态漏到新 DOM */
+  resetTreeRuntime() {
+    if (this.treeScrollRaf) {
+      window.cancelAnimationFrame(this.treeScrollRaf);
+      this.treeScrollRaf = 0;
+    }
+    if (this.press.timer) {
+      window.clearTimeout(this.press.timer);
+      this.press.timer = 0;
+    }
+    this.press.row = null;
+    this.press.fired = false;
+  }
+  /** 按展开态把当前可见的树摊平成行；只算数据，不建 DOM */
+  flattenTreeRows() {
+    const out = [];
+    const walk = (node, depth, rootPath, rootIndex) => {
+      const empty = node.count === 0 && node.children.length === 0 && node.books.length === 0;
+      out.push(empty ? { kind: "empty", depth, node, rootPath, rootIndex } : { kind: "dir", depth, node, rootPath, rootIndex });
+      if (empty || !this.expanded.has(node.rel)) return;
+      for (const child of node.children) walk(child, depth + 1, rootPath, rootIndex);
+      for (const book of node.books) out.push({ kind: "book", depth, book });
+    };
+    for (const g of this.rootGroups()) {
+      out.push({ kind: "lib", depth: 0, group: g });
+      if (!this.expanded.has(g.key)) continue;
+      for (const child of g.tree.children) walk(child, 1, g.path, g.index);
+      for (const book of g.tree.books) out.push({ kind: "book", depth: 0, book });
+    }
+    return out;
+  }
   render() {
     const root = this.contentEl;
+    this.resetTreeRuntime();
     this.rememberScroll();
     root.empty();
     root.addClass("lsb");
@@ -3625,6 +3668,8 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     (_a = this.pane) == null ? void 0 : _a.unmount();
     if (!this.libFilter) this.renderReadingNow(body);
     this.treeEl = body.createDiv({ cls: "lsb-tree" });
+    this.ignoredEl = body.createDiv({ cls: "lsb-ignored-wrap" });
+    this.bindTreeEvents(this.treeEl);
     this.renderTree();
     this.restoreScroll();
   }
@@ -3638,7 +3683,10 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
   /** 新 DOM 建好后把位置放回去；元素不存在（如搜索页）就跳过 */
   restoreScroll() {
     var _a;
-    if (this.treeEl && this.scrollMemo.tree) this.treeEl.scrollTop = this.scrollMemo.tree;
+    if (this.treeEl && this.scrollMemo.tree) {
+      this.treeEl.scrollTop = this.scrollMemo.tree;
+      this.renderTreeWindow();
+    }
     const rail = (_a = this.bodyEl) == null ? void 0 : _a.querySelector(".lsb-now-rail");
     if (rail && this.scrollMemo.rail) rail.scrollLeft = this.scrollMemo.rail;
   }
@@ -3767,12 +3815,202 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     this.plugin.settings.treeInitialized = true;
     void this.persistExpanded();
   }
+  /** 只渲染视口附近的展平行：DOM 行数与书目总量无关 */
+  renderTreeWindow() {
+    const tree = this.treeEl;
+    const win = this.treeWindowEl;
+    if (!tree || !win) return;
+    const total = this.flatRows.length;
+    if (!total) {
+      win.replaceChildren();
+      return;
+    }
+    const start = Math.max(0, Math.floor(tree.scrollTop / ROW_H) - OVERSCAN);
+    const end = Math.min(total, start + Math.ceil((tree.clientHeight || 520) / ROW_H) + OVERSCAN * 2);
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i++) frag.appendChild(this.createFlatRow(this.flatRows[i], i));
+    win.replaceChildren(frag);
+  }
+  createFlatRow(row, index) {
+    const el = document.createElement("div");
+    el.className = "lsb-vrow";
+    el.style.top = index * ROW_H + "px";
+    this.rowData.set(el, row);
+    if (row.kind === "book") {
+      el.addClass("lsb-book");
+      el.setAttr("data-depth", String(row.depth + 1));
+      el.style.paddingLeft = 18 + row.depth * 12 + "px";
+      this.decorateBookRow(el, row.book);
+      return el;
+    }
+    if (row.kind === "lib") {
+      el.addClass("lsb-dir", "lsb-lib");
+      el.style.paddingLeft = "6px";
+      el.setAttr("data-row", "lib");
+      el.setAttr("data-depth", "0");
+      el.setAttr("data-group-key", row.group.key);
+      el.setAttr("data-root-index", String(row.group.index));
+      if (this.expanded.has(row.group.key)) el.addClass("is-open");
+      const caret = el.createSpan({ cls: "lsb-caret" });
+      setPluginIcon(caret, "chevron-right", "\u25B8");
+      if (this.expanded.has(row.group.key)) caret.addClass("is-open");
+      el.createSpan({
+        cls: "lsb-dir-name",
+        text: row.group.name,
+        attr: { title: row.group.path || row.group.name }
+      });
+      el.createSpan({ cls: "lsb-count", text: String(row.group.tree.count) });
+      return el;
+    }
+    el.addClass("lsb-dir");
+    el.setAttr("data-row", row.kind);
+    el.setAttr("data-depth", String(row.depth));
+    el.setAttr("data-rel", row.node.rel);
+    el.setAttr("data-root-index", String(row.rootIndex));
+    if (row.kind === "empty") {
+      el.addClass("lsb-dir-empty");
+      el.style.paddingLeft = 6 + row.depth * 12 + 20 + "px";
+      el.setAttribute("title", "\u7A7A\u6587\u4EF6\u5939\uFF08\u6CA1\u6709 Markdown \u6587\u6863\uFF09");
+    } else {
+      el.style.paddingLeft = 6 + row.depth * 12 + "px";
+      if (this.expanded.has(row.node.rel)) el.addClass("is-open");
+    }
+    if (row.kind === "dir") {
+      const caret = el.createSpan({ cls: "lsb-caret" });
+      setPluginIcon(caret, "chevron-right", "\u25B8");
+      if (this.expanded.has(row.node.rel)) caret.addClass("is-open");
+    }
+    el.createSpan({ cls: "lsb-dir-name", text: row.node.name });
+    el.createSpan({ cls: "lsb-count", text: String(row.node.count) });
+    const more = el.createEl("button", {
+      cls: "lsb-dir-more clickable-icon",
+      attr: {
+        "aria-label": `\u66F4\u591A\u64CD\u4F5C\uFF1A${row.node.name}`,
+        title: row.kind === "empty" ? "\u66F4\u591A\u64CD\u4F5C" : "\u66F4\u591A\u64CD\u4F5C\uFF1A\u6574\u5305\u5206\u4EAB / \u5FFD\u7565"
+      }
+    });
+    setPluginIcon(more, "more-horizontal", "\u22EF");
+    return el;
+  }
+  flashRow(row) {
+    row.addClass("is-open");
+    window.setTimeout(() => row.removeClass("is-open"), 600);
+  }
+  toggleFlatKey(key) {
+    if (this.expanded.has(key)) this.expanded.delete(key);
+    else this.expanded.add(key);
+    void this.persistExpanded();
+    this.flatRows = this.flattenTreeRows();
+    this.renderTreeWindow();
+  }
+  /** 滚动 + 点击全部委托在容器上；虚拟行随滚随建，不保留旧监听器 */
+  bindTreeEvents(tree) {
+    tree.addEventListener(
+      "scroll",
+      () => {
+        if (this.treeScrollRaf) return;
+        this.treeScrollRaf = window.requestAnimationFrame(() => {
+          this.treeScrollRaf = 0;
+          this.renderTreeWindow();
+        });
+      },
+      { passive: true }
+    );
+    const bookFrom = (e) => {
+      var _a;
+      const t = e.target;
+      if (!t || t.closest("button")) return null;
+      const row = t.closest(".lsb-book");
+      if (!row) return null;
+      const book = this.library.byPath.get((_a = row.getAttribute("data-path")) != null ? _a : "");
+      return book ? { row, book } : null;
+    };
+    const clearTimer = () => {
+      if (this.press.timer) window.clearTimeout(this.press.timer);
+      this.press.timer = 0;
+    };
+    tree.addEventListener("pointerdown", (e) => {
+      const hit = bookFrom(e);
+      if (!hit) return;
+      clearTimer();
+      this.press = { row: hit.row, timer: 0, fired: false, x: e.clientX, y: e.clientY };
+      this.press.timer = window.setTimeout(() => {
+        this.press.timer = 0;
+        this.press.fired = true;
+        void this.plugin.openInNewTab(hit.book);
+      }, 450);
+    });
+    tree.addEventListener("pointermove", (e) => {
+      if (this.press.timer && Math.abs(e.clientX - this.press.x) + Math.abs(e.clientY - this.press.y) > 10) clearTimer();
+    });
+    tree.addEventListener("pointerup", clearTimer);
+    tree.addEventListener("pointercancel", clearTimer);
+    tree.addEventListener("pointerleave", clearTimer);
+    tree.addEventListener("contextmenu", (e) => {
+      const hit = bookFrom(e);
+      if (!hit) return;
+      e.preventDefault();
+      clearTimer();
+      this.press.fired = true;
+      void this.plugin.openInNewTab(hit.book);
+    });
+    tree.addEventListener("click", (e) => {
+      var _a;
+      const t = e.target;
+      if (!t) return;
+      const btn = t.closest("button");
+      if (btn) {
+        e.preventDefault();
+        const row = btn.closest(".lsb-book, .lsb-dir");
+        if (!row) return;
+        if (btn.classList.contains("lsb-book-more")) {
+          const book = this.library.byPath.get((_a = row.getAttribute("data-path")) != null ? _a : "");
+          if (book) this.openBookMenu(btn, book);
+          return;
+        }
+        if (btn.classList.contains("lsb-dir-more")) {
+          const data = this.rowData.get(row);
+          if (!data || data.kind !== "dir" && data.kind !== "empty") return;
+          if (data.kind === "empty") this.openEmptyDirMenu(btn, data.node, data.rootPath);
+          else this.openDirMenu(btn, data.node, data.rootPath);
+        }
+        return;
+      }
+      const bookRow = t.closest(".lsb-book");
+      if (bookRow && bookRow.getAttribute("data-path")) {
+        const book = this.library.byPath.get(bookRow.getAttribute("data-path"));
+        if (!book) return;
+        if (this.press.fired) {
+          this.press.fired = false;
+          return;
+        }
+        if (e.button === 1 || e.metaKey || e.ctrlKey) void this.plugin.openInNewTab(book);
+        else void this.plugin.activateReader(book);
+        this.flashRow(bookRow);
+        return;
+      }
+      const libRow = t.closest('.lsb-lib[data-row="lib"]');
+      if (libRow) {
+        const data = this.rowData.get(libRow);
+        if (data && data.kind === "lib") this.toggleFlatKey(data.group.key);
+        return;
+      }
+      const dirRow = t.closest('.lsb-dir[data-row="dir"]');
+      if (dirRow) {
+        const data = this.rowData.get(dirRow);
+        if (data && data.kind === "dir") this.toggleFlatKey(data.node.rel);
+      }
+    });
+  }
   renderTree() {
-    var _a;
+    var _a, _b;
     const box = this.treeEl;
     if (!box) return;
     box.empty();
-    if (!((_a = this.plugin.settings.dataRoots) != null ? _a : []).length) {
+    (_a = this.ignoredEl) == null ? void 0 : _a.empty();
+    this.flatRows = [];
+    this.treeWindowEl = null;
+    if (!((_b = this.plugin.settings.dataRoots) != null ? _b : []).length) {
       const box2 = box.createDiv({ cls: "lsb-empty lsb-empty-nolib" });
       box2.createDiv({ cls: "lsb-empty-title", text: "\u8FD8\u6CA1\u6709\u6DFB\u52A0\u4E66\u5E93" });
       box2.createDiv({
@@ -3803,42 +4041,14 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
       }
       return;
     }
-    for (const g of this.rootGroups()) {
-      if (g.tree.count > 0 || g.tree.children.length > 0) this.renderRootGroup(box, g);
-    }
-    this.renderIgnored(box);
-  }
-  /** 书库名这一层：可开合，下面挂该库的分类；名字取设置里的命名，没命名取目录末段 */
-  renderRootGroup(parent, group) {
-    const row = parent.createDiv({ cls: "lsb-dir lsb-lib" });
-    const caret = row.createSpan({ cls: "lsb-caret" });
-    setPluginIcon(caret, "chevron-right", "\u25B8");
-    row.createSpan({
-      cls: "lsb-dir-name",
-      text: group.name,
-      attr: { title: group.path || group.name }
-    });
-    row.createSpan({ cls: "lsb-count", text: String(group.tree.count) });
-    const kids = parent.createDiv({ cls: "lsb-kids" });
-    let filled = false;
-    const fill = () => {
-      if (filled) return;
-      filled = true;
-      this.renderChildren(kids, group.tree, 0, group.path);
-    };
-    const apply = (open) => {
-      row.toggleClass("is-open", open);
-      caret.toggleClass("is-open", open);
-      kids.toggleClass("lsb-hidden", !open);
-      if (open) fill();
-    };
-    row.addEventListener("click", () => {
-      if (this.expanded.has(group.key)) this.expanded.delete(group.key);
-      else this.expanded.add(group.key);
-      void this.persistExpanded();
-      apply(this.expanded.has(group.key));
-    });
-    apply(this.expanded.has(group.key));
+    this.flatRows = this.flattenTreeRows();
+    const spacer = box.createDiv({ cls: "lsb-virtual-spacer" });
+    spacer.style.height = this.flatRows.length * ROW_H + "px";
+    spacer.setAttr("data-total-rows", String(this.flatRows.length));
+    this.treeWindowEl = spacer.createDiv({ cls: "lsb-window" });
+    box.setAttr("data-row-height", String(ROW_H));
+    this.renderTreeWindow();
+    if (this.ignoredEl) this.renderIgnored(this.ignoredEl);
   }
   /** 忽略一个目录：索引里直接拿掉，书库与检索都不再出现它 */
   async ignoreDir(rel) {
@@ -4016,37 +4226,20 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
   }
   decorateBookRow(row, book, current = ((_c) => (_c = ((_a) => ((_b) => (_b = (_a = this.plugin).activeReaderPath) == null ? void 0 : _b.call(_a))())()) != null ? _c : "")(), query = "") {
     row.setAttr("data-path", book.path);
+    row.setAttr("data-row", "book");
+    this.rowData.set(row, { kind: "flat-book", book });
     row.createSpan({ cls: "lsb-book-icon" }).setText("\u2022");
     const main = row.createDiv({ cls: "lsb-book-main" });
     appendHit(main.createDiv({ cls: "lsb-book-title" }), book.title, query);
-    if (book.group) appendHit(main.createDiv({ cls: "lsb-book-meta" }), book.group, query);
+    const meta = main.createDiv({ cls: "lsb-book-meta" });
+    if (book.group) appendHit(meta, book.group, query);
     row.setAttribute("title", "\u5355\u51FB\u5207\u6362\u4E66\u7C4D \xB7 \u957F\u6309\u5728\u65B0\u6807\u7B7E\u9875\u6253\u5F00");
     const moreBtn = row.createEl("button", {
       cls: "lsb-book-more clickable-icon",
       attr: { "aria-label": `\u66F4\u591A\u64CD\u4F5C\uFF1A${book.title}`, title: "\u66F4\u591A\u64CD\u4F5C" }
     });
     setPluginIcon(moreBtn, "more-horizontal", "\u22EF");
-    for (const evt of ["pointerdown", "pointerup", "click", "contextmenu"]) {
-      moreBtn.addEventListener(evt, (e) => e.stopPropagation());
-    }
-    moreBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      this.openBookMenu(moreBtn, book);
-    });
     row.toggleClass("is-current", !!current && current === book.path);
-    bindLongPress(
-      row,
-      () => {
-        void this.plugin.openInNewTab(book);
-        row.addClass("is-open");
-        window.setTimeout(() => row.removeClass("is-open"), 600);
-      },
-      () => {
-        void this.plugin.activateReader(book);
-        row.addClass("is-open");
-        window.setTimeout(() => row.removeClass("is-open"), 600);
-      }
-    );
   }
   /** 书行的「更多」菜单 */
   openBookMenu(anchor, book) {
@@ -4382,120 +4575,34 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     }
     showPopup(anchor, items, node.name, node.rel === node.name ? "" : node.rel);
   }
-  renderNode(parent, node, depth, rootPath = "") {
-    const row = parent.createDiv({ cls: "lsb-dir" });
-    row.style.paddingLeft = 6 + depth * 12 + "px";
-    if (node.count === 0 && node.children.length === 0 && node.books.length === 0) {
-      row.addClass("lsb-dir-empty");
-      row.style.paddingLeft = 6 + depth * 12 + 20 + "px";
-      row.createSpan({ cls: "lsb-dir-name", text: node.name });
-      row.createSpan({ cls: "lsb-count", text: "0" });
-      row.setAttribute("title", "\u7A7A\u6587\u4EF6\u5939\uFF08\u6CA1\u6709 Markdown \u6587\u6863\uFF09");
-      const moreBtn2 = row.createEl("button", {
-        cls: "lsb-dir-more clickable-icon",
-        attr: {
-          "aria-label": `\u66F4\u591A\u64CD\u4F5C\uFF1A\u7A7A\u6587\u4EF6\u5939\u300C${node.name}\u300D`,
-          title: "\u66F4\u591A\u64CD\u4F5C"
+  /** 空文件夹的菜单：定位 / 隐藏 / 删除，操作与普通目录保持一致 */
+  openEmptyDirMenu(anchor, node, rootPath = "") {
+    const folderPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
+    showPopup(
+      anchor,
+      [
+        {
+          icon: "folder",
+          label: "\u5728\u6587\u4EF6\u5217\u8868\u4E2D\u5B9A\u4F4D",
+          onClick: () => this.revealInFiles(folderPath, node.name, true)
+        },
+        {
+          icon: "eye-off",
+          label: "\u9690\u85CF\u8FD9\u4E2A\u7A7A\u6587\u4EF6\u5939",
+          danger: true,
+          onClick: () => void this.ignoreDir(node.rel)
+        },
+        {
+          icon: "trash",
+          label: "\u5220\u9664\u8FD9\u4E2A\u7A7A\u6587\u4EF6\u5939",
+          danger: true,
+          sep: true,
+          onClick: () => void this.deleteEmptyFolder(node, rootPath)
         }
-      });
-      setPluginIcon(moreBtn2, "more-horizontal", "\u22EF");
-      moreBtn2.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const folderPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
-        showPopup(
-          moreBtn2,
-          [
-            {
-              icon: "folder",
-              label: "\u5728\u6587\u4EF6\u5217\u8868\u4E2D\u5B9A\u4F4D",
-              onClick: () => this.revealInFiles(folderPath, node.name, true)
-            },
-            {
-              icon: "eye-off",
-              label: "\u9690\u85CF\u8FD9\u4E2A\u7A7A\u6587\u4EF6\u5939",
-              danger: true,
-              onClick: () => void this.ignoreDir(node.rel)
-            },
-            {
-              icon: "trash",
-              label: "\u5220\u9664\u8FD9\u4E2A\u7A7A\u6587\u4EF6\u5939",
-              danger: true,
-              sep: true,
-              onClick: () => void this.deleteEmptyFolder(node, rootPath)
-            }
-          ],
-          node.name,
-          node.rel === node.name ? "" : node.rel
-        );
-      });
-      return;
-    }
-    const caret = row.createSpan({ cls: "lsb-caret" });
-    setPluginIcon(caret, "chevron-right", "\u25B8");
-    row.createSpan({ cls: "lsb-dir-name", text: node.name });
-    row.createSpan({ cls: "lsb-count", text: String(node.count) });
-    const moreBtn = row.createEl("button", {
-      cls: "lsb-dir-more clickable-icon",
-      attr: {
-        "aria-label": `\u66F4\u591A\u64CD\u4F5C\uFF1A${node.name}`,
-        title: "\u66F4\u591A\u64CD\u4F5C\uFF1A\u6574\u5305\u5206\u4EAB / \u5FFD\u7565"
-      }
-    });
-    setPluginIcon(moreBtn, "more-horizontal", "\u22EF");
-    for (const evt of ["pointerdown", "pointerup", "click", "contextmenu"]) {
-      moreBtn.addEventListener(evt, (e) => e.stopPropagation());
-    }
-    moreBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      this.openDirMenu(moreBtn, node, rootPath);
-    });
-    const kids = parent.createDiv({ cls: "lsb-kids" });
-    let filled = false;
-    const fill = () => {
-      if (filled) return;
-      filled = true;
-      this.renderChildren(kids, node, depth, rootPath);
-    };
-    const apply = (open) => {
-      row.toggleClass("is-open", open);
-      caret.toggleClass("is-open", open);
-      kids.toggleClass("lsb-hidden", !open);
-      if (open) fill();
-    };
-    row.addEventListener("click", () => {
-      const next = !this.expanded.has(node.rel);
-      if (next) this.expanded.add(node.rel);
-      else this.expanded.delete(node.rel);
-      void this.persistExpanded();
-      apply(next);
-    });
-    apply(this.expanded.has(node.rel));
-  }
-  renderChildren(kids, node, depth, rootPath = "") {
-    for (const child of node.children) this.renderNode(kids, child, depth + 1, rootPath);
-    const pad = 18 + depth * 12 + "px";
-    let shown = 0;
-    const more = kids.createDiv({ cls: "lsb-more", text: `\u8FD8\u6709 ${node.books.length} \u7BC7\u2026` });
-    more.style.paddingLeft = pad;
-    const loadMore = () => {
-      const slice = node.books.slice(shown, shown + BOOKS_PER_PAGE);
-      for (const book of slice) {
-        const r = kids.createDiv({ cls: "lsb-book" });
-        r.style.paddingLeft = pad;
-        this.decorateBookRow(r, book);
-        kids.insertBefore(r, more);
-      }
-      shown += slice.length;
-      const left = node.books.length - shown;
-      if (left <= 0) more.remove();
-      else more.setText(`\u8FD8\u6709 ${left} \u7BC7\u2026`);
-    };
-    more.addEventListener("click", (e) => {
-      e.stopPropagation();
-      loadMore();
-    });
-    loadMore();
+      ],
+      node.name,
+      node.rel === node.name ? "" : node.rel
+    );
   }
 };
 
@@ -5931,6 +6038,15 @@ var CHANGELOG_1_1_0 = `## [1.1.0] - 2026-11-27
 - \u8DEF\u5F84\u8F93\u5165\u6846\u7684\u81EA\u52A8\u8865\u5168\u5217\u8868\u5728\u6D6E\u5C42\u5173\u6389\u540E\u4ECD\u7559\u5728\u9875\u9762\u4E0A\uFF0C\u5DF2\u6E05\u7406\u3002
 - \u624B\u673A\u6A2A\u5C4F\u3001\u7A97\u53E3\u5F88\u77EE\u65F6\u6D6E\u5C42\u4E0D\u518D\u8D85\u51FA\u5C4F\u5E55\u3002
 `;
+var CHANGELOG_1_1_5 = `## [1.1.5] - 2026-12-01
+
+\u6253\u5F00\u5206\u7C7B\u4E0D\u518D\u5361\u987F\uFF0C\u51E0\u5343\u672C\u4E66\u4E5F\u80FD\u4E00\u53E3\u6C14\u770B\u5B8C\u3002
+
+### \u6539\u8FDB
+- **\u4E66\u5E93\u6539\u6210\u865A\u62DF\u6EDA\u52A8**\uFF1A\u70B9\u5F00\u5206\u7C7B\u540E\u6240\u6709\u4E66\u76EE\u7ACB\u523B\u90FD\u5728\u5217\u8868\u91CC\uFF0C\u4E00\u8DEF\u80FD\u6EDA\u5230\u5E95\uFF0C\u4E0D\u7528\u518D\u70B9\u300C\u8FD8\u6709 N \u7BC7\u300D\u3002\u4FA7\u680F\u59CB\u7EC8\u53EA\u4FDD\u7559\u5C4F\u5E55\u9644\u8FD1\u7684\u51E0\u5341\u884C\uFF0C\u5373\u4F7F\u6709 2000 \u591A\u672C\u4E66\u7684\u5206\u7C7B\u4E5F\u4E0D\u4F1A\u628A Obsidian \u62D6\u6162\u3002
+- **\u4E66\u884C\u4ECD\u662F\u539F\u6765\u7684\u4E24\u884C**\uFF1A\u7B2C\u4E00\u884C\u4E66\u540D\u3001\u7B2C\u4E8C\u884C\u6765\u6E90\uFF1B\u4E66\u540D\u8FC7\u957F\u663E\u793A\u7701\u7565\u53F7\uFF0C\u9F20\u6807\u60AC\u505C\u4ECD\u53EF\u770B\u5168\u540D\u3002
+- \u5C55\u5F00\u72B6\u6001\u3001\u5F53\u524D\u6B63\u5728\u8BFB\u7684\u4E66\u3001\u66F4\u591A\u83DC\u5355\u548C\u957F\u6309\u6253\u5F00\u65B0\u6807\u7B7E\u9875\u90FD\u7167\u65E7\uFF1B\u6EDA\u52A8\u4F4D\u7F6E\u5728\u91CD\u7ED8\u540E\u4E5F\u4F1A\u4FDD\u6301\u5728\u539F\u6765\u90A3\u4E00\u884C\u3002
+`;
 var CHANGELOG_1_1_4 = `## [1.1.4] - 2026-11-29
 
 \u641C\u7D22\u7ED3\u679C\u5217\u8868\u4E0D\u518D\u81EA\u5DF1\u5F80\u4E0B\u8DD1\uFF0C\u4F4D\u7F6E\u7531\u4F60\u8BF4\u4E86\u7B97\u3002
@@ -5983,6 +6099,7 @@ var CHANGELOG_1_1_1 = `## [1.1.1] - 2026-11-28
 - \u62D6\u52A8\u53F3\u4FA7\u6EDA\u52A8\u6761\u65F6\u4E0D\u518D\u8BEF\u89E6\u53D1\u7EB2\u76EE\u3002
 `;
 var CHANGELOG_CONTENT = {
+  "1.1.5": CHANGELOG_1_1_5,
   "1.1.4": CHANGELOG_1_1_4,
   "1.1.3": CHANGELOG_1_1_3,
   "1.1.2": CHANGELOG_1_1_2,

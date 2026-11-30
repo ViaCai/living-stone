@@ -14,12 +14,31 @@ import type LivingStonePlugin from "../main";
 
 export const VIEW_TYPE_LIBRARY = "living-stone-library";
 
-const BOOKS_PER_PAGE = 300;
+/** 虚拟列表行高：书行固定「标题 + 来源」两行（各自单行省略），所有行等高，滚动位置换算才简单 */
+const ROW_H = 38;
+/** 视口上下各多渲染几行，滚动时不会出现空白 */
+const OVERSCAN = 8;
 /** 每个分类默认画多少本；组末「继续显示」只加载本类，不影响别的组 */
 const FLAT_CAT_PAGE = 20;
 
 /** 左侧栏的两个子页 */
 type Tab = "library" | "search";
+
+interface RootGroup {
+  key: string;
+  name: string;
+  path: string;
+  index: number;
+  tree: TreeNode;
+}
+
+/** 展平后的行：树逻辑上全展开，DOM 里只保留视口附近的一小段 */
+type FlatRow =
+  | { kind: "lib"; depth: number; group: RootGroup }
+  | { kind: "dir"; depth: number; node: TreeNode; rootPath: string; rootIndex: number }
+  | { kind: "empty"; depth: number; node: TreeNode; rootPath: string; rootIndex: number }
+  | { kind: "book"; depth: number; book: BookMeta };
+
 
 const TAB_META: Record<Tab, { label: string; icon: string }> = {
   library: { label: "书库", icon: "library" },
@@ -98,6 +117,15 @@ export class LibrarySidebarView extends ItemView {
   private scopeBtn: HTMLButtonElement | null = null;
   private scopeBadge: HTMLElement | null = null;
   private expanded: Set<string>;
+  /** 当前可见树的展平行；DOM 里只保留落在视口附近的一小段 */
+  private flatRows: FlatRow[] = [];
+  private treeWindowEl: HTMLElement | null = null;
+  private ignoredEl: HTMLElement | null = null;
+  private treeScrollRaf = 0;
+  /** 行元素 → 行数据，事件委托时按它找到对应的书/目录 */
+  private rowData = new WeakMap<HTMLElement, FlatRow | { kind: "flat-book"; book: BookMeta }>();
+  /** 长按状态放在容器上，滚动重建行时不会残留旧监听器 */
+  private press = { row: null as HTMLElement | null, timer: 0, fired: false, x: 0, y: 0 };
   private treeEl: HTMLElement | null = null;
   /** 「已忽略」区块是否展开：默认折叠，只留一行计数，点开才列出被拿掉的目录 */
   private ignoreOpen = false;
@@ -132,7 +160,7 @@ export class LibrarySidebarView extends ItemView {
   }
 
   /** 按设置顺序把书分到各根目录，各自建树：侧栏先显示书库名，再显示该库的分类 */
-  private rootGroups(): { key: string; name: string; path: string; index: number; tree: TreeNode }[] {
+  private rootGroups(): RootGroup[] {
     const roots = this.plugin.settings.dataRoots ?? [];
     const names = this.plugin.settings.dataRootNames ?? [];
     const buckets: BookMeta[][] = roots.map(() => []);
@@ -227,6 +255,7 @@ export class LibrarySidebarView extends ItemView {
 
   async onClose() {
     // 浮窗挂在 body 上，不随 contentEl 一起清掉，得自己收
+    this.resetTreeRuntime();
     this.libIndexUnsub?.();
     this.libIndexUnsub = null;
     this.libFloat?.close();
@@ -272,8 +301,44 @@ export class LibrarySidebarView extends ItemView {
 
   // ------------------------------------------------------------------ 渲染
 
+  /** 重绘/关闭时把上一轮的滚动帧与长按计时作废，别让旧状态漏到新 DOM */
+  private resetTreeRuntime() {
+    if (this.treeScrollRaf) {
+      window.cancelAnimationFrame(this.treeScrollRaf);
+      this.treeScrollRaf = 0;
+    }
+    if (this.press.timer) {
+      window.clearTimeout(this.press.timer);
+      this.press.timer = 0;
+    }
+    this.press.row = null;
+    this.press.fired = false;
+  }
+
+  /** 按展开态把当前可见的树摊平成行；只算数据，不建 DOM */
+  private flattenTreeRows(): FlatRow[] {
+    const out: FlatRow[] = [];
+    const walk = (node: TreeNode, depth: number, rootPath: string, rootIndex: number) => {
+      const empty = node.count === 0 && node.children.length === 0 && node.books.length === 0;
+      out.push(empty
+        ? { kind: "empty", depth, node, rootPath, rootIndex }
+        : { kind: "dir", depth, node, rootPath, rootIndex });
+      if (empty || !this.expanded.has(node.rel)) return;
+      for (const child of node.children) walk(child, depth + 1, rootPath, rootIndex);
+      for (const book of node.books) out.push({ kind: "book", depth, book });
+    };
+    for (const g of this.rootGroups()) {
+      out.push({ kind: "lib", depth: 0, group: g });
+      if (!this.expanded.has(g.key)) continue;
+      for (const child of g.tree.children) walk(child, 1, g.path, g.index);
+      for (const book of g.tree.books) out.push({ kind: "book", depth: 0, book });
+    }
+    return out;
+  }
+
   private render() {
     const root = this.contentEl;
+    this.resetTreeRuntime();
     this.rememberScroll();
     root.empty();
     root.addClass("lsb");
@@ -794,6 +859,8 @@ export class LibrarySidebarView extends ItemView {
     // 筛选书名时让列表占满：正在阅读先收起来，免得结果被挤到下面
     if (!this.libFilter) this.renderReadingNow(body);
     this.treeEl = body.createDiv({ cls: "lsb-tree" });
+    this.ignoredEl = body.createDiv({ cls: "lsb-ignored-wrap" });
+    this.bindTreeEvents(this.treeEl);
     this.renderTree();
     this.restoreScroll();
   }
@@ -808,7 +875,11 @@ export class LibrarySidebarView extends ItemView {
 
   /** 新 DOM 建好后把位置放回去；元素不存在（如搜索页）就跳过 */
   private restoreScroll() {
-    if (this.treeEl && this.scrollMemo.tree) this.treeEl.scrollTop = this.scrollMemo.tree;
+    if (this.treeEl && this.scrollMemo.tree) {
+      this.treeEl.scrollTop = this.scrollMemo.tree;
+      // 窗口是按 scrollTop 算出来的，恢复位置后要重画一次
+      this.renderTreeWindow();
+    }
     const rail = this.bodyEl?.querySelector<HTMLElement>(".lsb-now-rail");
     if (rail && this.scrollMemo.rail) rail.scrollLeft = this.scrollMemo.rail;
   }
@@ -951,10 +1022,212 @@ export class LibrarySidebarView extends ItemView {
     void this.persistExpanded();
   }
 
+  /** 只渲染视口附近的展平行：DOM 行数与书目总量无关 */
+  private renderTreeWindow() {
+    const tree = this.treeEl;
+    const win = this.treeWindowEl;
+    if (!tree || !win) return;
+    const total = this.flatRows.length;
+    if (!total) {
+      win.replaceChildren();
+      return;
+    }
+    const start = Math.max(0, Math.floor(tree.scrollTop / ROW_H) - OVERSCAN);
+    const end = Math.min(total, start + Math.ceil((tree.clientHeight || 520) / ROW_H) + OVERSCAN * 2);
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i++) frag.appendChild(this.createFlatRow(this.flatRows[i], i));
+    win.replaceChildren(frag);
+  }
+
+  private createFlatRow(row: FlatRow, index: number): HTMLElement {
+    const el = document.createElement("div");
+    el.className = "lsb-vrow";
+    el.style.top = index * ROW_H + "px";
+    this.rowData.set(el, row);
+
+    if (row.kind === "book") {
+      el.addClass("lsb-book");
+      // 视觉缩进按目录深度算，data-depth 记成下一层，便于按层级判断父子关系
+      el.setAttr("data-depth", String(row.depth + 1));
+      el.style.paddingLeft = 18 + row.depth * 12 + "px";
+      this.decorateBookRow(el, row.book);
+      return el;
+    }
+
+    if (row.kind === "lib") {
+      el.addClass("lsb-dir", "lsb-lib");
+      el.style.paddingLeft = "6px";
+      el.setAttr("data-row", "lib");
+      el.setAttr("data-depth", "0");
+      el.setAttr("data-group-key", row.group.key);
+      el.setAttr("data-root-index", String(row.group.index));
+      if (this.expanded.has(row.group.key)) el.addClass("is-open");
+      const caret = el.createSpan({ cls: "lsb-caret" });
+      setPluginIcon(caret, "chevron-right", "▸");
+      if (this.expanded.has(row.group.key)) caret.addClass("is-open");
+      el.createSpan({
+        cls: "lsb-dir-name",
+        text: row.group.name,
+        attr: { title: row.group.path || row.group.name },
+      });
+      el.createSpan({ cls: "lsb-count", text: String(row.group.tree.count) });
+      return el;
+    }
+
+    el.addClass("lsb-dir");
+    el.setAttr("data-row", row.kind);
+    el.setAttr("data-depth", String(row.depth));
+    el.setAttr("data-rel", row.node.rel);
+    el.setAttr("data-root-index", String(row.rootIndex));
+    if (row.kind === "empty") {
+      el.addClass("lsb-dir-empty");
+      el.style.paddingLeft = 6 + row.depth * 12 + 20 + "px";
+      el.setAttribute("title", "空文件夹（没有 Markdown 文档）");
+    } else {
+      el.style.paddingLeft = 6 + row.depth * 12 + "px";
+      if (this.expanded.has(row.node.rel)) el.addClass("is-open");
+    }
+    if (row.kind === "dir") {
+      const caret = el.createSpan({ cls: "lsb-caret" });
+      setPluginIcon(caret, "chevron-right", "▸");
+      if (this.expanded.has(row.node.rel)) caret.addClass("is-open");
+    }
+    el.createSpan({ cls: "lsb-dir-name", text: row.node.name });
+    el.createSpan({ cls: "lsb-count", text: String(row.node.count) });
+    const more = el.createEl("button", {
+      cls: "lsb-dir-more clickable-icon",
+      attr: {
+        "aria-label": `更多操作：${row.node.name}`,
+        title: row.kind === "empty" ? "更多操作" : "更多操作：整包分享 / 忽略",
+      },
+    });
+    setPluginIcon(more, "more-horizontal", "⋯");
+    return el;
+  }
+
+  private flashRow(row: HTMLElement) {
+    row.addClass("is-open");
+    window.setTimeout(() => row.removeClass("is-open"), 600);
+  }
+
+  private toggleFlatKey(key: string) {
+    if (this.expanded.has(key)) this.expanded.delete(key);
+    else this.expanded.add(key);
+    void this.persistExpanded();
+    this.flatRows = this.flattenTreeRows();
+    this.renderTreeWindow();
+  }
+
+  /** 滚动 + 点击全部委托在容器上；虚拟行随滚随建，不保留旧监听器 */
+  private bindTreeEvents(tree: HTMLElement) {
+    tree.addEventListener(
+      "scroll",
+      () => {
+        if (this.treeScrollRaf) return;
+        this.treeScrollRaf = window.requestAnimationFrame(() => {
+          this.treeScrollRaf = 0;
+          this.renderTreeWindow();
+        });
+      },
+      { passive: true }
+    );
+
+    const bookFrom = (e: Event) => {
+      const t = e.target as HTMLElement | null;
+      if (!t || t.closest("button")) return null;
+      const row = t.closest(".lsb-book") as HTMLElement | null;
+      if (!row) return null;
+      const book = this.library.byPath.get(row.getAttribute("data-path") ?? "");
+      return book ? { row, book } : null;
+    };
+    const clearTimer = () => {
+      if (this.press.timer) window.clearTimeout(this.press.timer);
+      this.press.timer = 0;
+    };
+
+    tree.addEventListener("pointerdown", (e: PointerEvent) => {
+      const hit = bookFrom(e);
+      if (!hit) return;
+      clearTimer();
+      this.press = { row: hit.row, timer: 0, fired: false, x: e.clientX, y: e.clientY };
+      this.press.timer = window.setTimeout(() => {
+        this.press.timer = 0;
+        this.press.fired = true;
+        void this.plugin.openInNewTab(hit.book);
+      }, 450);
+    });
+    tree.addEventListener("pointermove", (e: PointerEvent) => {
+      if (this.press.timer && Math.abs(e.clientX - this.press.x) + Math.abs(e.clientY - this.press.y) > 10) clearTimer();
+    });
+    tree.addEventListener("pointerup", clearTimer);
+    tree.addEventListener("pointercancel", clearTimer);
+    tree.addEventListener("pointerleave", clearTimer);
+    tree.addEventListener("contextmenu", (e: MouseEvent) => {
+      const hit = bookFrom(e);
+      if (!hit) return;
+      e.preventDefault();
+      clearTimer();
+      this.press.fired = true;
+      void this.plugin.openInNewTab(hit.book);
+    });
+
+    tree.addEventListener("click", (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (!t) return;
+      const btn = t.closest("button") as HTMLElement | null;
+      if (btn) {
+        e.preventDefault();
+        const row = btn.closest(".lsb-book, .lsb-dir") as HTMLElement | null;
+        if (!row) return;
+        if (btn.classList.contains("lsb-book-more")) {
+          const book = this.library.byPath.get(row.getAttribute("data-path") ?? "");
+          if (book) this.openBookMenu(btn, book);
+          return;
+        }
+        if (btn.classList.contains("lsb-dir-more")) {
+          const data = this.rowData.get(row);
+          if (!data || (data.kind !== "dir" && data.kind !== "empty")) return;
+          if (data.kind === "empty") this.openEmptyDirMenu(btn, data.node, data.rootPath);
+          else this.openDirMenu(btn, data.node, data.rootPath);
+        }
+        return;
+      }
+
+      const bookRow = t.closest(".lsb-book") as HTMLElement | null;
+      if (bookRow && bookRow.getAttribute("data-path")) {
+        const book = this.library.byPath.get(bookRow.getAttribute("data-path")!);
+        if (!book) return;
+        if (this.press.fired) {
+          this.press.fired = false;
+          return;
+        }
+        if (e.button === 1 || e.metaKey || e.ctrlKey) void this.plugin.openInNewTab(book);
+        else void this.plugin.activateReader(book);
+        this.flashRow(bookRow);
+        return;
+      }
+
+      const libRow = t.closest('.lsb-lib[data-row="lib"]') as HTMLElement | null;
+      if (libRow) {
+        const data = this.rowData.get(libRow);
+        if (data && data.kind === "lib") this.toggleFlatKey(data.group.key);
+        return;
+      }
+      const dirRow = t.closest('.lsb-dir[data-row="dir"]') as HTMLElement | null;
+      if (dirRow) {
+        const data = this.rowData.get(dirRow);
+        if (data && data.kind === "dir") this.toggleFlatKey(data.node.rel);
+      }
+    });
+  }
+
   private renderTree() {
     const box = this.treeEl;
     if (!box) return;
     box.empty();
+    this.ignoredEl?.empty();
+    this.flatRows = [];
+    this.treeWindowEl = null;
 
     // 还没配置任何书库：跟「有书库但里面没文档」是两回事，别让人以为是路径写错
     if (!(this.plugin.settings.dataRoots ?? []).length) {
@@ -996,49 +1269,14 @@ export class LibrarySidebarView extends ItemView {
       }
       return;
     }
-    for (const g of this.rootGroups()) {
-      if (g.tree.count > 0 || g.tree.children.length > 0) this.renderRootGroup(box, g);
-    }
-    this.renderIgnored(box);
-  }
-
-  /** 书库名这一层：可开合，下面挂该库的分类；名字取设置里的命名，没命名取目录末段 */
-  private renderRootGroup(
-    parent: HTMLElement,
-    group: { key: string; name: string; path: string; tree: TreeNode }
-  ) {
-    const row = parent.createDiv({ cls: "lsb-dir lsb-lib" });
-    const caret = row.createSpan({ cls: "lsb-caret" });
-    setPluginIcon(caret, "chevron-right", "▸");
-    row.createSpan({
-      cls: "lsb-dir-name",
-      text: group.name,
-      attr: { title: group.path || group.name },
-    });
-    row.createSpan({ cls: "lsb-count", text: String(group.tree.count) });
-
-    const kids = parent.createDiv({ cls: "lsb-kids" });
-    let filled = false;
-    const fill = () => {
-      if (filled) return;
-      filled = true;
-      // 分类缩进一级，让「书库名 → 分类 → 子目录 → 书」的层级一眼可辨；
-      // 根目录下直接放的 Markdown 没有分类，也要一起列出来（之前只渲染 children 会漏掉）
-      this.renderChildren(kids, group.tree, 0, group.path);
-    };
-    const apply = (open: boolean) => {
-      row.toggleClass("is-open", open);
-      caret.toggleClass("is-open", open);
-      kids.toggleClass("lsb-hidden", !open);
-      if (open) fill();
-    };
-    row.addEventListener("click", () => {
-      if (this.expanded.has(group.key)) this.expanded.delete(group.key);
-      else this.expanded.add(group.key);
-      void this.persistExpanded();
-      apply(this.expanded.has(group.key));
-    });
-    apply(this.expanded.has(group.key));
+    this.flatRows = this.flattenTreeRows();
+    const spacer = box.createDiv({ cls: "lsb-virtual-spacer" });
+    spacer.style.height = this.flatRows.length * ROW_H + "px";
+    spacer.setAttr("data-total-rows", String(this.flatRows.length));
+    this.treeWindowEl = spacer.createDiv({ cls: "lsb-window" });
+    box.setAttr("data-row-height", String(ROW_H));
+    this.renderTreeWindow();
+    if (this.ignoredEl) this.renderIgnored(this.ignoredEl);
   }
 
   /** 忽略一个目录：索引里直接拿掉，书库与检索都不再出现它 */
@@ -1232,42 +1470,26 @@ export class LibrarySidebarView extends ItemView {
     query = ""
   ) {
     row.setAttr("data-path", book.path);
+    row.setAttr("data-row", "book");
+    this.rowData.set(row, { kind: "flat-book", book });
     row.createSpan({ cls: "lsb-book-icon" }).setText("•");
     const main = row.createDiv({ cls: "lsb-book-main" });
     appendHit(main.createDiv({ cls: "lsb-book-title" }), book.title, query);
-    if (book.group) appendHit(main.createDiv({ cls: "lsb-book-meta" }), book.group, query);
+    // 第二行始终占位：没有分组的书也保留行位，保证虚拟列表里每行高度一致
+    const meta = main.createDiv({ cls: "lsb-book-meta" });
+    if (book.group) appendHit(meta, book.group, query);
     row.setAttribute("title", "单击切换书籍 · 长按在新标签页打开");
 
-    // 右侧「更多」：加入正在阅读 / 分享 / 另开 / 忽略，都收在这一个入口里
+    // 右侧「更多」：加入正在阅读 / 分享 / 另开 / 忽略，都收在这一个入口里。
+    // 点击和长按都委托在 .lsb-tree 上，虚拟行随滚随重建，不再逐行绑监听器。
     const moreBtn = row.createEl("button", {
       cls: "lsb-book-more clickable-icon",
       attr: { "aria-label": `更多操作：${book.title}`, title: "更多操作" },
     });
     setPluginIcon(moreBtn, "more-horizontal", "⋯");
-    for (const evt of ["pointerdown", "pointerup", "click", "contextmenu"]) {
-      moreBtn.addEventListener(evt, (e: Event) => e.stopPropagation());
-    }
-    moreBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      this.openBookMenu(moreBtn, book);
-    });
 
     // 多标签时标出当前正在看的那本（侧栏重绘后也能认出来）
     row.toggleClass("is-current", !!current && current === book.path);
-
-    bindLongPress(
-      row,
-      () => {
-        void this.plugin.openInNewTab(book);
-        row.addClass("is-open");
-        window.setTimeout(() => row.removeClass("is-open"), 600);
-      },
-      () => {
-        void this.plugin.activateReader(book);
-        row.addClass("is-open");
-        window.setTimeout(() => row.removeClass("is-open"), 600);
-      }
-    );
   }
 
   /** 书行的「更多」菜单 */
@@ -1626,134 +1848,33 @@ export class LibrarySidebarView extends ItemView {
     showPopup(anchor, items, node.name, node.rel === node.name ? "" : node.rel);
   }
 
-  private renderNode(parent: HTMLElement, node: TreeNode, depth: number, rootPath = "") {
-    const row = parent.createDiv({ cls: "lsb-dir" });
-    row.style.paddingLeft = 6 + depth * 12 + "px";
-
-    // 完全没有 Markdown 的空文件夹：列出名字，但不装成可展开的样子
-    if (node.count === 0 && node.children.length === 0 && node.books.length === 0) {
-      row.addClass("lsb-dir-empty");
-      row.style.paddingLeft = 6 + depth * 12 + 20 + "px"; // 补出 caret + gap 的位置，与同级目录对齐
-      row.createSpan({ cls: "lsb-dir-name", text: node.name });
-      row.createSpan({ cls: "lsb-count", text: "0" });
-      row.setAttribute("title", "空文件夹（没有 Markdown 文档）");
-
-      // 空文件夹也可以隐藏，操作与普通目录一致：从书库拿掉，可在「已忽略」里恢复
-      const moreBtn = row.createEl("button", {
-        cls: "lsb-dir-more clickable-icon",
-        attr: {
-          "aria-label": `更多操作：空文件夹「${node.name}」`,
-          title: "更多操作",
+  /** 空文件夹的菜单：定位 / 隐藏 / 删除，操作与普通目录保持一致 */
+  private openEmptyDirMenu(anchor: HTMLElement, node: TreeNode, rootPath = "") {
+    const folderPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
+    showPopup(
+      anchor,
+      [
+        {
+          icon: "folder",
+          label: "在文件列表中定位",
+          onClick: () => this.revealInFiles(folderPath, node.name, true),
         },
-      });
-      setPluginIcon(moreBtn, "more-horizontal", "⋯");
-      moreBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const folderPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
-        showPopup(
-          moreBtn,
-          [
-            {
-              icon: "folder",
-              label: "在文件列表中定位",
-              onClick: () => this.revealInFiles(folderPath, node.name, true),
-            },
-            {
-              icon: "eye-off",
-              label: "隐藏这个空文件夹",
-              danger: true,
-              onClick: () => void this.ignoreDir(node.rel),
-            },
-            {
-              icon: "trash",
-              label: "删除这个空文件夹",
-              danger: true,
-              sep: true,
-              onClick: () => void this.deleteEmptyFolder(node, rootPath),
-            },
-          ],
-          node.name,
-          node.rel === node.name ? "" : node.rel
-        );
-      });
-      return;
-    }
-
-    const caret = row.createSpan({ cls: "lsb-caret" });
-    setPluginIcon(caret, "chevron-right", "▸");
-    row.createSpan({ cls: "lsb-dir-name", text: node.name });
-    row.createSpan({ cls: "lsb-count", text: String(node.count) });
-
-    const moreBtn = row.createEl("button", {
-      cls: "lsb-dir-more clickable-icon",
-      attr: {
-        "aria-label": `更多操作：${node.name}`,
-        title: "更多操作：整包分享 / 忽略",
-      },
-    });
-    setPluginIcon(moreBtn, "more-horizontal", "⋯");
-    for (const evt of ["pointerdown", "pointerup", "click", "contextmenu"]) {
-      moreBtn.addEventListener(evt, (e: Event) => e.stopPropagation());
-    }
-    moreBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      this.openDirMenu(moreBtn, node, rootPath);
-    });
-
-    const kids = parent.createDiv({ cls: "lsb-kids" });
-    let filled = false;
-
-    // 子节点只在第一次展开时生成，避免一次性铺开三千多行
-    const fill = () => {
-      if (filled) return;
-      filled = true;
-      this.renderChildren(kids, node, depth, rootPath);
-    };
-
-    const apply = (open: boolean) => {
-      row.toggleClass("is-open", open);
-      caret.toggleClass("is-open", open);
-      kids.toggleClass("lsb-hidden", !open);
-      if (open) fill();
-    };
-
-    row.addEventListener("click", () => {
-      const next = !this.expanded.has(node.rel);
-      if (next) this.expanded.add(node.rel);
-      else this.expanded.delete(node.rel);
-      void this.persistExpanded();
-      apply(next);
-    });
-
-    apply(this.expanded.has(node.rel));
-  }
-
-  private renderChildren(kids: HTMLElement, node: TreeNode, depth: number, rootPath = "") {
-    for (const child of node.children) this.renderNode(kids, child, depth + 1, rootPath);
-
-    const pad = 18 + depth * 12 + "px";
-    let shown = 0;
-
-    const more = kids.createDiv({ cls: "lsb-more", text: `还有 ${node.books.length} 篇…` });
-    more.style.paddingLeft = pad;
-    const loadMore = () => {
-      const slice = node.books.slice(shown, shown + BOOKS_PER_PAGE);
-      for (const book of slice) {
-        const r = kids.createDiv({ cls: "lsb-book" });
-        r.style.paddingLeft = pad;
-        this.decorateBookRow(r, book);
-        kids.insertBefore(r, more);
-      }
-      shown += slice.length;
-      const left = node.books.length - shown;
-      if (left <= 0) more.remove();
-      else more.setText(`还有 ${left} 篇…`);
-    };
-    more.addEventListener("click", (e) => {
-      e.stopPropagation();
-      loadMore();
-    });
-    loadMore();
+        {
+          icon: "eye-off",
+          label: "隐藏这个空文件夹",
+          danger: true,
+          onClick: () => void this.ignoreDir(node.rel),
+        },
+        {
+          icon: "trash",
+          label: "删除这个空文件夹",
+          danger: true,
+          sep: true,
+          onClick: () => void this.deleteEmptyFolder(node, rootPath),
+        },
+      ],
+      node.name,
+      node.rel === node.name ? "" : node.rel
+    );
   }
 }

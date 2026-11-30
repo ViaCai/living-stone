@@ -387,7 +387,8 @@ async function testRootGroups() {
   const view: any = new LibrarySidebarView({ app: plugin.app } as any, plugin);
   document.body.appendChild(view.contentEl);
   await view.onOpen();
-  const libs = Array.from(view.contentEl.querySelectorAll(".lsb-lib")) as any[];
+  const flatRows = (v: any) => Array.from(v.contentEl.querySelectorAll(".lsb-window > .lsb-vrow")) as any[];
+  const libs = flatRows(view).filter((r) => r.getAttribute("data-row") === "lib");
   check(
     "侧栏先显示书库名且按设置顺序",
     libs.length === 2 && libs.map((l) => l.querySelector(".lsb-dir-name")?.textContent).join("|") === "主库|副库",
@@ -398,16 +399,19 @@ async function testRootGroups() {
     libs[0]?.querySelector(".lsb-count")?.textContent === "2" &&
       libs[1]?.querySelector(".lsb-count")?.textContent === "1"
   );
-  const kidNames = (i: number) =>
-    Array.from(libs[i].nextElementSibling.querySelectorAll(".lsb-dir-name"))
-      .map((n: any) => n.textContent)
+  const kidNames = (v: any, i: number) =>
+    flatRows(v)
+      .filter((r) => r.getAttribute("data-row") === "dir" &&
+        r.getAttribute("data-depth") === "1" && r.getAttribute("data-root-index") === String(i))
+      .map((r) => r.querySelector(".lsb-dir-name")?.textContent)
       .join("|");
-  check("书库名下面是各自的分类", kidNames(0) === "01 圣经|02 书报" && kidNames(1) === "03 文学", `${kidNames(0)} / ${kidNames(1)}`);
+  check("书库名下面是各自的分类", kidNames(view, 0) === "01 圣经|02 书报" && kidNames(view, 1) === "03 文学", `${kidNames(view, 0)} / ${kidNames(view, 1)}`);
   libs[1].click();
   check(
     "书库名可单独折叠",
-    libs[1].nextElementSibling.classList.contains("lsb-hidden") &&
-      !libs[0].nextElementSibling.classList.contains("lsb-hidden")
+    flatRows(view).filter((r) => r.getAttribute("data-row") === "lib")[1]?.classList.contains("is-open") === false &&
+      flatRows(view).filter((r) => r.getAttribute("data-row") === "lib")[0]?.classList.contains("is-open") === true &&
+      kidNames(view, 1) === ""
   );
 
   const { plugin: p2 } = mkIgnorePlugin(paths, {
@@ -432,15 +436,15 @@ async function testRootGroups() {
   const v3: any = new LibrarySidebarView({ app: p3.app } as any, p3);
   document.body.appendChild(v3.contentEl);
   await v3.onOpen();
-  const g3 = Array.from(v3.contentEl.querySelectorAll(".lsb-lib")) as any[];
-  check("老用户升级后书库名默认展开", g3.length === 2 && g3.every((g) => !g.nextElementSibling.classList.contains("lsb-hidden")));
+  const g3 = flatRows(v3).filter((r) => r.getAttribute("data-row") === "lib");
+  check("老用户升级后书库名默认展开", g3.length === 2 && g3.every((g) => g.classList.contains("is-open")));
   check("升级标记已写入", p3.settings.rootGroupsInitialized === true);
   p3.settings.expanded = [];
   const v4: any = new LibrarySidebarView({ app: p3.app } as any, p3);
   document.body.appendChild(v4.contentEl);
   await v4.onOpen();
-  const g4 = Array.from(v4.contentEl.querySelectorAll(".lsb-lib")) as any[];
-  check("用户全部折叠后重载保持折叠", g4.length === 2 && g4.every((g) => g.nextElementSibling.classList.contains("lsb-hidden")));
+  const g4 = flatRows(v4).filter((r) => r.getAttribute("data-row") === "lib");
+  check("用户全部折叠后重载保持折叠", g4.length === 2 && g4.every((g) => !g.classList.contains("is-open")));
 
   // 新装：默认不预置书库，侧栏要引导用户自己添加，而不是报「路径下没有文档」
   check(
@@ -3717,15 +3721,15 @@ async function testCollapseAll() {
   await view.onOpen();
 
   const root = view.contentEl;
-  const kidsOfTop = () => Array.from(root.querySelectorAll(".lsb-kids")) as any[];
-  check("初始已展开（有未隐藏的子树）", kidsOfTop().some((k) => !k.classList.contains("lsb-hidden")));
+  const kidsOfTop = () => Array.from(root.querySelectorAll(".lsb-vrow.is-open")) as any[];
+  check("初始已展开（有未隐藏的子树）", kidsOfTop().length > 0);
 
   const btn = Array.from(root.querySelectorAll(".lsb-icon-btn")) as any[];
   const collapseBtn = btn.find((b) => (b.getAttribute("aria-label") || "").includes("折叠"));
   check("找到全部折叠按钮", !!collapseBtn, btn.map((b) => b.getAttribute("aria-label")).join("|"));
 
   collapseBtn.click();
-  check("全部折叠后无展开子树", kidsOfTop().every((k) => k.classList.contains("lsb-hidden")));
+  check("全部折叠后无展开子树", kidsOfTop().length === 0);
   check("expanded 已清空", view.expanded.size === 0, String(view.expanded.size));
   check("按钮变为全部展开", !!Array.from(root.querySelectorAll(".lsb-icon-btn")).find((b: any) => (b.getAttribute("aria-label") || "").includes("展开")));
 
@@ -3733,7 +3737,7 @@ async function testCollapseAll() {
   (Array.from(root.querySelectorAll(".lsb-icon-btn")) as any[])
     .find((b) => (b.getAttribute("aria-label") || "").includes("展开"))
     .click();
-  check("再点可恢复展开", kidsOfTop().some((k) => !k.classList.contains("lsb-hidden")));
+  check("再点可恢复展开", kidsOfTop().length > 0);
   check(
     "恢复的是书库分组 + 一级分类",
     view.expanded.size === library.buildTree().children.length + view.rootGroups().length

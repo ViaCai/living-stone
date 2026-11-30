@@ -635,6 +635,73 @@
   padding: 0 6px 60px;
 }
 
+/* 虚拟列表：占位层撑出总高度，窗口里只放视口附近的几十行 */
+.lsb-virtual-spacer {
+  position: relative;
+  width: 100%;
+}
+
+.lsb-window {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 0;
+}
+
+.lsb-vrow {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  border-radius: 5px;
+  overflow: hidden;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.lsb-vrow.lsb-dir,
+.lsb-vrow.lsb-book {
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 1.3;
+}
+
+/* 书行恢复「标题 / 来源」两行；每行各自单行省略，整体仍是固定行高 */
+.lsb-vrow .lsb-book-main {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0;
+  min-width: 0;
+}
+
+.lsb-vrow .lsb-book-title,
+.lsb-vrow .lsb-book-meta {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: normal;
+}
+
+.lsb-vrow .lsb-book-title {
+  line-height: 1.35;
+}
+
+.lsb-vrow .lsb-book-meta {
+  margin-top: 1px;
+  min-height: 14px;
+  line-height: 1.3;
+  flex: 0 0 auto;
+}
+
 /* 目录节点 */
 
 .lsb-dir {
