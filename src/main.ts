@@ -203,7 +203,13 @@ export default class LivingStonePlugin extends Plugin {
     this.registerEvent(this.app.metadataCache.on("resolved", bump));
     this.registerEvent(this.app.vault.on("create", bump));
     this.registerEvent(this.app.vault.on("delete", bump));
-    this.registerEvent(this.app.vault.on("rename", bump));
+    // 改名：Obsidian 只负责搬链接，我们自己存的路径（阅读进度 / 正在阅读）要跟着搬
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        this.handleRename(oldPath, file.path);
+        bump();
+      })
+    );
 
     this.registerView(VIEW_TYPE_LIBRARY, (leaf: WorkspaceLeaf) => new LibrarySidebarView(leaf, this));
     this.registerView(VIEW_TYPE_READER, (leaf: WorkspaceLeaf) => new ReaderView(leaf, this));
@@ -570,6 +576,42 @@ export default class LivingStonePlugin extends Plugin {
   }
 
   /**
+   * 文件/文件夹改名后，把指向旧路径的本地记录一起搬到新路径。
+   * 阅读进度、正在阅读清单都是我们自己存的路径，Obsidian 不会替我们改；
+   * 以前不改的表现是：改完名，历史里那本点了打不开、正在阅读只剩个死路径。
+   */
+  handleRename(oldPath: string, newPath: string) {
+    if (!oldPath || !newPath || oldPath === newPath) return;
+    const swap = (p: string) =>
+      p === oldPath ? newPath : p.startsWith(oldPath + "/") ? newPath + p.slice(oldPath.length) : p;
+    let changed = false;
+    const nextHistory = this.history.map((r) => {
+      const p = swap(r.path);
+      if (p === r.path) return r;
+      changed = true;
+      return { ...r, path: p };
+    });
+    if (changed) {
+      this.history = nextHistory;
+      this.recent = this.history.map((r) => r.path).slice(0, 12);
+    }
+    const shelf = normalizeRoots(this.settings.readingNow ?? []);
+    const nextShelf = normalizeRoots(shelf.map(swap));
+    if (nextShelf.length !== shelf.length || nextShelf.some((p, i) => p !== shelf[i])) {
+      this.settings.readingNow = nextShelf;
+      changed = true;
+    }
+    if (changed) void this.saveSoon();
+
+    // 阅读器里正开着的那本：路径跟着换，别让下一次刷新去找旧文件
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_READER)) {
+      const view = this.asReader(leaf.view) as ReaderView & { retargetPath?: (o: string, n: string) => void };
+      view?.retargetPath?.(oldPath, newPath);
+    }
+    this.markCurrentBook();
+  }
+
+  /**
    * 切书之后让左侧书库立刻认出「当前这本」。
    * 只改高亮用的 class，不重绘整棵树 —— 重绘会丢滚动位置和展开状态，也会闪一下。
    */
@@ -586,8 +628,7 @@ export default class LivingStonePlugin extends Plugin {
   }
 
   /** 单击书行时该切到哪个标签：优先当前激活的，其次是最近用过的，最后才是第一个 */
-  private preferredReaderLeaf(leaves: WorkspaceLeaf[]): WorkspaceLeaf | null {
-    const active = this.app.workspace.getMostRecentLeaf();
+  private preferredReaderLeaf(leaves: WorkspaceLeaf[]): WorkspaceLeaf | null {    const active = this.app.workspace.getMostRecentLeaf();
     if (active && leaves.includes(active)) return active;
     if (this.lastReaderLeaf && leaves.includes(this.lastReaderLeaf)) return this.lastReaderLeaf;
     return leaves[0] ?? null;

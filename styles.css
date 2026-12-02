@@ -5350,6 +5350,20 @@
   min-width: 76px;
 }
 
+/* 重命名弹窗：一整行输入框 + 行内错误提示（错误不关闭弹窗，改完可以直接再提交） */
+.ls-prompt-input.ls-prompt-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 10px;
+}
+
+.ls-confirm-err {
+  min-height: 1.4em;
+  margin-top: 6px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-error);
+}
+
 /* 命中的关键词：用主题强调色做成小色块，浅色/深色主题都一眼看得见 */
 .ls-hit.ls-hit,
 .lss-snippet mark {

@@ -3,8 +3,67 @@ import { BookMeta, IndexRecord, TreeNode } from "./types";
 
 const INDEX_VERSION = 3;
 
-/** 自然排序：让「第1册」排在「第10册」前面，「2001」排在「2002」前面 */
+const CN_DIGIT: Record<string, number> = {
+  零: 0,
+  〇: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+const CN_UNIT: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
+const CN_WEEKDAY: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 };
+
+/** 「一百零八」→108、「十二」→12；不认识的字返回 null，交给原样比较 */
+function chineseNumber(raw: string): number | null {
+  let total = 0;
+  let section = 0;
+  let digit = 0;
+  let seen = false;
+  for (const ch of raw) {
+    if (ch in CN_DIGIT) {
+      digit = CN_DIGIT[ch];
+      seen = true;
+    } else if (ch in CN_UNIT) {
+      section += (digit || 1) * CN_UNIT[ch];
+      digit = 0;
+      seen = true;
+    } else if (ch === "万") {
+      total += (section + digit) * 10000;
+      section = 0;
+      digit = 0;
+      seen = true;
+    } else {
+      return null;
+    }
+  }
+  return seen ? total + section + digit : null;
+}
+
+/**
+ * 只把明确的中文序数/星期写法换成等价数字：第X篇、第X章、周X、星期X。
+ * 「一二三」这种普通词不动，避免把书名里的字硬当成数字。
+ */
+function normalizeCnOrder(input: string): string {
+  return input
+    .replace(/第([零〇一二两三四五六七八九十百千万]+)/g, (match, raw: string) => {
+      const n = chineseNumber(raw);
+      return n === null ? match : `第${n}`;
+    })
+    .replace(/星期([一二三四五六日天])/g, (_m, d: string) => `周${CN_WEEKDAY[d]}`)
+    .replace(/周([一二三四五六日天])/g, (_m, d: string) => `周${CN_WEEKDAY[d]}`);
+}
+
+/** 自然排序：让「第1册」排在「第10册」前面，「2001」排在「2002」前面；中文序数与星期同样按数值排 */
 export function naturalCompare(a: string, b: string): number {
+  a = normalizeCnOrder(a);
+  b = normalizeCnOrder(b);
   const ax = a.match(/(\d+|\D+)/g) ?? [];
   const bx = b.match(/(\d+|\D+)/g) ?? [];
   const n = Math.min(ax.length, bx.length);

@@ -134,6 +134,35 @@ export class ReaderView extends ItemView {
     return { path: this.currentBook?.path ?? "" };
   }
 
+  /**
+   * 文档或它的上级文件夹被改名后，把正在读的这本换到新路径。
+   * 正文已经渲染好了，不重新加载；只改路径、标题与滚动位置的 key，
+   * 否则下一次刷新 / 存进度还会去找那个已经不存在的旧文件。
+   */
+  retargetPath(oldPath: string, newPath: string) {
+    const book = this.currentBook;
+    if (!book) return;
+    const p = book.path;
+    const next = p === oldPath ? newPath : p.startsWith(oldPath + "/") ? newPath + p.slice(oldPath.length) : "";
+    if (!next) return;
+    const memo = this.scrollMemo.get(p);
+    if (memo !== undefined) {
+      this.scrollMemo.set(next, memo);
+      this.scrollMemo.delete(p);
+    }
+    // 索引还没重建时拿不到新 meta，先用文件名顶一下（书目标题就是文件名）
+    const fresh = this.plugin.library.byPath.get(next);
+    this.currentBook =
+      fresh ?? { ...book, path: next, title: next.split("/").pop()?.replace(/\.md$/i, "") ?? book.title };
+    const title = this.currentBook.title;
+    this.contentEl.querySelector(".lsr-title")?.setText(title);
+    const crumb = this.contentEl.querySelector(".lsr-crumb");
+    if (crumb) {
+      crumb.setText(title);
+      crumb.setAttr("title", next);
+    }
+  }
+
   async setState(state: unknown, result: unknown) {
     const s = readViewState(state);
     if (s.path) {
@@ -1260,24 +1289,26 @@ export class ReaderView extends ItemView {
       for (const evt of ["pointerdown", "pointerup", "click", "contextmenu"]) {
         moreBtn.addEventListener(evt, (e: Event) => e.stopPropagation());
       }
+      const refreshAfterForget = () => {
+        const n = pop.querySelector(".lsr-hist-n");
+        if (n) n.setText(String(this.plugin.history.length));
+        if (!this.plugin.history.length) {
+          list.empty();
+          list.createDiv({ cls: "lsr-hist-empty", text: "还没有阅读记录" });
+        } else {
+          item.remove();
+        }
+      };
+      const openMore = () => this.openHistoryMenu(moreBtn, rec.path, book, title, refreshAfterForget);
       moreBtn.addEventListener("click", (e) => {
         e.preventDefault();
-        this.openHistoryMenu(moreBtn, rec.path, book, title, () => {
-          const n = pop.querySelector(".lsr-hist-n");
-          if (n) n.setText(String(this.plugin.history.length));
-          if (!this.plugin.history.length) {
-            list.empty();
-            list.createDiv({ cls: "lsr-hist-empty", text: "还没有阅读记录" });
-          } else {
-            item.remove();
-          }
-        });
+        openMore();
       });
 
       if (!book) continue;
 
-      // 单击 = 在当前阅读器标签页里切过去；长按（或右键）= 另开一个标签页
-      item.setAttribute("title", "单击切换到当前标签页 · 长按在新标签页打开");
+      // 单击 = 在当前阅读器标签页里切过去；长按 = 另开一个标签页；右键 = 行末「更多」
+      item.setAttribute("title", "单击切换到当前标签页 · 长按在新标签页打开 · 右键更多操作");
       let timer = 0;
       let fired = false;
       let startX = 0;
@@ -1292,6 +1323,7 @@ export class ReaderView extends ItemView {
         void this.plugin.openInNewTab?.(book, {});
       };
       item.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
         fired = false;
         startX = e.clientX;
         startY = e.clientY;
@@ -1310,7 +1342,8 @@ export class ReaderView extends ItemView {
       item.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         clearTimer();
-        openAnother();
+        fired = true;
+        openMore();
       });
       item.addEventListener("click", () => {
         if (fired) {

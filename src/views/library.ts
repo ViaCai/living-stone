@@ -8,11 +8,14 @@ import { showPopup, PopupItem } from "../menu";
 import { attachPathSuggest, foldersFromFiles, PathSuggestHandle } from "../suggest";
 import { openFloat, FloatPanel } from "../float";
 import { coverLink, plainPreview } from "../cover";
-import { ConfirmModal } from "../confirm";
+import { ConfirmModal, PromptModal } from "../confirm";
 import { formatIndexInfo, type SearchIndexStatus } from "../search-index";
 import type LivingStonePlugin from "../main";
 
 export const VIEW_TYPE_LIBRARY = "living-stone-library";
+
+/** 文件名里 Obsidian 不接受、也最容易把链接搞坏的字符 */
+const BAD_NAME_RE = /[\\/:*?"<>|#^[\]]/;
 
 /** 虚拟列表行高：书行固定「标题 + 来源」两行（各自单行省略），所有行等高，滚动位置换算才简单 */
 const ROW_H = 38;
@@ -75,10 +78,12 @@ interface VaultLike {
   getAbstractFileByPath?: (path: string) => VaultFileLike | null;
   trash?: (file: VaultFileLike, system: boolean) => Promise<void>;
   delete?: (file: VaultFileLike, force?: boolean) => Promise<void>;
+  rename?: (file: VaultFileLike, path: string) => Promise<void>;
 }
 interface FileManagerLike {
   trashFile?: (file: VaultFileLike) => Promise<void>;
   trashFolder?: (file: VaultFileLike) => Promise<void>;
+  renameFile?: (file: VaultFileLike, path: string) => Promise<void>;
 }
 
 /** 设置面板的内部 API：没有公开类型，只探测用得到的两三个方法 */
@@ -1056,7 +1061,6 @@ export class LibrarySidebarView extends ItemView {
 
     if (row.kind === "lib") {
       el.addClass("lsb-dir", "lsb-lib");
-      el.style.paddingLeft = "6px";
       el.setAttr("data-row", "lib");
       el.setAttr("data-depth", "0");
       el.setAttr("data-group-key", row.group.key);
@@ -1135,7 +1139,7 @@ export class LibrarySidebarView extends ItemView {
     const bookFrom = (e: Event) => {
       const t = e.target as HTMLElement | null;
       if (!t || t.closest("button")) return null;
-      const row = t.closest(".lsb-book") as HTMLElement | null;
+      const row = t.closest<HTMLElement>(".lsb-book");
       if (!row) return null;
       const book = this.library.byPath.get(row.getAttribute("data-path") ?? "");
       return book ? { row, book } : null;
@@ -1146,6 +1150,8 @@ export class LibrarySidebarView extends ItemView {
     };
 
     tree.addEventListener("pointerdown", (e: PointerEvent) => {
+      // 右键交给 contextmenu 弹「更多」，别让右键按住 450ms 误触「另开标签页」
+      if (e.button !== 0) return;
       const hit = bookFrom(e);
       if (!hit) return;
       clearTimer();
@@ -1163,12 +1169,31 @@ export class LibrarySidebarView extends ItemView {
     tree.addEventListener("pointercancel", clearTimer);
     tree.addEventListener("pointerleave", clearTimer);
     tree.addEventListener("contextmenu", (e: MouseEvent) => {
-      const hit = bookFrom(e);
-      if (!hit) return;
+      const t = e.target as HTMLElement | null;
+      if (!t || t.closest("button")) return;
+      const row = t.closest<HTMLElement>(".lsb-book, .lsb-dir");
+      if (!row || !tree.contains(row)) return;
+      // 右键 = 行末「更多」按钮：书行、目录行都是同一套菜单，菜单也贴在那个按钮旁
+      let anchor: HTMLElement | null = null;
+      let open: (() => void) | null = null;
+      if (row.classList.contains("lsb-book")) {
+        const book = this.library.byPath.get(row.getAttribute("data-path") ?? "");
+        if (book) {
+          anchor = row.querySelector<HTMLElement>(".lsb-book-more") ?? row;
+          open = () => this.openBookMenu(anchor!, book);
+        }
+      } else {
+        const data = this.rowData.get(row);
+        if (data && (data.kind === "dir" || data.kind === "empty")) {
+          anchor = row.querySelector<HTMLElement>(".lsb-dir-more") ?? row;
+          open = () => this.openDirMenu(anchor!, data.node, data.rootPath);
+        }
+      }
+      if (!open) return;
       e.preventDefault();
       clearTimer();
-      this.press.fired = true;
-      void this.plugin.openInNewTab(hit.book);
+      this.press = { row: null, timer: 0, fired: false, x: 0, y: 0 };
+      open();
     });
 
     tree.addEventListener("click", (e: MouseEvent) => {
@@ -1177,7 +1202,7 @@ export class LibrarySidebarView extends ItemView {
       const btn = t.closest("button") as HTMLElement | null;
       if (btn) {
         e.preventDefault();
-        const row = btn.closest(".lsb-book, .lsb-dir") as HTMLElement | null;
+        const row = btn.closest<HTMLElement>(".lsb-book, .lsb-dir");
         if (!row) return;
         if (btn.classList.contains("lsb-book-more")) {
           const book = this.library.byPath.get(row.getAttribute("data-path") ?? "");
@@ -1187,13 +1212,12 @@ export class LibrarySidebarView extends ItemView {
         if (btn.classList.contains("lsb-dir-more")) {
           const data = this.rowData.get(row);
           if (!data || (data.kind !== "dir" && data.kind !== "empty")) return;
-          if (data.kind === "empty") this.openEmptyDirMenu(btn, data.node, data.rootPath);
-          else this.openDirMenu(btn, data.node, data.rootPath);
+          this.openDirMenu(btn, data.node, data.rootPath);
         }
         return;
       }
 
-      const bookRow = t.closest(".lsb-book") as HTMLElement | null;
+      const bookRow = t.closest<HTMLElement>(".lsb-book");
       if (bookRow && bookRow.getAttribute("data-path")) {
         const book = this.library.byPath.get(bookRow.getAttribute("data-path")!);
         if (!book) return;
@@ -1207,13 +1231,13 @@ export class LibrarySidebarView extends ItemView {
         return;
       }
 
-      const libRow = t.closest('.lsb-lib[data-row="lib"]') as HTMLElement | null;
+      const libRow = t.closest<HTMLElement>('.lsb-lib[data-row="lib"]');
       if (libRow) {
         const data = this.rowData.get(libRow);
         if (data && data.kind === "lib") this.toggleFlatKey(data.group.key);
         return;
       }
-      const dirRow = t.closest('.lsb-dir[data-row="dir"]') as HTMLElement | null;
+      const dirRow = t.closest<HTMLElement>('.lsb-dir[data-row="dir"]');
       if (dirRow) {
         const data = this.rowData.get(dirRow);
         if (data && data.kind === "dir") this.toggleFlatKey(data.node.rel);
@@ -1478,7 +1502,7 @@ export class LibrarySidebarView extends ItemView {
     // 第二行始终占位：没有分组的书也保留行位，保证虚拟列表里每行高度一致
     const meta = main.createDiv({ cls: "lsb-book-meta" });
     if (book.group) appendHit(meta, book.group, query);
-    row.setAttribute("title", "单击切换书籍 · 长按在新标签页打开");
+    row.setAttribute("title", "单击切换书籍 · 长按在新标签页打开 · 右键更多操作");
 
     // 右侧「更多」：加入正在阅读 / 分享 / 另开 / 忽略，都收在这一个入口里。
     // 点击和长按都委托在 .lsb-tree 上，虚拟行随滚随重建，不再逐行绑监听器。
@@ -1517,6 +1541,12 @@ export class LibrarySidebarView extends ItemView {
         onClick: () => this.revealInFiles(book.path, book.title),
       },
       {
+        icon: "pencil",
+        label: "重命名",
+        hint: "文件名",
+        onClick: () => this.renameBook(book),
+      },
+      {
         icon: "eye-off",
         label: "忽略这本书",
         onClick: () => void this.ignoreBook(book),
@@ -1541,6 +1571,90 @@ export class LibrarySidebarView extends ItemView {
 
   private fileOf(book: BookMeta): VaultFileLike | null {
     return this.fileOfPath(book.path);
+  }
+
+  // ---------------------------------------------------------------- 重命名
+
+  /**
+   * 输入框校验：返回错误文案或 null。
+   * 去掉首尾空白后按「同目录 + 新名 + 原扩展名」拼出新路径，撞名就当场拦下。
+   */
+  private checkNewName(value: string, dir: string, ext: string, oldPath: string): string | null {
+    if (!value) return "名字不能为空";
+    if (BAD_NAME_RE.test(value)) return '名字里不能用 \\ / : * ? " < > | # ^ [ ] 这些字符';
+    if (value === "." || value === "..") return "这个名字不能用";
+    if (/^[.\s]|[.\s]$/.test(value)) return "名字首尾不能是空格或点";
+    const next = `${dir}${value}${ext}`;
+    if (next === oldPath) return null;
+    if (this.fileOfPath(next)) return "这个位置已经有同名的文件或文件夹了";
+    return null;
+  }
+
+  /** 书行的「重命名」：改的是磁盘上的 md 文件名，扩展名保持 .md */
+  private renameBook(book: BookMeta) {
+    const file = this.fileOf(book);
+    if (!file) {
+      new Notice("找不到对应的文件，可能已被移动或删除");
+      return;
+    }
+    const oldPath = book.path;
+    const slash = oldPath.lastIndexOf("/");
+    const dir = slash >= 0 ? oldPath.slice(0, slash + 1) : "";
+    const name = oldPath.slice(slash + 1).replace(/\.md$/i, "");
+    new PromptModal(this.app, {
+      title: "重命名文档",
+      label: dir ? `位置：${dir}` : "位置：书库根目录",
+      initial: name,
+      confirmText: "重命名",
+      validate: (v) => this.checkNewName(v, dir, ".md", oldPath),
+      onSubmit: async (v) => {
+        if (v === name) return;
+        await this.applyRename(file, `${dir}${v}.md`);
+      },
+    }).open();
+  }
+
+  /** 目录行的「重命名」：整只文件夹改名（子目录、书、其他文件跟着走） */
+  private renameFolder(node: TreeNode, rootPath = "") {
+    const path = rootPath ? `${rootPath}/${node.rel}` : node.rel;
+    const folder = this.fileOfPath(path);
+    if (!folder) {
+      new Notice(`找不到文件夹：${path}`);
+      return;
+    }
+    const slash = path.lastIndexOf("/");
+    const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
+    new PromptModal(this.app, {
+      title: "重命名文件夹",
+      label: dir ? `位置：${dir}` : "位置：书库根目录",
+      initial: node.name,
+      confirmText: "重命名",
+      validate: (v) => this.checkNewName(v, dir, "", path),
+      onSubmit: async (v) => {
+        if (v === node.name) return;
+        await this.applyRename(folder, `${dir}${v}`);
+      },
+    }).open();
+  }
+
+  /**
+   * 真正改名：优先走 fileManager.renameFile（Obsidian 会顺带修好库内链接），
+   * 再退到 vault.rename。改名后索引与书库都要重建，所以统一 scheduleRebuild。
+   */
+  private async applyRename(file: VaultFileLike, nextPath: string) {
+    const vault = this.app.vault as unknown as VaultLike;
+    const manager = (this.app as unknown as { fileManager?: FileManagerLike }).fileManager;
+    try {
+      if (typeof manager?.renameFile === "function") await manager.renameFile(file, nextPath);
+      else if (typeof vault.rename === "function") await vault.rename(file, nextPath);
+      else throw new Error("当前 Obsidian 版本不支持重命名");
+      new Notice(`已重命名为「${nextPath.split("/").pop()}」`);
+      this.scheduleRebuild();
+      this.plugin.refreshViews?.();
+    } catch (e) {
+      console.warn("[Living Stone] 重命名失败", file.path, nextPath, e);
+      new Notice("重命名失败：可能存在同名文件或没有写入权限");
+    }
   }
 
   /** 给文件列表里的目标行（及其父目录）加临时标记 */
@@ -1759,10 +1873,12 @@ export class LibrarySidebarView extends ItemView {
   }
 
   /**
-   * 删除真正空的文件夹。书库树里的「空」只表示没有 Markdown，
-   * 所以删之前再看一眼 TFolder 的真实 children，里面还有别的文件就不动它。
+   * 删除文件夹：把对应的真实文件夹连同里面所有文件一起移入回收站。
+   * 与「删除这本书」不同，这里不做逐篇枚举 —— 文件夹里可能还有非 md、子目录，
+   * 交给 vault.trash 递归处理，才能做到「删掉整个文件夹」。
+   * bookCount 为 0 时（空文件夹、只剩空子文件夹）文案不吹「N 篇文档」。
    */
-  private async deleteEmptyFolder(node: TreeNode, rootPath: string) {
+  private async deleteFolder(node: TreeNode, rootPath: string, bookCount: number) {
     const path = rootPath ? `${rootPath}/${node.rel}` : node.rel;
     const vault = this.app.vault as unknown as VaultLike;
     const folder = vault.getAbstractFileByPath?.(path);
@@ -1770,14 +1886,12 @@ export class LibrarySidebarView extends ItemView {
       new Notice(`找不到文件夹：${path}`);
       return;
     }
-    if (Array.isArray(folder.children) && folder.children.length) {
-      new Notice("这个文件夹里还有其他文件，不能按空文件夹删除");
-      return;
-    }
     const ok = await this.confirmDelete(
-      `删除文件夹「${node.name}」`,
-      `确定要删除文件夹「${node.name}」吗？\n文件夹会移到系统回收站（不可用时移入书库内的 .trash），可以从回收站恢复。`,
-      "删除文件夹"
+      bookCount ? `删除整个分类「${node.name}」` : `删除文件夹「${node.name}」`,
+      bookCount
+        ? `确定要删除分类「${node.name}」吗？\n整个文件夹「${path}」以及里面的 ${bookCount} 篇文档和其他所有文件都会一起移到系统回收站（不可用时移入书库内的 .trash），可以从回收站恢复。`
+        : `确定要删除文件夹「${node.name}」吗？\n整个文件夹「${path}」以及里面的所有文件都会一起移到系统回收站（不可用时移入书库内的 .trash），可以从回收站恢复。`,
+      bookCount ? `删除文件夹（${bookCount} 篇）` : "删除文件夹"
     );
     if (!ok) return;
     const manager = (this.app as unknown as { fileManager?: FileManagerLike }).fileManager;
@@ -1785,11 +1899,11 @@ export class LibrarySidebarView extends ItemView {
       if (typeof vault.trash === "function") await vault.trash(folder, true);
       else if (typeof manager?.trashFolder === "function") await manager.trashFolder(folder);
       else await vault.delete?.(folder, true);
-      new Notice("已删除文件夹，可在回收站恢复");
+      new Notice("已删除整个文件夹，可在回收站恢复");
       this.scheduleRebuild();
       this.plugin.refreshViews?.();
     } catch (e) {
-      console.warn("[Living Stone] 删除文件夹失败", path, e);
+      console.warn("[Living Stone] 删除分类文件夹失败", path, e);
       new Notice("删除失败，请检查文件权限");
     }
   }
@@ -1801,9 +1915,14 @@ export class LibrarySidebarView extends ItemView {
     return out;
   }
 
-  /** 分类行的「更多」菜单：整包分享 + 忽略 */
+  /**
+   * 分类行的「更多」菜单：整包分享 + 定位 + 忽略 + 删除。
+   * 没有 md 的文件夹（纯空目录、只有空子文件夹、只有非 md 文件）同样要能定位和删除，
+   * 否则这里会退化成一个只有「忽略」的菜单，用户就没法把它从磁盘上清掉了。
+   */
   private openDirMenu(anchor: HTMLElement, node: TreeNode, rootPath = "") {
     const books = this.booksOf(node);
+    const folderPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
     const items: PopupItem[] = [];
     if (books.length) {
       items.push({
@@ -1818,63 +1937,49 @@ export class LibrarySidebarView extends ItemView {
         hint: `${books.length} 篇打包`,
         onClick: () => void this.plugin.shareBooks(books, node.name),
       });
-      const dirPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
-      items.push({
-        icon: "folder",
-        label: "在文件列表中定位",
-        hint: `${books.length} 篇`,
-        onClick: () => this.revealInFiles(dirPath, node.name, true),
-      });
     }
-    // 「删除」永远是最后一项：危险操作放末尾，不会被顺手点到
+    // 没有 md 时也要能定位：文件夹本身在磁盘上是存在的
+    const kids = this.childCountOf(folderPath);
+    const hint = node.children.length
+      ? "含子文件夹"
+      : kids > 0
+        ? "含其他文件"
+        : "空文件夹";
+    items.push({
+      icon: "folder",
+      label: "在文件列表中定位",
+      hint: books.length ? `${books.length} 篇` : "文件夹",
+      onClick: () => this.revealInFiles(folderPath, node.name, true),
+    });
+    items.push({
+      icon: "pencil",
+      label: "重命名文件夹",
+      hint: "文件夹名",
+      onClick: () => this.renameFolder(node, rootPath),
+    });
     items.push({
       icon: "eye-off",
       label: "忽略此文件夹",
       danger: true,
-      sep: !!books.length,
       onClick: () => void this.ignoreDir(node.rel),
     });
-    if (books.length) {
-      items.push({
-        icon: "trash",
-        label: "删除整个分类",
-        hint: `${books.length} 篇`,
-        danger: true,
-        sep: true,
-        onClick: () => void this.deleteBooks(books, `分类「${node.name}」`),
-      });
-    }
+    // 「删除」永远是最后一项：危险操作放末尾，不会被顺手点到
+    items.push({
+      icon: "trash",
+      label: books.length ? "删除整个分类" : "删除文件夹",
+      hint: books.length ? `${books.length} 篇 + 文件夹` : hint,
+      danger: true,
+      sep: true,
+      onClick: () => void this.deleteFolder(node, rootPath, books.length),
+    });
     // 顶层目录的 rel 和名字一样，就别在菜单头里重复一遍
     showPopup(anchor, items, node.name, node.rel === node.name ? "" : node.rel);
   }
 
-  /** 空文件夹的菜单：定位 / 隐藏 / 删除，操作与普通目录保持一致 */
-  private openEmptyDirMenu(anchor: HTMLElement, node: TreeNode, rootPath = "") {
-    const folderPath = rootPath ? `${rootPath}/${node.rel}` : node.rel;
-    showPopup(
-      anchor,
-      [
-        {
-          icon: "folder",
-          label: "在文件列表中定位",
-          onClick: () => this.revealInFiles(folderPath, node.name, true),
-        },
-        {
-          icon: "eye-off",
-          label: "隐藏这个空文件夹",
-          danger: true,
-          onClick: () => void this.ignoreDir(node.rel),
-        },
-        {
-          icon: "trash",
-          label: "删除这个空文件夹",
-          danger: true,
-          sep: true,
-          onClick: () => void this.deleteEmptyFolder(node, rootPath),
-        },
-      ],
-      node.name,
-      node.rel === node.name ? "" : node.rel
-    );
+  /** 真实文件夹里还有几项（空目录返回 0）；用于菜单提示 */
+  private childCountOf(path: string): number {
+    const folder = (this.app.vault as unknown as VaultLike).getAbstractFileByPath?.(path);
+    const kids = folder?.children;
+    return Array.isArray(kids) ? kids.length : 0;
   }
 }

@@ -2,6 +2,7 @@
 import * as fs from "fs";
 import {
   Library,
+  naturalCompare,
   normalizeIgnore,
   normalizeIgnoreBooks,
   normalizeRoots,
@@ -9,6 +10,7 @@ import {
 } from "../src/library";
 import { LibrarySidebarView } from "../src/views/library";
 import { ReaderView } from "../src/views/reader";
+import { closePopup } from "../src/menu";
 import { SearchPane } from "../src/views/search-pane";
 import { DEFAULT_SETTINGS, TYPO_DEFAULTS } from "../src/types";
 import LivingStonePlugin from "../src/main";
@@ -572,8 +574,12 @@ async function testDeleteAndReveal() {
   const paths = ["书库/分类/甲.md", "书库/分类/乙.md", "书库/其他/丙.md"];
   const { plugin } = mkIgnorePlugin(paths);
   const files: any[] = plugin.app.vault.getFiles();
+  const folders: any[] = ["书库", "书库/分类", "书库/其他"].map((p) => ({
+    path: p,
+    children: files.filter((f) => f.path.startsWith(p + "/")),
+  }));
   plugin.app.vault.getAbstractFileByPath = (p: string) =>
-    files.find((f) => f.path === p) ?? null;
+    files.find((f) => f.path === p) ?? folders.find((f) => f.path === p) ?? null;
   const trashed: string[] = [];
   plugin.app.vault.trash = async (f: any) => {
     trashed.push(f.path);
@@ -657,7 +663,7 @@ async function testDeleteAndReveal() {
   check("确认后把书移入回收站", trashed[0] === "书库/分类/甲.md", trashed.join(","));
 
   const node = plugin.library.buildTree().children.find((n) => n.name === "分类");
-  (view as any).openDirMenu(anchor, node);
+  (view as any).openDirMenu(anchor, node, "书库");
   pop = document.querySelector(".ls-pop") as any;
   check(
     "分类菜单提供定位与整类删除",
@@ -667,15 +673,152 @@ async function testDeleteAndReveal() {
   );
   const dirLabels = Array.from(pop.querySelectorAll(".ls-pop-item")).map((i: any) => i.textContent || "");
   check("删除是分类菜单的最后一项", dirLabels[dirLabels.length - 1].includes("删除整个分类"), dirLabels.join("|"));
+  check("整类删除提示连文件夹一起删", dirLabels[dirLabels.length - 1].includes("文件夹"), dirLabels.join("|"));
   clickItem(pop, "删除整个分类");
   check("整类删除也要二次确认", !!document.querySelector(".ls-confirm-msg"));
+  check(
+    "确认文案说明整个文件夹与里面所有文件都会删",
+    (document.querySelector(".ls-confirm-msg")?.textContent || "").includes("整个文件夹") &&
+      (document.querySelector(".ls-confirm-msg")?.textContent || "").includes("所有文件"),
+    document.querySelector(".ls-confirm-msg")?.textContent
+  );
   (document.querySelector(".ls-confirm-btn.mod-warning") as any)?.click();
-  await waitUntil(() => trashed.length === 3);
-  check("整类删除覆盖该类所有书", trashed.join(",").includes("书库/分类/乙.md"), trashed.join(","));
+  await waitUntil(() => trashed.length === 2);
+  check(
+    "整类删除移走整个文件夹（不是逐篇删 md）",
+    trashed.length === 2 && trashed[1] === "书库/分类",
+    trashed.join(",")
+  );
 
   view.contentEl.remove();
   anchor.remove();
   targetEl.remove();
+}
+
+// ============================================================ 1b-3d. 重命名
+async function testRename() {
+  const paths = ["书库/分类/甲.md", "书库/分类/乙.md"];
+  const { plugin } = mkIgnorePlugin(paths, {}, ["书库/分类"]);
+  const files: any[] = plugin.app.vault.getFiles();
+  const folder: any = { path: "书库/分类", children: files };
+  plugin.app.vault.getAbstractFileByPath = (p: string) =>
+    files.find((f) => f.path === p) ?? (folder.path === p ? folder : null);
+  const calls: string[] = [];
+  (plugin.app as any).fileManager = {
+    renameFile: async (f: any, p: string) => {
+      calls.push(`${f.path}→${p}`);
+      f.path = p;
+    },
+  };
+  const view: any = new LibrarySidebarView({ app: plugin.app } as any, plugin);
+  document.body.appendChild(view.contentEl);
+  await view.onOpen();
+  const anchor = document.createElement("button");
+  document.body.appendChild(anchor);
+  const submit = () => (document.querySelector(".ls-confirm-btn.mod-cta") as any)?.click();
+  const err = () => document.querySelector(".ls-confirm-err")?.textContent ?? "";
+
+  view.openBookMenu(anchor, plugin.library.books.find((b: any) => b.path === "书库/分类/甲.md"));
+  check("书行菜单提供重命名", (document.querySelector(".ls-pop")?.textContent || "").includes("重命名"));
+
+  view.renameBook(plugin.library.books.find((b: any) => b.path === "书库/分类/甲.md"));
+  const input = document.querySelector(".ls-prompt-input") as any;
+  check("重命名弹窗预填原文件名（不含扩展名）", input?.value === "甲", String(input?.value));
+  input.value = "甲:非法";
+  submit();
+  check("文件名里的非法字符当场拦下", err().includes("不能用"), err());
+  check("非法名字不会提交", calls.length === 0, calls.join(","));
+  input.value = "甲 改名";
+  submit();
+  await waitUntil(() => calls.length === 1);
+  check(
+    "重命名书改的是同目录的 md",
+    calls[0] === "书库/分类/甲.md→书库/分类/甲 改名.md",
+    calls[0]
+  );
+
+  // 撞名：目标位置已经有这个文件
+  calls.length = 0;
+  view.renameBook(plugin.library.books.find((b: any) => b.path === "书库/分类/乙.md"));
+  const dup = document.querySelector(".ls-prompt-input") as any;
+  dup.value = "甲 改名";
+  submit();
+  check("同名文件会被拦下", err().includes("同名"), err());
+  check("撞名不会提交", calls.length === 0, calls.join(","));
+  // 关掉没提交的弹窗，别把下一个弹窗的输入框搞混
+  (Array.from(document.querySelectorAll(".ls-confirm-btn")) as any[])
+    .find((b: any) => b.textContent === "取消")
+    ?.click();
+  await waitUntil(() => !document.querySelector(".ls-prompt-input"));
+
+  // 文件夹重命名：只换最后一段，子文件跟着走
+  calls.length = 0;
+  const node = plugin.library.buildTree().children.find((n) => n.name === "分类");
+  view.openDirMenu(anchor, node, "书库");
+  check(
+    "目录菜单提供重命名",
+    (document.querySelector(".ls-pop")?.textContent || "").includes("重命名文件夹")
+  );
+  closePopup();
+  view.renameFolder(node, "书库");
+  const finput = document.querySelector(".ls-prompt-input") as any;
+  check("文件夹重命名预填目录名", finput?.value === "分类", String(finput?.value));
+  finput.value = "分类2";
+  submit();
+  await waitUntil(() => calls.length === 1);
+  check("重命名文件夹只改路径最后一段", calls[0] === "书库/分类→书库/分类2", calls[0]);
+
+  // 改名后，我们自己存的路径（阅读进度 / 正在阅读清单）也要跟着搬
+  const fake: any = {
+    history: [
+      { path: "书库/分类/甲.md", at: 1, scroll: 0, maxScroll: 0, headingDy: 0, heading: "" },
+      { path: "书库/其他/丙.md", at: 2, scroll: 0, maxScroll: 0, headingDy: 0, heading: "" },
+    ],
+    recent: [],
+    settings: { readingNow: ["书库/分类/甲.md", "书库/其他/丙.md"] },
+    saveSoon: () => {},
+    markCurrentBook: () => {},
+    app: { workspace: { getLeavesOfType: () => [] } },
+  };
+  (LivingStonePlugin.prototype as any).handleRename.call(fake, "书库/分类", "书库/分类2");
+  check("文件夹改名后阅读进度跟着搬", fake.history[0].path === "书库/分类2/甲.md", fake.history[0].path);
+  check("改名不影响无关记录", fake.history[1].path === "书库/其他/丙.md", fake.history[1].path);
+  check(
+    "正在阅读清单同步改名",
+    fake.settings.readingNow[0] === "书库/分类2/甲.md" && fake.settings.readingNow[1] === "书库/其他/丙.md",
+    fake.settings.readingNow.join(",")
+  );
+  (LivingStonePlugin.prototype as any).handleRename.call(fake, "书库/分类2/甲.md", "书库/分类2/甲 改名.md");
+  check("单篇改名只换那一条", fake.history[0].path === "书库/分类2/甲 改名.md", fake.history[0].path);
+  check(
+    "单篇改名同步正在阅读",
+    fake.settings.readingNow[0] === "书库/分类2/甲 改名.md",
+    fake.settings.readingNow.join(",")
+  );
+
+  // 阅读器正开着这本身时，路径也要跟着换（不重新加载正文）
+  const rv: any = new ReaderView({ app: plugin.app } as any, plugin);
+  (rv as any).currentBook = {
+    path: "书库/分类/甲.md",
+    rel: "分类/甲.md",
+    cat: "分类",
+    group: "",
+    title: "甲",
+    size: 0,
+    mtime: 0,
+  };
+  rv.retargetPath("书库/分类", "书库/分类2");
+  check("阅读器路径跟着文件夹改名", rv.getState().path === "书库/分类2/甲.md", rv.getState().path);
+  check(
+    "阅读器标题不变",
+    (rv.contentEl.querySelector(".lsr-crumb")?.textContent || "") === "甲",
+    rv.contentEl.querySelector(".lsr-crumb")?.textContent
+  );
+  rv.retargetPath("书库/别的目录", "书库/别的目录2");
+  check("无关改名不会动阅读器", rv.getState().path === "书库/分类2/甲.md", rv.getState().path);
+
+  view.contentEl.remove();
+  anchor.remove();
 }
 
 // ============================================================ 1b-3c. 定位时标出目标并从长列表里滚到可见处
@@ -908,6 +1051,7 @@ async function testMultiBookOpening() {
     const ev = new window.Event(type, { bubbles: true, cancelable: true }) as any;
     ev.clientX = x;
     ev.clientY = y;
+    ev.button = 0;
     row.dispatchEvent(ev);
   };
 
@@ -934,10 +1078,31 @@ async function testMultiBookOpening() {
   genesis.click();
   check("滑动取消长按，仍是单击切换", plugin.newTabOpened === null && plugin.opened?.path === "书库/01 圣经/创世记.md");
 
-  // 右键给桌面提供同样的入口
+  // 右键 = 行末「更多」按钮，不再另开标签页
   plugin.newTabOpened = null;
   exodus.dispatchEvent(new window.Event("contextmenu", { bubbles: true, cancelable: true }));
-  check("右键同样另开标签页", plugin.newTabOpened?.path === "书库/01 圣经/出埃及记.md");
+  const cmMenu = document.querySelector(".ls-pop") as any;
+  check(
+    "右键弹出书行的更多菜单",
+    !!cmMenu &&
+      (cmMenu.textContent || "").includes("删除这本书") &&
+      plugin.newTabOpened === null,
+    cmMenu?.textContent ?? "无菜单"
+  );
+  closePopup();
+
+  const dirRow = Array.from(view.contentEl.querySelectorAll(".lsb-dir")).find(
+    (r: any) => (r.querySelector(".lsb-dir-name")?.textContent || "") === "01 圣经"
+  ) as any;
+  check("书库里有分类行供右键测试", !!dirRow);
+  dirRow?.dispatchEvent(new window.Event("contextmenu", { bubbles: true, cancelable: true }));
+  const dirCm = document.querySelector(".ls-pop") as any;
+  check(
+    "右键分类行弹出和更多按钮一样的菜单",
+    !!dirCm && (dirCm.textContent || "").includes("删除整个分类"),
+    dirCm?.textContent ?? "无菜单"
+  );
+  closePopup();
 
   // 真实插件：多标签时单击切到正在看的那个，而不是永远第一个
   const real: any = Object.create(LivingStonePlugin.prototype);
@@ -1888,7 +2053,7 @@ async function testEmptyDirs() {
   check("空目录不会串到别的书库", !multi.emptyDirsOf(1).includes("05 领域/空目录"));
 
   // 侧栏：空文件夹要显示出来，但不可展开
-  const ui = mkIgnorePlugin(PATHS, {}, ["书库/05 领域/空目录"]);
+  const ui = mkIgnorePlugin(PATHS, {}, ["书库/05 领域/空目录", "书库/05 领域/更深/也空"]);
   const view: any = new LibrarySidebarView({ app: ui.app } as any, ui.plugin);
   ui.attach(view);
   (document.body as any).appendChild(view.contentEl);
@@ -1904,22 +2069,34 @@ async function testEmptyDirs() {
   (emptyRow as any).click();
   check("点空文件夹不会展开出内容", !!emptyRow && !emptyRow.classList.contains("is-open"));
 
-  // 隐藏空文件夹 → 进忽略清单；恢复后重新出现
+  // 空文件夹菜单：定位 / 忽略 / 删除，三样都要有（曾经只剩「忽略」）
   emptyRow.querySelector(".lsb-dir-more").click();
-  const emptyMenu = document.querySelector(".ls-pop");
-  check("空文件夹的菜单只有隐藏", (emptyMenu?.textContent || "").includes("隐藏这个空文件夹"));
+  const emptyMenu = document.querySelector(".ls-pop") as any;
+  const emptyLabels = Array.from(emptyMenu.querySelectorAll(".ls-pop-item")).map((i: any) => i.textContent || "");
+  check(
+    "空文件夹菜单提供定位、重命名、忽略与删除",
+    emptyLabels.length === 4 &&
+      emptyLabels[0].includes("在文件列表中定位") &&
+      emptyLabels[1].includes("重命名文件夹") &&
+      emptyLabels[2].includes("忽略此文件夹") &&
+      emptyLabels[3].includes("删除文件夹"),
+    emptyLabels.join("|")
+  );
+  check("删除项标注为空文件夹", emptyLabels[3].includes("空文件夹"), emptyLabels[3]);
+
+  // 隐藏空文件夹 → 进忽略清单；恢复后重新出现
   (
     Array.from(emptyMenu.querySelectorAll(".ls-pop-item")).find((i: any) =>
-      (i.textContent || "").includes("隐藏")
+      (i.textContent || "").includes("忽略")
     ) as any
   ).click();
   await waitUntil(() => ui.plugin.settings.ignoreFolders.includes("05 领域/空目录"));
-  check("空文件夹可隐藏", ui.plugin.settings.ignoreFolders.includes("05 领域/空目录"));
+  check("空文件夹可忽略", ui.plugin.settings.ignoreFolders.includes("05 领域/空目录"));
   const goneRow = (Array.from(view.contentEl.querySelectorAll(".lsb-dir")) as any[]).find(
     (r: any) => (r.querySelector(".lsb-dir-name")?.textContent || "") === "空目录"
   );
-  check("隐藏后空文件夹消失", !goneRow);
-  check("隐藏后进入「已忽略」", (view.contentEl.textContent || "").includes("已忽略 1 个文件夹"));
+  check("忽略后空文件夹消失", !goneRow);
+  check("忽略后进入「已忽略」", (view.contentEl.textContent || "").includes("已忽略 1 个文件夹"));
   (view.contentEl.querySelector(".lsb-ignored-head") as any).click();
   (view.contentEl.querySelector(".lsb-ignored-restore") as any).click();
   await waitUntil(() => !ui.plugin.settings.ignoreFolders.includes("05 领域/空目录"));
@@ -1928,7 +2105,7 @@ async function testEmptyDirs() {
   );
   check("恢复后空文件夹重新出现", !!backRow);
 
-  // 空文件夹也能删除：菜单里隐藏在前、删除在最后，确认后移入回收站
+  // 空文件夹也能删除：隐藏在前、删除在最后，确认后移入回收站
   const folderPath = "书库/05 领域/空目录";
   ui.app.vault.getAbstractFileByPath = (p: string) =>
     ui.app.vault.getAllLoadedFiles().find((f: any) => f.path === p) ?? null;
@@ -1944,10 +2121,11 @@ async function testEmptyDirs() {
   const delLabels = Array.from(delMenu.querySelectorAll(".ls-pop-item")).map((i: any) => i.textContent || "");
   check(
     "空文件夹菜单提供定位与删除，且删除在最后",
-    delLabels.length === 3 &&
+    delLabels.length === 4 &&
       delLabels[0].includes("在文件列表中定位") &&
-      delLabels[1].includes("隐藏") &&
-      delLabels[delLabels.length - 1].includes("删除这个空文件夹"),
+      delLabels[1].includes("重命名文件夹") &&
+      delLabels[2].includes("忽略此文件夹") &&
+      delLabels[delLabels.length - 1].includes("删除文件夹"),
     delLabels.join("|")
   );
 
@@ -1973,12 +2151,36 @@ async function testEmptyDirs() {
   liveRow.querySelector(".lsb-dir-more").click();
   const delMenu2 = document.querySelector(".ls-pop") as any;
   (Array.from(delMenu2.querySelectorAll(".ls-pop-item")).find((i: any) =>
-    (i.textContent || "").includes("删除这个空文件夹")
+    (i.textContent || "").includes("删除文件夹")
   ) as any).click();
   check("删除空文件夹前二次确认", !!document.querySelector(".ls-confirm-title"));
   (document.querySelector(".ls-confirm-btn.mod-warning") as any)?.click();
   await waitUntil(() => trashedDirs.length === 1);
   check("空文件夹进入回收站", trashedDirs[0] === folderPath, trashedDirs.join(","));
+
+  // 回归：只剩空子文件夹的父目录（自身 0 篇，但有 children）以前菜单里只剩「忽略」
+  closePopup();
+  (view as any).expanded.add("05 领域");
+  view.render();
+  const parentRow = (Array.from(view.contentEl.querySelectorAll(".lsb-dir")) as any[]).find(
+    (r: any) => (r.querySelector(".lsb-dir-name")?.textContent || "") === "05 领域"
+  );
+  check("只剩空子文件夹的父目录仍在树里", !!parentRow);
+  parentRow.querySelector(".lsb-dir-more").click();
+  const parentMenu = document.querySelector(".ls-pop") as any;
+  const parentLabels = Array.from(parentMenu.querySelectorAll(".ls-pop-item")).map((i: any) => i.textContent || "");
+  check(
+    "0 篇但有子文件夹的目录也能定位与删除",
+    parentLabels.some((l) => l.includes("在文件列表中定位")) &&
+      parentLabels.some((l) => l.includes("删除文件夹")),
+    parentLabels.join("|")
+  );
+  check(
+    "提示该目录只是没有文档 / 含子文件夹",
+    parentLabels.some((l) => l.includes("含子文件夹")),
+    parentLabels.join("|")
+  );
+  closePopup();
 }
 
 // ============================================================ 1e4. 书库根下的散书
@@ -2991,6 +3193,7 @@ async function testSearch() {
     const ev = new window.Event(type, { bubbles: true, cancelable: true }) as any;
     ev.clientX = x;
     ev.clientY = y;
+    ev.button = 0;
     row.dispatchEvent(ev);
   };
   rowA.click();
@@ -4057,9 +4260,18 @@ async function testReadingFeatures() {
   items[1].click();
   check("点历史条目会打开对应书", plugin.opened?.path === other.path);
 
-  // 长按（桌面等价于右键）另开一个标签页
+  // 右键历史条目 = 行末「更多」，长按仍是另开标签页
+  plugin.newTabOpened = null;
   items[1].dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  check("长按/右键历史条目在新标签页打开", plugin.newTabOpened?.path === other.path);
+  const histRightPop = document.querySelector(".ls-pop") as any;
+  check(
+    "右键历史条目弹出更多菜单",
+    !!histRightPop &&
+      (histRightPop.textContent || "").includes("从历史中移除") &&
+      plugin.newTabOpened === null,
+    histRightPop?.textContent ?? "无菜单"
+  );
+  closePopup();
 
   view.showHistory();
   (view.contentEl.querySelector(".lsr-hist-clear") as any).click();
@@ -4741,6 +4953,48 @@ async function testOnboarding() {
   check("置位后也落盘", fake.saveCount >= 2, String(fake.saveCount));
 }
 
+// ============================================================ 中文序数 / 星期排序
+function testChineseOrderSort() {
+  const sorted = (list: string[]) => list.slice().sort(naturalCompare).join("|");
+  check(
+    "第X篇按数值排，不受字数影响",
+    sorted(["第十一篇", "第一篇", "第十篇", "第二篇"]) === "第一篇|第二篇|第十篇|第十一篇",
+    sorted(["第十一篇", "第一篇", "第十篇", "第二篇"])
+  );
+  check(
+    "周一到周日按星期排",
+    sorted(["周四", "周一", "周日", "周三", "周二"]) === "周一|周二|周三|周四|周日",
+    sorted(["周四", "周一", "周日", "周三", "周二"])
+  );
+  check(
+    "星期X 与周X 混写也按同一序",
+    sorted(["星期二", "周一", "星期五"]) === "周一|星期二|星期五",
+    sorted(["星期二", "周一", "星期五"])
+  );
+  check(
+    "中文序数与阿拉伯数字等价",
+    sorted(["第10篇", "第一篇", "第2篇"]) === "第一篇|第2篇|第10篇",
+    sorted(["第10篇", "第一篇", "第2篇"])
+  );
+  check(
+    "原有阿拉伯数字自然排序不变",
+    sorted(["alpha10", "alpha2", "alpha1"]) === "alpha1|alpha2|alpha10",
+    sorted(["alpha10", "alpha2", "alpha1"])
+  );
+  const lib = mkLibrary(["书库/系列/第十篇.md", "书库/系列/第一篇.md", "书库/系列/第二篇.md"]);
+  check(
+    "书库里按第一篇、第二篇、第十篇列出",
+    lib.books.map((b: any) => b.title).join("|") === "第一篇|第二篇|第十篇",
+    lib.books.map((b: any) => b.title).join("|")
+  );
+  const lib2 = mkLibrary(["书库/日程/周四.md", "书库/日程/周一.md", "书库/日程/周二.md"]);
+  check(
+    "书库里按周一、周二、周四列出",
+    lib2.books.map((b: any) => b.title).join("|") === "周一|周二|周四",
+    lib2.books.map((b: any) => b.title).join("|")
+  );
+}
+
 (async () => {
   await testReader();
   testIndexCache();
@@ -4750,10 +5004,12 @@ async function testOnboarding() {
   await testRootGroups();
   await testFlatFilterPaging();
   await testDeleteAndReveal();
+  await testRename();
   testRevealScrollAndFolder();
   await testRevealConsecutive();
   await testPathAutocomplete();
   await testMultiBookOpening();
+  testChineseOrderSort();
   testIndexGuard();
   await testIgnoreFolders();
   await testIgnoreBooks();
