@@ -15,7 +15,6 @@ import { SearchPane } from "../src/views/search-pane";
 import { DEFAULT_SETTINGS, TYPO_DEFAULTS } from "../src/types";
 import LivingStonePlugin from "../src/main";
 import { LibrarySettingTab } from "../src/settings";
-import { Platform, Setting } from "obsidian";
 import { buildSnippet, fullTextSearch, parseTerms, searchTitles, snippetParts } from "../src/search";
 import { prepare } from "../src/markdown";
 import { setPluginIcon } from "../src/icons";
@@ -25,6 +24,8 @@ import { coverLink, plainPreview } from "../src/cover";
 import { crc32, zipStore } from "../src/zip";
 import { deliverFiles, packZip, safeName } from "../src/share";
 import { OnboardingModal, onboardingSeenBefore } from "../src/onboarding";
+import { wrapSelection } from "../src/annotate";
+import { Platform, Setting, TFile } from "obsidian";
 import { MemorySearchIndexStore, SearchIndex } from "../src/search-index";
 import type { SearchIndexStatus } from "../src/search-index";
 
@@ -113,6 +114,10 @@ async function testReader() {
     settings,
     library,
     rememberRecent: () => {},
+    revealedCurrent: 0,
+    revealCurrentInLibrary() {
+      this.revealedCurrent++;
+    },
     saveSettings: async () => {},
     bumpFont: () => {},
     bumpLineHeight: () => {},
@@ -979,6 +984,61 @@ async function testRevealConsecutive() {
   scroller.remove();
 }
 
+// ============================================================ 1b-3e. 首次定位：虚拟列表的行/条目晚一拍才出现
+async function testRevealFirstClick() {
+  const path = "书库/分类/甲.md";
+  const { plugin } = mkIgnorePlugin([path]);
+  plugin.app.vault.getAbstractFileByPath = (p: string) => (p === path ? { path } : null);
+  const scroller = document.createElement("div");
+  scroller.style.overflowY = "auto";
+  Object.defineProperty(scroller, "clientHeight", { value: 300, configurable: true });
+  scroller.getBoundingClientRect = () =>
+    ({ top: 0, bottom: 300, left: 0, right: 100, height: 300, width: 100 } as DOMRect);
+  document.body.appendChild(scroller);
+  const inner = document.createElement("div");
+  inner.style.minHeight = "4000px";
+  scroller.appendChild(inner);
+  const freshEl = document.createElement("div");
+  freshEl.getBoundingClientRect = () => {
+    const top = 1800 - scroller.scrollTop;
+    return { top, bottom: top + 22, left: 0, right: 100, height: 22, width: 100 } as DOMRect;
+  };
+  inner.appendChild(freshEl);
+
+  // 第一次点定位时 fileItems 里还没有条目，内置 reveal 之后才补上
+  const explorer: any = { fileItems: {}, containerEl: scroller };
+  explorer.revealInFolder = () => {
+    explorer.fileItems[path] = { selfEl: freshEl, parent: null };
+  };
+  plugin.app.workspace.getLeavesOfType = (type: string) =>
+    type === "file-explorer" ? [{ view: explorer, containerEl: scroller }] : [];
+
+  const view: any = new LibrarySidebarView({ app: plugin.app } as any, plugin);
+  document.body.appendChild(view.contentEl);
+  (view as any).revealInFiles(path, "甲");
+  check("首次定位能标记随后出现的行", freshEl.classList.contains("ls-reveal-flash"));
+  check("首次定位也能滚到目标行", scroller.scrollTop === 1661, String(scroller.scrollTop));
+
+  // 另一种常见情况：条目早就在，但虚拟列表把行元素换掉了
+  freshEl.classList.remove("ls-reveal-flash");
+  scroller.scrollTop = 0;
+  const staleEl = document.createElement("div");
+  const newerEl = document.createElement("div");
+  newerEl.getBoundingClientRect = () =>
+    ({ top: 900 - scroller.scrollTop, bottom: 922 - scroller.scrollTop, left: 0, right: 100, height: 22, width: 100 } as DOMRect);
+  inner.appendChild(newerEl);
+  explorer.fileItems[path] = { selfEl: staleEl, parent: null };
+  explorer.revealInFolder = () => {
+    explorer.fileItems[path].selfEl = newerEl;
+  };
+  (view as any).revealInFiles(path, "甲");
+  check("行元素被虚拟列表替换后标在新行上", newerEl.classList.contains("ls-reveal-flash"));
+  check("旧行不会留下高亮", !staleEl.classList.contains("ls-reveal-flash"));
+
+  view.contentEl.remove();
+  scroller.remove();
+}
+
 // ============================================================ 1b-4. 书库路径输入自动补全
 async function testPathAutocomplete() {
   const paths = [
@@ -1768,6 +1828,10 @@ async function testIgnoreFolders() {
   const catRow = findDir("07 书报");
   check("目录行带更多按钮", !!catRow?.querySelector(".lsb-dir-more"));
 
+  const addCalls: string[][] = [];
+  ui.plugin.addReadingNow = async (paths: string[]) => {
+    addCalls.push(paths);
+  };
   catRow.querySelector(".lsb-dir-more").click();
   const catMenu = document.querySelector(".ls-pop");
   check("目录行的更多菜单有整包分享与忽略", !!catMenu &&
@@ -1775,11 +1839,23 @@ async function testIgnoreFolders() {
     (catMenu.textContent || "").includes("忽略此文件夹"), catMenu?.textContent ?? "无菜单");
   check(
     "分类也能一次加入正在阅读",
-    (catMenu?.textContent || "").includes("加入「正在阅读」"),
+    (catMenu?.textContent || "").includes("加入「正在阅读」") &&
+      (catMenu?.textContent || "").includes("整个文件夹（1 本）"),
     catMenu?.textContent ?? ""
   );
+  (Array.from(catMenu.querySelectorAll(".ls-pop-item")).find((i: any) =>
+    (i.textContent || "").includes("加入「正在阅读」")
+  ) as any).click();
+  check(
+    "加入正在阅读传的是文件夹路径而不是逐篇文档",
+    JSON.stringify(addCalls) === '[["书库/07 书报"]]',
+    JSON.stringify(addCalls)
+  );
+  // 菜单点完会自己关掉，下面要测忽略就重新开一次
+  findDir("07 书报").querySelector(".lsb-dir-more").click();
+  const catMenu2 = document.querySelector(".ls-pop");
   (
-    Array.from(catMenu.querySelectorAll(".ls-pop-item")).find((i: any) =>
+    Array.from(catMenu2.querySelectorAll(".ls-pop-item")).find((i: any) =>
       (i.textContent || "").includes("忽略此文件夹")
     ) as any
   ).click();
@@ -4004,6 +4080,10 @@ async function testReadingFeatures() {
     openInNewTab(b: any) {
       this.newTabOpened = b;
     },
+    revealedCurrent: 0,
+    revealCurrentInLibrary() {
+      this.revealedCurrent++;
+    },
     saveSettings: async () => {},
     bumpFont: () => {},
     bumpLineHeight: () => {},
@@ -4021,6 +4101,9 @@ async function testReadingFeatures() {
       (b: any) => b.getAttribute("aria-label") === label
     );
   check("工具栏有阅读历史入口", !!btnByLabel("阅读历史"));
+  check("工具栏有『在书库中显示当前文件』按钮", !!btnByLabel("在书库中显示当前文件"));
+  (btnByLabel("在书库中显示当前文件") as any)?.click();
+  check("点按钮会请求书库定位当前文件", plugin.revealedCurrent === 1, String(plugin.revealedCurrent));
   check(
     "按钮走 Obsidian 原生 setIcon（各端外观一致）",
     btnByLabel("阅读设置")?.getAttribute("data-icon") === "settings-2" &&
@@ -4332,8 +4415,29 @@ async function testReadingFeatures() {
     p.history.map((r: any) => r.path).join(",")
   );
   check("点开旧书不改它的「上次阅读」时间", p.getReading("x.md").at === beforeAt);
+  p.rememberReading("z.md", { scroll: 400, at: Date.now() }, { keepOrder: true });
+  check(
+    "滚动保存进度不会重排阅读历史",
+    p.history.map((r: any) => r.path).join(",") === "z.md,y.md,x.md",
+    p.history.map((r: any) => r.path).join(",")
+  );
+  const zAt = p.getReading("z.md").at;
+  p.rememberReading("z.md", { scroll: 500, at: Date.now() }, { keepOrder: true });
+  check("滚动保存进度不改「上次阅读」时间", p.getReading("z.md").at === zAt);
+  check("滚动保存进度仍然更新位置", p.getReading("z.md").scroll === 500);
   p.clearHistory();
   check("插件可清空历史", p.history.length === 0);
+
+  // 整夹算一本：加入文件夹时把之前零散加入的章节移除，只留文件夹一个条目
+  p.saveNow = async () => {};
+  p.refreshViews = () => {};
+  p.settings.readingNow = ["书库/大部头/01.md", "书库/大部头/02.md", "书库/其他.md"];
+  await p.addReadingNow(["书库/大部头"]);
+  check(
+    "把文件夹加入正在阅读只留一个条目",
+    JSON.stringify(p.settings.readingNow) === '["书库/其他.md","书库/大部头"]',
+    JSON.stringify(p.settings.readingNow)
+  );
 
   const css = fs.readFileSync("styles.css", "utf8");
   check(
@@ -4546,6 +4650,241 @@ async function testReadingNowShelf() {
   check("点外面关掉菜单", !document.querySelector(".ls-pop"));
 }
 
+// ============================================================ 4c-2. 文件夹整夹算一本 + 书库内定位
+async function testFolderAsBookInShelf() {
+  // 放够多的章节，目标才会落在首屏之外，验证真的滚动了
+  const paths = Array.from({ length: 10 }, (_, i) => `书库/大部头/${String(i + 1).padStart(2, "0")}.md`).concat([
+    "书库/其他.md",
+  ]);
+  const folderPath = "书库/大部头";
+  const ui = mkIgnorePlugin(paths, {}, [folderPath]);
+  ui.app.vault.getAbstractFileByPath = (p: string) =>
+    p === folderPath
+      ? { path: p, children: [{}, {}] }
+      : p.endsWith(".md")
+        ? { path: p }
+        : null;
+  ui.plugin.settings.readingNow = [folderPath];
+  const revealed: string[][] = [];
+  const toggled: string[] = [];
+  ui.plugin.revealInLibrary = (path: string, folder?: boolean) => {
+    revealed.push([path, folder ? "1" : "0"]);
+  };
+  ui.plugin.toggleReadingNow = async (path: string) => {
+    toggled.push(path);
+    return false;
+  };
+
+  const view: any = new LibrarySidebarView({ app: ui.app } as any, ui.plugin);
+  ui.attach(view);
+  document.body.appendChild(view.contentEl);
+  await view.onOpen();
+
+  const card = view.contentEl.querySelector(".lsb-now-card") as any;
+  check("文件夹作为一本书出现在正在阅读", !!card && card.classList.contains("is-folder"));
+  check("文件夹卡片显示文件夹名", card?.querySelector(".lsb-now-name")?.textContent === "大部头");
+  check("文件夹卡片用文件夹图标而不是正文封面", !!card?.querySelector(".lsb-now-folder-icon"));
+  (card as any).click();
+  check(
+    "点文件夹卡片回书库定位文件夹，不打开正文",
+    JSON.stringify(revealed) === JSON.stringify([[folderPath, "1"]]) &&
+      ui.plugin.opened === null,
+    JSON.stringify(revealed)
+  );
+  (card.querySelector(".lsb-now-x") as any).click();
+  check("文件夹卡片可以把整夹移出正在阅读", toggled.includes(folderPath), toggled.join("|"));
+
+  // 真实定位逻辑：展开到书 / 文件夹，滚动到目标行并闪一下
+  const tree = view.contentEl.querySelector(".lsb-tree") as any;
+  Object.defineProperty(tree, "clientHeight", { value: 300, configurable: true });
+  view.revealInLibrary("书库/大部头/10.md");
+  const bookRow = view.contentEl.querySelector('.lsb-book[data-path="书库/大部头/10.md"]') as any;
+  check("显示当前文件会把对应书行渲染出来并标亮", !!bookRow && bookRow.classList.contains("ls-reveal-flash"));
+  check("书库列表滚到目标附近", tree.scrollTop > 0, String(tree.scrollTop));
+
+  view.revealInLibrary(folderPath, true);
+  const dirRow = view.contentEl.querySelector('.lsb-dir[data-rel="大部头"]') as any;
+  check("定位文件夹时标亮文件夹行", !!dirRow && dirRow.classList.contains("ls-reveal-flash"));
+
+  // 真正的浏览器里设置 scrollTop 会补一个 scroll 事件：虚拟窗口整块重画、行元素被替换，
+  // 只在定位那一刻加类的话，「目标本来不在视口里」这种情况下方框就闪不出来
+  tree.dispatchEvent(new window.Event("scroll"));
+  await new Promise((r) => setTimeout(r, 10));
+  const dirRow2 = view.contentEl.querySelector('.lsb-dir[data-rel="大部头"]') as any;
+  check(
+    "滚动重画换了行元素之后依然标亮目标行",
+    !!dirRow2 && dirRow2 !== dirRow && dirRow2.classList.contains("ls-reveal-flash"),
+    dirRow2 ? dirRow2.className : "目标行没渲染出来"
+  );
+
+  view.contentEl.remove();
+}
+
+
+// ============================================================ 4c-3. 划词：复制 / 高亮 / 删除线 / 加粗
+async function testSelectionTools() {
+  const raw = "# 第一章\n\n神就是**爱**，住在我们里面。\n\n神就是爱。\n";
+
+  const hl = wrapSelection(raw, "住在我们里面", "highlight");
+  check(
+    "划词高亮：行内已有加粗也能对上原文",
+    hl.ok && hl.text === "# 第一章\n\n神就是**爱**，==住在我们里面==。\n\n神就是爱。\n",
+    hl.text ?? hl.reason
+  );
+
+  const cross = wrapSelection(raw, "神就是爱", "highlight");
+  check(
+    "选到半截加粗时把标记一起圈进来，不切碎原文",
+    cross.ok && cross.text === "# 第一章\n\n==神就是**爱**==，住在我们里面。\n\n神就是爱。\n",
+    cross.text ?? cross.reason
+  );
+
+  const boldSame = wrapSelection(raw, "神就是爱", "bold");
+  check(
+    "同类标记先清掉再加，不产生嵌套",
+    boldSame.ok && boldSame.text === "# 第一章\n\n**神就是爱**，住在我们里面。\n\n神就是爱。\n",
+    boldSame.text ?? boldSame.reason
+  );
+
+  const twice = wrapSelection(raw, "神就是爱", "strike", 1);
+  check(
+    "同一句出现两次时按阅读位置取最近的一处",
+    twice.ok && twice.matches === 2 && !!twice.text?.endsWith("~~神就是爱~~。\n"),
+    `${twice.matches}|${twice.text ?? twice.reason}`
+  );
+
+  const undo = wrapSelection("前文 ==高亮文字== 后文", "高亮文字", "highlight");
+  check(
+    "再执行一次同样的格式等于取消",
+    undo.ok && undo.removed === true && undo.text === "前文 高亮文字 后文",
+    `${undo.removed}|${undo.text ?? undo.reason}`
+  );
+
+  const multi = wrapSelection(
+    "甲段第一行\n甲段第二行\n\n乙段",
+    "甲段第一行\n甲段第二行\n\n乙段",
+    "bold"
+  );
+  check(
+    "跨段选择逐段加标记（强调不跨空行）",
+    multi.ok && multi.text === "**甲段第一行\n甲段第二行**\n\n**乙段**",
+    multi.text ?? multi.reason
+  );
+
+  const list = wrapSelection("- 第一条\n- 第二条", "第一条 第二条", "bold");
+  check(
+    "列表逐行加粗，列表符号留在标记外",
+    list.ok && list.text === "- **第一条**\n- **第二条**",
+    list.text ?? list.reason
+  );
+
+  const miss = wrapSelection(raw, "原文里没有这句", "bold");
+  check("对不上原文时给出原因而不是乱改", !miss.ok && !!miss.reason, miss.reason ?? "");
+
+  // ---- 阅读器里的工具条：选中正文 → 浮出 → 复制 / 加粗写回原文
+  const library = mkLibrary(PATHS);
+  const book = library.books[0];
+  const rawText = "# 第一章\n\n神就是**爱**，住在我们里面。\n";
+  (library as any).read = async () => rawText;
+  const app: any = mkApp(PATHS);
+  const file = new TFile(book.path) as any;
+  let disk = rawText;
+  let edits = 0;
+  app.vault = {
+    ...app.vault,
+    getAbstractFileByPath: (p: string) => (p === book.path ? file : null),
+    read: async () => disk,
+    modify: async (_f: any, text: string) => {
+      disk = text;
+    },
+  };
+  let copied = "";
+  try {
+    // 走全局 navigator（Node 自带一个，和 jsdom 的 window.navigator 不是一个对象）
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (t: string) => void (copied = t) },
+      configurable: true,
+    });
+  } catch {
+    /* 复制走兜底分支，这里不阻塞其它断言 */
+  }
+  const plugin: any = {
+    settings: mkSettings(),
+    library,
+    rememberRecent: () => {},
+    rememberReading: () => {},
+    getReading: () => null,
+    markCurrentBook: () => {},
+    saveSettings: async () => {},
+    bumpFont: () => {},
+    bumpLineHeight: () => {},
+    bumpParagraphGap: () => {},
+    toggleIndent: () => {},
+    noteBookEdited: () => {
+      edits++;
+    },
+  };
+  const view: any = new ReaderView({ app } as any, plugin);
+  (document.body as any).appendChild(view.contentEl);
+  await view.onOpen();
+  await view.openBook(book);
+  check("划词前提：正文已渲染", await waitUntil(() => !!view.contentEl.querySelector(".lsr-body")));
+
+  const body = view.contentEl.querySelector(".lsr-body") as any;
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  let target: any = null;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if ((n.textContent || "").includes("住在我们里面")) {
+      target = n;
+      break;
+    }
+  }
+  check("找到要划词的正文文本节点", !!target);
+  const needle = "住在我们里面";
+  const at = (target.textContent as string).indexOf(needle);
+  const range = document.createRange();
+  range.setStart(target, at);
+  range.setEnd(target, at + needle.length);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  document.dispatchEvent(new window.Event("selectionchange"));
+  check("选中正文后浮出划词工具条", await waitUntil(() => !!document.querySelector(".lsr-sel-bar:not(.lsr-hidden)")));
+
+  const bar = document.querySelector(".lsr-sel-bar") as any;
+  const labels = Array.from(bar.querySelectorAll(".lsr-sel-label")).map((el: any) => el.textContent);
+  check(
+    "工具条有复制 / 高亮 / 删除线 / 加粗",
+    JSON.stringify(labels) === JSON.stringify(["复制", "高亮", "删除线", "加粗"]),
+    labels.join("|")
+  );
+
+  const btn = (label: string) =>
+    (Array.from(bar.querySelectorAll("button")) as any[]).find(
+      (b: any) => b.getAttribute("aria-label") === label
+    );
+  btn("复制").click();
+  await waitUntil(() => !!copied);
+  check("复制拿到的是干净纯文本", copied === needle, copied);
+
+  btn("加粗").click();
+  check(
+    "加粗写回原 md 文件",
+    await waitUntil(() => disk.includes(`**${needle}**`)),
+    disk
+  );
+  check("写回后按新内容重画", await waitUntil(() => {
+    const b = view.contentEl.querySelector(".lsr-body") as any;
+    return !!b && (b.textContent || "").includes(`**${needle}**`);
+  }));
+  check("写回后通知插件更新索引", edits === 1, String(edits));
+  check("写完把工具条收起来", bar.classList.contains("lsr-hidden"));
+
+  sel.removeAllRanges();
+  document.body.dispatchEvent(new window.Event("selectionchange"));
+  bar.remove();
+  view.contentEl.remove();
+}
 
 // ============================================================ 4d. 封面提取 / 打包 / 分享
 async function testShareAndZip() {
@@ -4995,6 +5334,47 @@ function testChineseOrderSort() {
   );
 }
 
+// ============================================================ 移动端悬浮导航栏不能压住状态栏
+function testMobileBottomInset() {
+  const view: any = new ReaderView(
+    { app: mkApp(PATHS) } as any,
+    { settings: mkSettings() } as any
+  );
+  document.body.appendChild(view.contentEl);
+  view.contentEl.getBoundingClientRect = () =>
+    ({ top: 0, bottom: 900, left: 0, right: 400, width: 400, height: 900 } as DOMRect);
+  const navbar = document.createElement("div");
+  navbar.className = "mobile-navbar";
+  document.body.appendChild(navbar);
+  navbar.getBoundingClientRect = () =>
+    ({ top: 836, bottom: 900, left: 0, right: 400, width: 400, height: 64 } as DOMRect);
+
+  view.syncMobileBottomInset();
+  check(
+    "量出悬浮导航栏与视图的重叠高度",
+    view.contentEl.style.getPropertyValue("--lsr-bottom-inset") === "66px",
+    view.contentEl.style.getPropertyValue("--lsr-bottom-inset")
+  );
+
+  // 导航栏隐藏（滑出屏幕）时不再占正文高度
+  navbar.getBoundingClientRect = () =>
+    ({ top: 1000, bottom: 1064, left: 0, right: 400, width: 400, height: 64 } as DOMRect);
+  view.syncMobileBottomInset();
+  check(
+    "导航栏不在视野内时不留白",
+    view.contentEl.style.getPropertyValue("--lsr-bottom-inset") === "0px",
+    view.contentEl.style.getPropertyValue("--lsr-bottom-inset")
+  );
+
+  const css = fs.readFileSync("styles.css", "utf8");
+  check(
+    "样式用这个变量给阅读视图底部留白",
+    css.includes("padding-bottom: var(--lsr-bottom-inset, 0px)")
+  );
+  navbar.remove();
+  view.contentEl.remove();
+}
+
 (async () => {
   await testReader();
   testIndexCache();
@@ -5007,6 +5387,7 @@ function testChineseOrderSort() {
   await testRename();
   testRevealScrollAndFolder();
   await testRevealConsecutive();
+  await testRevealFirstClick();
   await testPathAutocomplete();
   await testMultiBookOpening();
   testChineseOrderSort();
@@ -5017,6 +5398,7 @@ function testChineseOrderSort() {
   await testRootLevelBooks();
   await testLibPanel();
   await testReaderLayout();
+  testMobileBottomInset();
   await testTocAnchor();
   await testLayoutSettings();
   testDocBannerAndUpdateSettings();
@@ -5039,6 +5421,8 @@ function testChineseOrderSort() {
   await testReadingFeatures();
   await testCurrentBookMark();
   await testReadingNowShelf();
+  await testFolderAsBookInShelf();
+  await testSelectionTools();
   await testShareAndZip();
   testTocUnescape();
   testIcons();

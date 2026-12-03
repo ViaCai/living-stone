@@ -1,7 +1,8 @@
-import { ItemView, WorkspaceLeaf, MarkdownRenderer, ViewStateResult } from "obsidian";
+import { ItemView, WorkspaceLeaf, MarkdownRenderer, ViewStateResult, TFile, Notice } from "obsidian";
 import { setPluginIcon } from "../icons";
 import { BookMeta, DEFAULT_SETTINGS, TYPO_DEFAULTS, TocEntry, TypographyField } from "../types";
 import { prepare, Prepared, VERSE_RE } from "../markdown";
+import { FORMAT_LABEL, wrapSelection, type FormatKind } from "../annotate";
 import { dlog, describeEl } from "../debug";
 import { parseTerms } from "../search";
 import { attachClearButton } from "../ui";
@@ -47,6 +48,8 @@ export class ReaderView extends ItemView {
   private skipRestore = false;
   private lastProgressAt = 0;
   private railDims = "";
+  /** 移动端悬浮导航栏遮住视图底部的高度，写成 CSS 变量给状态栏让位 */
+  private onViewportResize = () => this.syncMobileBottomInset();
 
   private readerEl: HTMLElement | null = null;
   private bodyEl: HTMLElement | null = null;
@@ -67,6 +70,13 @@ export class ReaderView extends ItemView {
   private jumpQuery = "";
   private jumpContext = "";
 
+  // 划词工具条（复制 / 高亮 / 删除线 / 加粗）
+  private selBarEl: HTMLElement | null = null;
+  private selTimer = 0;
+  private selBound = false;
+  /** 改完正文要恢复的滚动位置：重渲染会换掉整个正文，位置得自己放回去 */
+  private pendingScrollTop: number | null = null;
+
   // 注意：不能靠 onOpen 的 Promise 来等视图就绪。Obsidian 可能把新标签页的视图
   // 延迟加载（deferred view），onOpen 迟迟不触发，await 在这里就会变成永远挂起，
   // 表现就是「点开一篇，标签页一片空白」。contentEl 在构造时就已存在，直接渲染即可。
@@ -81,6 +91,7 @@ export class ReaderView extends ItemView {
     try {
       this.contentEl.addClass("lsr");
       this.render();
+      window.addEventListener("resize", this.onViewportResize);
       dlog(`ReaderView 构造并渲染 ${describeEl(this.contentEl)}`);
     } catch (e) {
       dlog(`ReaderView 构造期渲染失败 ${e instanceof Error ? e.stack : String(e)}`);
@@ -104,13 +115,20 @@ export class ReaderView extends ItemView {
     dlog(`onload ${describeEl(this.contentEl)}`);
     this.contentEl.addClass("lsr");
     if (!this.contentEl.querySelector(".lsr-main")) this.render();
+    window.requestAnimationFrame(() => this.syncMobileBottomInset());
   }
 
   async onOpen() {
     dlog(`onOpen ${describeEl(this.contentEl)} 已渲染=${!!this.contentEl.querySelector(".lsr-main")}`);
     this.contentEl.addClass("lsr");
+    // 划词工具条：监听整份文档的选区变化，只对落在正文里的选区响应
+    if (!this.selBound) {
+      this.selBound = true;
+      this.registerDomEvent(activeDocument, "selectionchange", () => this.scheduleSelectionBar());
+    }
     // open() 可能已经先渲染过（视图晚于取数就绪），此时不要重刷一遍
     if (!this.contentEl.querySelector(".lsr-main")) this.render();
+    window.requestAnimationFrame(() => this.syncMobileBottomInset());
     const s = this.pendingState;
     this.pendingState = null;
     if (s?.path) {
@@ -125,7 +143,37 @@ export class ReaderView extends ItemView {
   async onClose() {
     this.flushProgress();
     this.readerEl?.removeEventListener("scroll", this.onScroll);
+    window.removeEventListener("resize", this.onViewportResize);
+    window.clearTimeout(this.selTimer);
+    this.selTimer = 0;
+    this.hideSelBar(true);
     this.contentEl.empty();
+  }
+
+  /**
+   * Obsidian 手机端的悬浮导航栏浮在视图底边上，状态栏会被它盖住。
+   * 量出实际重叠高度写进 --lsr-bottom-inset，由 CSS 给视图底部留白；
+   * 导航栏隐藏或桌面端不存在时归零，不浪费正文空间。
+   */
+  private syncMobileBottomInset() {
+    const root = this.contentEl;
+    if (!root?.isConnected) return;
+    const navbar = activeDocument.querySelector<HTMLElement>(".mobile-navbar");
+    if (!navbar) {
+      root.style.removeProperty("--lsr-bottom-inset");
+      return;
+    }
+    const navStyle = window.getComputedStyle(navbar);
+    if (navStyle.display === "none" || navStyle.visibility === "hidden") {
+      root.style.removeProperty("--lsr-bottom-inset");
+      return;
+    }
+    const viewRect = root.getBoundingClientRect();
+    const navRect = navbar.getBoundingClientRect();
+    if (!viewRect.height || !navRect.height) return;
+    const overlap = Math.max(0, viewRect.bottom - navRect.top);
+    const inset = overlap > 0 ? Math.min(overlap + 2, 140) : 0;
+    root.style.setProperty("--lsr-bottom-inset", `${Math.round(inset)}px`);
   }
 
   // ---------------------------------------------------------------- 状态
@@ -305,6 +353,7 @@ export class ReaderView extends ItemView {
         text: "可在开发者控制台查看详细信息，或到插件设置里打开调试日志后重现一次。",
       });
     }
+    this.syncMobileBottomInset();
     this.updateBadge();
   }
 
@@ -339,6 +388,8 @@ export class ReaderView extends ItemView {
   private renderInner() {
     const root = this.contentEl;
     root.empty();
+    // 正文要重建了：浮在 body 上的划词工具条先收掉，别停在旧选区的位置
+    this.hideSelBar();
     root.addClass("lsr");
     root.toggleClass("lsr-no-rail", !this.plugin.settings.railDots);
     this.renderTopBar(root);
@@ -407,6 +458,7 @@ export class ReaderView extends ItemView {
         this.decorateBody(body);
         this.renderToc(toc);
         this.restoreProgress();
+        this.applyPendingScroll();
         this.updateStatus();
         if (this.jumpQuery) {
           this.doSearch(this.jumpQuery, this.jumpContext);
@@ -499,6 +551,14 @@ export class ReaderView extends ItemView {
     );
 
     this.makeBtn(tools, "history", "阅读历史", () => this.showHistory(), "历史");
+
+    this.makeBtn(
+      tools,
+      "folder-open",
+      "在书库中显示当前文件",
+      () => this.plugin.revealCurrentInLibrary?.(),
+      "文件"
+    );
 
     this.makeBtn(
       tools,
@@ -906,6 +966,8 @@ export class ReaderView extends ItemView {
   private onScroll = () => {
     const el = this.readerEl;
     if (!el) return;
+    // 正文滚走了，工具条还钉在原处就会挡住字，直接收起（选区也会随之消失）
+    this.hideSelBar();
     if (this.currentBook) this.scrollMemo.set(this.currentBook.path, el.scrollTop);
     const now = Date.now();
     // 滚动期间最多每 0.8 秒落一次盘，避免高频写 data.json；切书/关标签时还会补一次
@@ -957,13 +1019,18 @@ export class ReaderView extends ItemView {
         headingDy = Math.max(0, scroll - y);
       }
     }
-    this.plugin.rememberReading(book.path, {
-      at: Date.now(),
-      scroll,
-      maxScroll,
-      heading,
-      headingDy,
-    });
+    // 只保存读到哪儿：打开历史条目、恢复滚动、切走时补存都不该重排历史
+    this.plugin.rememberReading(
+      book.path,
+      {
+        at: Date.now(),
+        scroll,
+        maxScroll,
+        heading,
+        headingDy,
+      },
+      { keepOrder: true }
+    );
   }
 
   /** 底部状态栏：字数在准备完正文时固定下来，进度随滚动更新 */
@@ -1534,5 +1601,241 @@ export class ReaderView extends ItemView {
     if (!this.finderCounter) return;
     if (!this.marks.length) this.finderCounter.setText(this.inQuery.trim() ? "0" : "");
     else this.finderCounter.setText(`${this.markIndex + 1}/${this.marks.length}`);
+  }
+
+  // ------------------------------------------------------------ 划词工具条
+
+  /** 拖选时选区每帧都变，延后一拍再定位，工具条才不会抖 */
+  private scheduleSelectionBar() {
+    if (this.selTimer) return;
+    this.selTimer = window.setTimeout(() => {
+      this.selTimer = 0;
+      this.syncSelectionBar();
+    }, 140);
+  }
+
+  /** 当前选区：只认落在正文里、非空、且不是工具条自己的选区 */
+  private currentSelection(): { range: Range; text: string } | null {
+    const body = this.bodyEl;
+    if (!body) return null;
+    const sel = activeDocument.getSelection?.();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    const node = range.commonAncestorContainer;
+    if (!body.contains(node)) return null;
+    if (this.selBarEl?.contains(node)) return null;
+    const text = sel.toString().trim();
+    return text ? { range, text } : null;
+  }
+
+  private syncSelectionBar() {
+    const hit = this.currentSelection();
+    if (!hit) {
+      this.hideSelBar();
+      return;
+    }
+    this.showSelBar(hit.range);
+  }
+
+  /** 工具条只建一次，挂在 body 上：正文容器是滚动区，放里面会被裁掉 */
+  private ensureSelBar(): HTMLElement {
+    const old = this.selBarEl;
+    if (old?.isConnected) return old;
+    const bar = activeDocument.createElement("div");
+    bar.className = "lsr-sel-bar lsr-hidden";
+    const add = (kind: FormatKind | "copy", icon: string, label: string, fallback: string) => {
+      const btn = activeDocument.createElement("button");
+      btn.className = "lsr-sel-btn";
+      btn.setAttribute("type", "button");
+      btn.setAttribute("aria-label", label);
+      btn.setAttribute("title", label);
+      const ico = btn.createSpan({ cls: "lsr-sel-icon" });
+      setPluginIcon(ico, icon, fallback);
+      btn.createSpan({ cls: "lsr-sel-label", text: label });
+      // 按下按钮不能把选区取消掉，否则「选中→点按钮」这条路直接断掉
+      for (const evt of ["pointerdown", "mousedown"]) {
+        btn.addEventListener(evt, (e: Event) => e.preventDefault());
+      }
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        void this.runSelectionAction(kind);
+      });
+      bar.appendChild(btn);
+    };
+    add("copy", "copy", "复制", "⧉");
+    add("highlight", "highlighter", "高亮", "▮");
+    add("strike", "strikethrough", "删除线", "S");
+    add("bold", "bold", "加粗", "B");
+    activeDocument.body.appendChild(bar);
+    this.selBarEl = bar;
+    return bar;
+  }
+
+  private showSelBar(range: Range) {
+    const bar = this.ensureSelBar();
+    // 先显示再量尺寸：隐藏时 offsetWidth 是 0，算出来会贴边
+    bar.removeClass("lsr-hidden");
+    let rects: DOMRect[] = [];
+    try {
+      rects = Array.from(range.getClientRects());
+    } catch {
+      rects = [];
+    }
+    const hits = rects.filter((r) => r.width > 0 || r.height > 0);
+    if (!hits.length) hits.push(range.getBoundingClientRect());
+    const rect = hits[hits.length - 1];
+    const vw = window.innerWidth || 800;
+    const vh = window.innerHeight || 600;
+    const w = bar.offsetWidth || 220;
+    const h = bar.offsetHeight || 34;
+    let left = rect.left + rect.width / 2 - w / 2;
+    left = Math.max(8, Math.min(left, Math.max(8, vw - w - 8)));
+    // 默认贴在选区上方；上面没地方就翻到下方
+    let top = rect.top - h - 10;
+    if (top < 8) top = rect.bottom + 10;
+    top = Math.max(8, Math.min(top, Math.max(8, vh - h - 8)));
+    bar.style.left = `${Math.round(left)}px`;
+    bar.style.top = `${Math.round(top)}px`;
+  }
+
+  private hideSelBar(detach = false) {
+    const bar = this.selBarEl;
+    if (!bar) return;
+    bar.addClass("lsr-hidden");
+    if (detach) {
+      bar.remove();
+      this.selBarEl = null;
+    }
+  }
+
+  /** 工具条动作：复制走剪贴板，其余三种改写原文 */
+  private async runSelectionAction(kind: FormatKind | "copy") {
+    const hit = this.currentSelection();
+    if (!hit) {
+      new Notice("先选中要处理的文字");
+      return;
+    }
+    if (kind === "copy") {
+      const ok = await copyPlainText(hit.text);
+      new Notice(ok ? "已复制选中的文字" : "复制失败，请用系统菜单复制");
+      return;
+    }
+    await this.applyFormat(kind, hit.text, hit.range);
+  }
+
+  /** 选中位置在正文里的相对高度，同一段文字出现多次时用来取最近的一处 */
+  private selectionRatio(range: Range): number {
+    const body = this.bodyEl;
+    if (!body) return 0;
+    const node = range.startContainer;
+    const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+    if (!el || !body.contains(el)) return 0;
+    const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    const total = body.scrollHeight || 1;
+    return Math.min(1, Math.max(0, top / total));
+  }
+
+  /** 把格式写回原文件，然后按新内容重画（仍然停在原来读到的位置） */
+  private async applyFormat(kind: FormatKind, selected: string, range: Range) {
+    const book = this.currentBook;
+    if (!book) return;
+    const vault = this.app.vault;
+    const file = vault.getAbstractFileByPath(book.path);
+    if (!(file instanceof TFile)) {
+      new Notice("找不到这本书的文件，格式没有写入");
+      return;
+    }
+    let raw = "";
+    try {
+      raw = await vault.read(file);
+    } catch (e) {
+      console.warn("[Living Stone] 读取原文失败", book.path, e);
+      new Notice("读取原文失败，格式没有写入");
+      return;
+    }
+    const res = wrapSelection(raw, selected, kind, this.selectionRatio(range));
+    if (!res.ok || res.text === undefined) {
+      new Notice(res.reason ?? "这段文字没法直接改");
+      return;
+    }
+    try {
+      await vault.modify(file, res.text);
+    } catch (e) {
+      console.warn("[Living Stone] 写入失败", book.path, e);
+      new Notice("写入失败：文件可能没有写权限");
+      return;
+    }
+    const label = FORMAT_LABEL[kind];
+    const hint =
+      res.matches && res.matches > 1 ? `（原文有 ${res.matches} 处相同文字，已改最近的一处）` : "";
+    new Notice(`${res.removed ? `已取消${label}` : `已${label === "加粗" ? "加粗" : "加" + label}`}${hint}`);
+    this.hideSelBar();
+    this.applyEditedText(res.text);
+  }
+
+  /** 原文变了：直接用新文本重算预览，不重新读盘，也不动阅读历史顺序 */
+  private applyEditedText(raw: string) {
+    const book = this.currentBook;
+    if (!book) return;
+    const top = this.readerEl?.scrollTop ?? 0;
+    try {
+      this.prepared = prepare(raw, {
+        exists: (target) => !!this.app.metadataCache.getFirstLinkpathDest(target, book.path),
+      });
+    } catch (e) {
+      console.warn("[Living Stone] 修改后重新解析失败", e);
+      return;
+    }
+    this.skipRestore = true;
+    this.pendingScrollTop = top;
+    this.render();
+    // 书目 mtime 与检索索引跟着更新，否则搜到的还是旧正文
+    this.plugin.noteBookEdited?.();
+  }
+
+  /** 重画完把滚动位置放回去；行高要等排版稳定，多补两帧 */
+  private applyPendingScroll() {
+    const target = this.pendingScrollTop;
+    if (target === null) return;
+    this.pendingScrollTop = null;
+    this.skipRestore = false;
+    const reader = this.readerEl;
+    if (!reader) return;
+    const put = () => {
+      const max = Math.max(0, reader.scrollHeight - reader.clientHeight);
+      reader.addClass("lsr-instant");
+      reader.scrollTop = Math.min(target, max);
+      reader.removeClass("lsr-instant");
+    };
+    put();
+    window.requestAnimationFrame(put);
+    window.setTimeout(put, 80);
+  }
+}
+
+/** 复制纯文本：优先 Clipboard API，不可用（手机上常见）就退回 execCommand */
+async function copyPlainText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* 落到下面的兜底 */
+  }
+  try {
+    const area = activeDocument.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "true");
+    // 样式放 CSS 里（.lsr-copy-sink）：临时离屏、透明，不影响页面
+    area.className = "lsr-copy-sink";
+    activeDocument.body.appendChild(area);
+    area.select();
+    // 老 WebView / 非安全上下文里没有 Clipboard API，只能退回这条（已废弃但仍是唯一兜底）
+    const ok = typeof activeDocument.execCommand === "function" && activeDocument.execCommand("copy");
+    area.remove();
+    return ok;
+  } catch {
+    return false;
   }
 }

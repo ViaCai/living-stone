@@ -41,7 +41,10 @@ class ItemView {
     if (leaf && leaf.containerEl) leaf.containerEl.appendChild(this.containerEl);
   }
   registerEvent() {}
-  registerDomEvent() {}
+  // 真实现会把回调挂到 DOM 上并在 unload 时解绑；测试里直接挂，行为才可验证
+  registerDomEvent(el, type, cb) {
+    if (el && typeof el.addEventListener === "function") el.addEventListener(type, cb);
+  }
   addAction() {}
   // 与 Obsidian 1.15 一致：View.open(parentEl) 才是「挂载 + load + onOpen」
   async open(parentEl) {

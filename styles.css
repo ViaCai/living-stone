@@ -2760,7 +2760,16 @@
    窄屏
    ============================================================ */
 
+/* 手机端的悬浮导航栏盖在视图底边上，状态栏要靠 JS 量出的重叠高度抬到它上面 */
+.is-mobile .lsr {
+  padding-bottom: var(--lsr-bottom-inset, 0px);
+}
+
 @media (max-width: 760px) {
+  .lsr {
+    padding-bottom: var(--lsr-bottom-inset, 0px);
+  }
+
   .lsr-main {
     position: relative;
   }
@@ -3882,6 +3891,29 @@
     var(--background-primary) 0%,
     var(--background-secondary) 100%
   );
+}
+
+/* 文件夹整夹算一本：用文件夹图标当封面，和普通 md 书一眼能区分 */
+.lsb-now-cover.is-folder {
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  background: linear-gradient(135deg, var(--background-secondary), var(--background-primary));
+}
+
+.lsb-now-folder-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lsb-now-folder-icon .svg-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.lsb-now-card.is-folder .lsb-now-name {
+  color: var(--text-accent);
 }
 
 .lsb-now-cover-text {
@@ -5373,4 +5405,89 @@
   padding: 0 3px;
   font-weight: 700;
   box-shadow: 0 0 0 1px var(--interactive-accent-hover);
+}
+
+/* ---------------- 划词工具条（复制 / 高亮 / 删除线 / 加粗） ----------------
+   挂 activeDocument.body + position: fixed：正文是滚动容器，放进去会被裁掉。
+   按钮一律双类名：Obsidian 的 button:not(.clickable-icon) 特异性比单类名高，
+   只写 .lsr-sel-btn 会被套上默认底色和阴影。 */
+.lsr-sel-bar {
+  position: fixed;
+  z-index: var(--layer-menu, 60);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.lsr-sel-bar.lsr-hidden {
+  display: none;
+}
+
+.lsr-sel-bar .lsr-sel-btn.lsr-sel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 27px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lsr-sel-bar .lsr-sel-btn.lsr-sel-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.lsr-sel-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+}
+
+.lsr-sel-icon .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.lsr-sel-label {
+  white-space: nowrap;
+}
+
+/* 触屏没有 hover，按钮做大一点，免得点偏 */
+@media (hover: none) {
+  .lsr-sel-bar .lsr-sel-btn.lsr-sel-btn {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+
+  .lsr-sel-icon .svg-icon {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+/* 复制兜底用的离屏 textarea：只为了走 execCommand("copy")，不能让人看见 */
+.lsr-copy-sink {
+  position: fixed;
+  top: -1000px;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }

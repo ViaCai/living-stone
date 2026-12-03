@@ -42,6 +42,13 @@ type FlatRow =
   | { kind: "empty"; depth: number; node: TreeNode; rootPath: string; rootIndex: number }
   | { kind: "book"; depth: number; book: BookMeta };
 
+/** 正在阅读书架上的条目：普通书是 md，文件夹整夹算一本 */
+interface NowEntry {
+  path: string;
+  title: string;
+  book?: BookMeta;
+  folder?: VaultFileLike;
+}
 
 const TAB_META: Record<Tab, { label: string; icon: string }> = {
   library: { label: "书库", icon: "library" },
@@ -158,6 +165,10 @@ export class LibrarySidebarView extends ItemView {
   private revealMarked = new Set<HTMLElement>();
   /** 每次定位 +1：旧定位的延迟重试看到令牌变了就不再滚动，避免把新目标挤走 */
   private revealToken = 0;
+  /** 书库树定位的目标行号：虚拟窗口每重画一次都要按行号重新贴高亮 */
+  private revealRow: { index: number; until: number } | null = null;
+  /** 书库树里当前贴着高亮的那一行（换行元素时用它撤掉旧标记） */
+  private revealFlashEl: HTMLElement | null = null;
 
   /** 书库分组在展开清单里的键，和目录 rel 分开存，避免撞名 */
   private rootKey(i: number): string {
@@ -302,6 +313,101 @@ export class LibrarySidebarView extends ItemView {
       if (on) row.setAttr("aria-current", "true");
       else row.removeAttribute("aria-current");
     }
+  }
+
+  /**
+   * 在插件自己的书库树里展开到指定书籍 / 文件夹并闪一下对应行。
+   * 虚拟列表只保留视口附近的行，所以必须先算出行号、滚动到位，再补标记。
+   */
+  revealInLibrary(path: string, folder = false) {
+    if (!path) return;
+    // 从搜索子页或书名筛选态跳过来时，先回到完整的书库树，否则目标根本没渲染
+    if (this.tab !== "library" || this.libFilter) {
+      this.tab = "library";
+      this.libFilter = "";
+      this.syncChrome();
+      this.render();
+    }
+    const groups = this.rootGroups();
+    const targetGroup =
+      groups.find((g) => !!g.path && (path === g.path || path.startsWith(g.path + "/"))) ??
+      groups.find((g) => !g.path) ??
+      null;
+    if (!targetGroup) {
+      new Notice(`书库里找不到：${path}`);
+      return;
+    }
+    const rel = targetGroup.path
+      ? path === targetGroup.path
+        ? ""
+        : path.slice(targetGroup.path.length + 1)
+      : path;
+    // 文件夹整夹算一本时把自身也展开，让里面的文档一并列出来
+    const parts = rel.split("/").filter(Boolean);
+    const dirParts = folder ? parts : parts.slice(0, -1);
+    this.expanded.add(targetGroup.key);
+    for (let i = 1; i <= dirParts.length; i++) {
+      this.expanded.add(dirParts.slice(0, i).join("/"));
+    }
+    void this.persistExpanded();
+    this.renderTree();
+
+    const idx = this.flatRows.findIndex((row) => {
+      if (folder && rel === "") {
+        return row.kind === "lib" && row.group.key === targetGroup.key;
+      }
+      if (folder) {
+        return (
+          (row.kind === "dir" || row.kind === "empty") &&
+          row.node.rel === rel &&
+          row.rootIndex === targetGroup.index
+        );
+      }
+      return row.kind === "book" && row.book.path === path;
+    });
+    if (idx < 0) {
+      new Notice(`书库里找不到：${path}`);
+      return;
+    }
+    const tree = this.treeEl;
+    if (!tree) return;
+    // 书库树是虚拟列表：滚动之后浏览器会补一个 scroll 事件，窗口整块重画，
+    // 刚加上的行元素连同高亮一起被替换掉（这就是「目标原来不在视口里时闪不出来」的原因）。
+    // 记下目标行号，重画时按行号重新贴一次。
+    this.revealRow = { index: idx, until: Date.now() + 4000 };
+    const viewH = tree.clientHeight || 520;
+    tree.scrollTop = Math.max(0, idx * ROW_H - viewH / 2 + ROW_H / 2);
+    this.scrollMemo.tree = tree.scrollTop;
+    this.renderTreeWindow();
+    this.markRevealRow(idx);
+  }
+
+  /**
+   * 按行号把定位高亮贴到当前窗口里的那一行。
+   * 虚拟列表每次重画都会换掉行元素，标记必须跟着新元素重贴，否则只在「本来就在视口里」
+   * 那种不需要滚动的情况下才看得到方框。
+   */
+  private markRevealRow(index: number) {
+    const el = this.treeWindowEl?.querySelector<HTMLElement>(`[data-row-index="${index}"]`);
+    if (!el) return;
+    const prev = this.revealFlashEl;
+    if (prev && prev !== el) {
+      window.clearTimeout(this.revealTimers.get(prev) ?? 0);
+      prev.removeClass("ls-reveal-flash");
+      this.revealTimers.delete(prev);
+      this.revealMarked.delete(prev);
+    }
+    // 已经被虚拟列表换掉的旧行别再留着引用
+    for (const old of Array.from(this.revealMarked)) {
+      if (old !== prev && !old.isConnected) {
+        window.clearTimeout(this.revealTimers.get(old) ?? 0);
+        this.revealMarked.delete(old);
+      }
+    }
+    this.revealFlashEl = el;
+    // 同一行还在闪就别重启动画，免得滚一下高亮又续 4 秒
+    if (el.classList.contains("ls-reveal-flash")) return;
+    this.markRevealed(el, true);
   }
 
   // ------------------------------------------------------------------ 渲染
@@ -905,10 +1011,20 @@ export class LibrarySidebarView extends ItemView {
       this.plugin.settings.readingNow = keep;
       void this.plugin.saveSettings();
     }
-    const books = keep
-      .map((path) => this.library.byPath.get(path))
-      .filter((b): b is BookMeta => !!b);
-    if (!books.length) return;
+    const entries: NowEntry[] = [];
+    for (const path of keep) {
+      const book = this.library.byPath.get(path);
+      if (book) {
+        entries.push({ path, title: book.title, book });
+        continue;
+      }
+      const node = (this.app.vault as unknown as VaultLike).getAbstractFileByPath?.(path);
+      if (!node) continue;
+      // TFolder 的标志是 children 数组；文件夹不会打开正文，单击只回书库定位
+      if (!Array.isArray(node.children)) continue;
+      entries.push({ path, title: node.path.split("/").pop() || path, folder: node });
+    }
+    if (!entries.length) return;
 
     const size = this.plugin.settings.coverSize ?? "m";
     const wrap = parent.createDiv({ cls: `lsb-now lsb-now-${size}` });
@@ -916,7 +1032,7 @@ export class LibrarySidebarView extends ItemView {
     const caret = head.createSpan({ cls: "lsb-caret" + (this.nowOpen ? " is-open" : "") });
     setPluginIcon(caret, "chevron-right", "▸");
     head.createSpan({ cls: "lsb-now-title", text: "正在阅读" });
-    head.createSpan({ cls: "lsb-now-count", text: String(books.length) });
+    head.createSpan({ cls: "lsb-now-count", text: String(entries.length) });
 
     const rail = wrap.createDiv({ cls: "lsb-now-rail" });
     // 鼠标滚轮上下滚也要能横向移动书架（触控板的横向手势浏览器自己会处理）
@@ -940,22 +1056,30 @@ export class LibrarySidebarView extends ItemView {
     });
     apply(this.nowOpen);
 
-    for (const book of books) this.renderNowCard(rail, book);
+    for (const entry of entries) this.renderNowCard(rail, entry);
   }
 
-  private renderNowCard(rail: HTMLElement, book: BookMeta) {
+  private renderNowCard(rail: HTMLElement, entry: NowEntry) {
+    const isFolder = !entry.book;
     const card = rail.createDiv({
-      cls: "lsb-now-card",
-      attr: { "data-path": book.path, title: `${book.title}\n单击阅读 · 长按在新标签页打开` },
+      cls: "lsb-now-card" + (isFolder ? " is-folder" : ""),
+      attr: {
+        "data-path": entry.path,
+        title: isFolder
+          ? `${entry.title}\n单击在书库中显示这个文件夹（整夹算一本）`
+          : `${entry.title}\n单击阅读 · 长按在新标签页打开`,
+      },
     });
-    const cover = card.createDiv({ cls: "lsb-now-cover" });
-    card.createDiv({ cls: "lsb-now-name", text: book.title, attr: { title: book.title } });
+    const cover = card.createDiv({
+      cls: "lsb-now-cover" + (isFolder ? " is-folder" : ""),
+    });
+    card.createDiv({ cls: "lsb-now-name", text: entry.title, attr: { title: entry.title } });
     // 正在读的那本在书架上也要标出来
-    if ((this.plugin.activeReaderPath?.() ?? "") === book.path) card.addClass("is-current");
+    if ((this.plugin.activeReaderPath?.() ?? "") === entry.path) card.addClass("is-current");
 
     const x = card.createEl("button", {
       cls: "lsb-now-x clickable-icon",
-      attr: { "aria-label": `移出「正在阅读」：${book.title}`, title: "移出正在阅读" },
+      attr: { "aria-label": `移出「正在阅读」：${entry.title}`, title: "移出正在阅读" },
     });
     setPluginIcon(x, "x", "×");
     for (const evt of ["pointerdown", "pointerup", "click"]) {
@@ -963,15 +1087,22 @@ export class LibrarySidebarView extends ItemView {
     }
     x.addEventListener("click", (e) => {
       e.preventDefault();
-      void this.plugin.toggleReadingNow(book.path);
+      void this.plugin.toggleReadingNow(entry.path);
     });
 
-    bindLongPress(
-      card,
-      () => void this.plugin.openInNewTab(book),
-      () => void this.plugin.activateReader(book)
-    );
-    void this.fillCover(cover, book);
+    if (isFolder) {
+      const icon = cover.createSpan({ cls: "lsb-now-folder-icon" });
+      setPluginIcon(icon, "folder-open", "📁");
+      const reveal = () => void this.plugin.revealInLibrary?.(entry.path, true);
+      bindLongPress(card, reveal, reveal);
+    } else {
+      bindLongPress(
+        card,
+        () => void this.plugin.openInNewTab(entry.book!),
+        () => void this.plugin.activateReader(entry.book)
+      );
+      void this.fillCover(cover, entry.book!);
+    }
   }
 
   /** 封面：书里有图就用图，没有就拿开头几行当预览 */
@@ -1042,12 +1173,16 @@ export class LibrarySidebarView extends ItemView {
     const frag = document.createDocumentFragment();
     for (let i = start; i < end; i++) frag.appendChild(this.createFlatRow(this.flatRows[i], i));
     win.replaceChildren(frag);
+    // 刚定位过的行：窗口重画后按行号把高亮贴回去
+    const pending = this.revealRow;
+    if (pending && Date.now() < pending.until) this.markRevealRow(pending.index);
   }
 
   private createFlatRow(row: FlatRow, index: number): HTMLElement {
     const el = document.createElement("div");
     el.className = "lsb-vrow";
     el.style.top = index * ROW_H + "px";
+    el.setAttr("data-row-index", String(index));
     this.rowData.set(el, row);
 
     if (row.kind === "book") {
@@ -1777,51 +1912,48 @@ export class LibrarySidebarView extends ItemView {
       const explorer = leaf?.view;
       if (!explorer) continue;
       ws.revealLeaf?.(leaf);
-      const items = explorer.fileItems;
-      const item = items?.[path];
+      // 文件列表是虚拟滚动条目：第一次展开时 fileItems / selfEl 往往晚几帧才出现，
+      // 而且会被新行元素替换。每次重试都重新取，不能抱着第一次拿到的旧对象不放。
+      const findItem = () => explorer.fileItems?.[path] ?? null;
+      const item = findItem();
+      if (typeof explorer.revealInFolder === "function") explorer.revealInFolder(file);
       if (item) {
-        // 先让 Obsidian 自己把目标展开并带进视野；虚拟列表的滚动它最清楚。
-        // 之后我们再补一次居中与标记，两条路都不打开正文。
-        if (typeof explorer.revealInFolder === "function") explorer.revealInFolder(file);
         try {
           explorer.tree?.setFocusedItem?.(item, true);
         } catch (e) {
           console.warn("[Living Stone] 文件列表聚焦失败", path, e);
         }
-        const parents: HTMLElement[] = [];
-        let p = item.parent;
+      }
+      const tryCenter = () => {
+        if (token !== this.revealToken) return;
+        const current = findItem();
+        if (!current) return;
+        let p = current.parent;
         while (p) {
           p.setCollapsed?.(false);
-          if (p.selfEl && p.selfEl !== item.selfEl) parents.push(p.selfEl);
+          const parentEl = p.selfEl;
+          if (parentEl && parentEl !== current.selfEl) this.markRevealed(parentEl, false);
           p = p.parent;
         }
-        const el = item.selfEl;
-        const container = this.explorerScroller(explorer, el);
-        const tryCenter = () => {
-          if (token !== this.revealToken) return;
-          // 目标还没被虚拟列表渲染出来时也要先滚，否则永远等不到它出现
-          if (el) this.scrollRevealItem(el, container, items, item);
-          if (!el || !el.isConnected || !activeDocument.body.contains(el)) return;
-          this.markRevealed(el, true);
-          for (const parent of parents) this.markRevealed(parent, false);
-        };
-        // 展开父目录后，虚拟列表往往晚几帧才把目标渲染出来，反复校准到居中
+        const el = current.selfEl ?? null;
+        // 侧栏刚打开时容器可能还是 0 高，也要在每次重试里重新找可滚容器
+        const container = this.explorerScroller(explorer, el ?? undefined);
+        // 目标还没被虚拟列表渲染出来时也要先滚，否则永远等不到它出现
+        if (el) this.scrollRevealItem(el, container, explorer.fileItems, current);
+        if (!el || !el.isConnected || !activeDocument.body.contains(el)) return;
+        this.markRevealed(el, true);
+      };
+      // 展开父目录后，虚拟列表往往晚几帧才把目标渲染出来，反复校准到居中
+      tryCenter();
+      window.requestAnimationFrame(() => {
         tryCenter();
-        window.requestAnimationFrame(() => {
-          tryCenter();
-          window.requestAnimationFrame(() => tryCenter());
-        });
-        window.setTimeout(tryCenter, 80);
-        window.setTimeout(tryCenter, 220);
-        window.setTimeout(tryCenter, 500);
-        new Notice(`已在文件列表定位：${label}`);
-        return;
-      }
-      if (!folder && typeof explorer.revealInFolder === "function") {
-        explorer.revealInFolder(file);
-        new Notice(`已在文件列表定位：${label}`);
-        return;
-      }
+        window.requestAnimationFrame(() => tryCenter());
+      });
+      window.setTimeout(tryCenter, 80);
+      window.setTimeout(tryCenter, 220);
+      window.setTimeout(tryCenter, 500);
+      new Notice(`已在文件列表定位：${label}`);
+      return;
     }
     new Notice("没有找到文件列表，请先打开左侧文件列表再定位");
   }
@@ -1928,8 +2060,9 @@ export class LibrarySidebarView extends ItemView {
       items.push({
         icon: "book-plus",
         label: "加入「正在阅读」",
-        hint: `${books.length} 篇`,
-        onClick: () => void this.plugin.addReadingNow(books.map((b) => b.path)),
+        // 大部头常被拆成多篇 md：整个文件夹只算一本，点书架卡片回书库看位置
+        hint: "整个文件夹（1 本）",
+        onClick: () => void this.plugin.addReadingNow([folderPath]),
       });
       items.push({
         icon: "share",

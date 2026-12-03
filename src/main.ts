@@ -55,6 +55,11 @@ interface CurrentMarkable {
   syncCurrent?: () => void;
 }
 
+/** 侧栏按路径定位书 / 文件夹用的钩子 */
+interface LibraryRevealable {
+  revealInLibrary?: (path: string, folder?: boolean) => void;
+}
+
 /** 云端 manifest 只关心版本号，且内容不可信 */
 function readVersion(text: string): string | null {
   try {
@@ -660,6 +665,16 @@ export default class LivingStonePlugin extends Plugin {
     this.queueSearchIndex();
   }
 
+  /**
+   * 阅读器里改了正文（划词加高亮/删除线/加粗）之后调一次：
+   * 重扫书目拿到新的 mtime/size，再排队增量重建检索索引。
+   * 不动界面、不动阅读历史与「正在阅读」。
+   */
+  noteBookEdited() {
+    this.library.build(this.settings.dataRoots);
+    this.queueSearchIndex();
+  }
+
   /** 「增量更新」：只重读 mtime/size 变过的书，不动已经建好的签名 */
   async updateIndex() {
     this.library.setIgnore(this.settings.ignoreFolders);
@@ -767,18 +782,53 @@ export default class LivingStonePlugin extends Plugin {
     return !has;
   }
 
-  /** 一次把整个分类的书加入「正在阅读」（保持原有顺序，已存在的跳过） */
+  /**
+   * 把书（或「整夹算一本」的文件夹）加入「正在阅读」。
+   * 加入文件夹时先把这个文件夹底下零散加入的 md 收掉，书架上只留文件夹这一本，
+   * 否则用户会看到「一整本 + 十几章」挤在一起。
+   */
   async addReadingNow(paths: string[]) {
     const list = normalizeRoots(this.settings.readingNow);
-    const add = normalizeRoots(paths).filter((p) => !list.includes(p));
-    if (!add.length) {
+    const incoming = normalizeRoots(paths);
+    // md 文件当作普通书；文件夹路径（没有 .md 后缀）当作一本整书
+    const folders = incoming.filter((p) => !p.toLowerCase().endsWith(".md"));
+    const kept = folders.length
+      ? list.filter((p) => !folders.some((f) => p === f || p.startsWith(f + "/")))
+      : list;
+    const add = incoming.filter((p) => !kept.includes(p));
+    if (!add.length && kept.length === list.length) {
       new Notice("这些书已经在「正在阅读」里了");
       return;
     }
-    this.settings.readingNow = [...list, ...add];
+    this.settings.readingNow = [...kept, ...add];
     await this.saveNow();
     this.refreshViews();
     new Notice(`已把 ${add.length} 本加入「正在阅读」`);
+  }
+
+  /** 在书库里显示当前打开的书（供阅读器工具栏调用） */
+  revealCurrentInLibrary() {
+    const path = this.activeReaderPath();
+    if (!path) {
+      new Notice("当前没有打开的书");
+      return;
+    }
+    void this.revealInLibrary(path);
+  }
+
+  /** 让左侧书库跳到指定书 / 文件夹并闪一下；文件夹路径请传 folder=true */
+  async revealInLibrary(path: string, folder = false) {
+    if (!path) return;
+    const leaf = await this.ensureSidebar("left", VIEW_TYPE_LIBRARY);
+    if (!leaf) return;
+    await this.wakeLeaf(leaf);
+    const probe = leaf.view as unknown as LibraryRevealable;
+    if (typeof probe.revealInLibrary !== "function") return;
+    try {
+      probe.revealInLibrary(path, folder);
+    } catch (e) {
+      dlog(`书库定位失败 ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /** 书架封面尺寸：只有小 / 中 / 大三档 */
@@ -1195,21 +1245,34 @@ export default class LivingStonePlugin extends Plugin {
     );
   }
 
-  /** 更新阅读进度；同一本书只留一条，并置顶 */
-  rememberReading(path: string, patch: Partial<ReadingRecord>) {
-    const old = this.history.find((r) => r.path === path);
+  /**
+   * 更新阅读进度；同一本书只留一条。
+   * 默认置顶（第一次打开新书）；keepOrder 用于滚动时保存位置 —— 从历史点开旧书、
+   * 恢复滚动位置、切走时补存进度都不改列表顺序，也不改「上次阅读」时间。
+   */
+  rememberReading(
+    path: string,
+    patch: Partial<ReadingRecord>,
+    opts: { keepOrder?: boolean } = {}
+  ) {
+    const idx = this.history.findIndex((r) => r.path === path);
+    const old = idx >= 0 ? this.history[idx] : undefined;
     const next: ReadingRecord = {
       path,
-      at: patch.at ?? old?.at ?? Date.now(),
+      at: opts.keepOrder && old ? old.at : patch.at ?? old?.at ?? Date.now(),
       scroll: patch.scroll ?? old?.scroll ?? 0,
       maxScroll: patch.maxScroll ?? old?.maxScroll ?? 0,
       headingDy: patch.headingDy ?? old?.headingDy ?? 0,
       heading: patch.heading ?? old?.heading ?? "",
     };
-    this.history = [next, ...this.history.filter((r) => r.path !== path)].slice(
-      0,
-      Math.min(200, Math.max(5, this.settings.historyLimit ?? DEFAULT_SETTINGS.historyLimit))
-    );
+    if (opts.keepOrder && idx >= 0) {
+      this.history[idx] = next;
+    } else {
+      this.history = [next, ...this.history.filter((r) => r.path !== path)].slice(
+        0,
+        Math.min(200, Math.max(5, this.settings.historyLimit ?? DEFAULT_SETTINGS.historyLimit))
+      );
+    }
     this.recent = this.history.map((r) => r.path).slice(0, 12);
     void this.saveSoon();
   }
@@ -1217,7 +1280,7 @@ export default class LivingStonePlugin extends Plugin {
   /**
    * 打开一本书时记一笔。已经有的记录保持原位 —— 从阅读历史里点开一本旧书，
    * 不该把它顶到第一条（那样列表会在眼皮底下重排，也看不出「上次读到哪」）。
-   * 真正的「最近读过」由滚动时 flushProgress → rememberReading 更新。
+   * 滚动时 flushProgress 只更新位置，同样不改顺序。
    */
   rememberRecent(path: string) {
     if (this.history.some((r) => r.path === path)) return;
