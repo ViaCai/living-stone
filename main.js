@@ -3228,13 +3228,19 @@ function wrapSlice(slice, mark) {
 }
 var MARK_RUN_TAIL_RE = /(\*{2,}|~{2,}|={2,}|_{2,})$/;
 var MARK_RUN_HEAD_RE = /^(\*{2,}|~{2,}|={2,}|_{2,})/;
-function balanceRange(raw, start, end) {
+function balanceRange(raw, start, end, spans) {
   let s = start;
   let e = end;
   const before = MARK_RUN_TAIL_RE.exec(raw.slice(0, s));
-  if (before) s -= before[1].length;
+  if (before) {
+    const at = s - before[1].length;
+    if (spans.some((sp) => sp.open[0] === at && sp.open[1] === s)) s = at;
+  }
   const after = MARK_RUN_HEAD_RE.exec(raw.slice(e));
-  if (after) e += after[1].length;
+  if (after) {
+    const len = after[1].length;
+    if (spans.some((sp) => sp.close[0] === e && sp.close[1] === e + len)) e += len;
+  }
   return { start: s, end: e };
 }
 function stripMarker(slice, mark) {
@@ -3289,8 +3295,7 @@ function removeFormatAt(raw, kind, text, anchorRatio = 0) {
 var SCAN_TOKENS = [
   { open: "==", close: "==", kind: "highlight" },
   { open: "~~", close: "~~", kind: "strike" },
-  { open: "**", close: "**", kind: "bold" },
-  { open: "<u>", close: "</u>", kind: "underline" }
+  { open: "**", close: "**", kind: "bold" }
 ];
 function stripInlineMarks(text) {
   return text.replace(/\*\*|~~|==|<\/?u>/g, "").replace(/\s+/g, " ").trim();
@@ -3335,6 +3340,37 @@ function scanRange(raw, from, to, line, out) {
     i = closeAt2 + hit.close.length;
   }
 }
+function scanUnderlines(raw, from, to, line, out) {
+  let i = from;
+  while (i < to) {
+    if (raw[i] === "`") {
+      const end = raw.indexOf("`", i + 1);
+      i = end < 0 || end >= to ? i + 1 : end + 1;
+      continue;
+    }
+    if (!raw.startsWith("<u>", i)) {
+      i++;
+      continue;
+    }
+    const innerFrom = i + 3;
+    const closeAt2 = raw.indexOf("</u>", innerFrom);
+    if (closeAt2 < 0 || closeAt2 + 4 > to) {
+      i = innerFrom;
+      continue;
+    }
+    const text = stripInlineMarks(raw.slice(innerFrom, closeAt2));
+    if (text) {
+      out.push({
+        kind: "underline",
+        text,
+        open: [i, innerFrom],
+        close: [closeAt2, closeAt2 + 4],
+        line
+      });
+    }
+    i = closeAt2 + 4;
+  }
+}
 function scanFormats(raw) {
   var _a, _b;
   const out = [];
@@ -3356,7 +3392,11 @@ function scanFormats(raw) {
       off += line.length + 1;
       continue;
     }
-    scanRange(raw, off, off + line.length, n, out);
+    const lineOut = [];
+    scanUnderlines(raw, off, off + line.length, n, lineOut);
+    scanRange(raw, off, off + line.length, n, lineOut);
+    lineOut.sort((a, b) => a.open[0] - b.open[0]);
+    for (const s of lineOut) out.push(s);
     off += line.length + 1;
   }
   return out;
@@ -3384,7 +3424,7 @@ function wrapSelection(raw, selected, kind, anchorRatio = 0) {
     const text = raw.slice(0, start - mark.open.length) + raw.slice(start, end) + raw.slice(end + mark.close.length);
     return { ok: true, text, removed: true, start, end, matches: positions.length };
   }
-  const balanced = balanceRange(raw, start, end);
+  const balanced = balanceRange(raw, start, end, scanFormats(raw));
   return {
     ok: true,
     text: raw.slice(0, balanced.start) + wrapSlice(stripMarker(raw.slice(balanced.start, balanced.end), mark), mark) + raw.slice(balanced.end),
@@ -7848,6 +7888,14 @@ var CHANGELOG_1_1_0 = `## [1.1.0] - 2026-11-27
 - \u8DEF\u5F84\u8F93\u5165\u6846\u7684\u81EA\u52A8\u8865\u5168\u5217\u8868\u5728\u6D6E\u5C42\u5173\u6389\u540E\u4ECD\u7559\u5728\u9875\u9762\u4E0A\uFF0C\u5DF2\u6E05\u7406\u3002
 - \u624B\u673A\u6A2A\u5C4F\u3001\u7A97\u53E3\u5F88\u77EE\u65F6\u6D6E\u5C42\u4E0D\u518D\u8D85\u51FA\u5C4F\u5E55\u3002
 `;
+var CHANGELOG_1_1_10 = `## [1.1.10] - 2026-12-05
+
+\u4FEE\u4E00\u5904\u6807\u8BB0\u53E0\u7528\u7684\u5C0F\u6BDB\u75C5\u3002
+
+### \u4FEE\u590D
+- **\u76F8\u90BB\u4E24\u53E5\u5206\u522B\u52A0\u6807\u8BB0\u4E0D\u518D\u4E32\u4F4D**\uFF1A\u4E0A\u4E00\u53E5\u5DF2\u7ECF\u52A0\u4E86\u9AD8\u4EAE\uFF0C\u63A5\u7740\u7ED9\u4E0B\u4E00\u53E5\u52A0\u4E0B\u5212\u7EBF\u65F6\uFF0C\u4E0B\u5212\u7EBF\u7684\u5F00\u5934\u4F1A\u8DD1\u5230\u4E0A\u4E00\u53E5\u9AD8\u4EAE\u7684\u6536\u5C3E\u7B26\u524D\u9762\uFF0C\u6B63\u6587\u91CC\u8FD8\u591A\u51FA\u4E00\u4E2A\u300C==\u300D\u7B26\u53F7\u3002\u73B0\u5728\u4F1A\u8001\u8001\u5B9E\u5B9E\u63A5\u5728\u540E\u9762\u3002
+- **\u6807\u8BB0\u6E05\u5355\u4E0D\u518D\u6F0F\u4E0B\u5212\u7EBF**\uFF1A\u63A5\u7740\u4E0A\u4E00\u5904\uFF0C\u8FD9\u79CD\u770B\u8D77\u6765\u53EA\u6709\u9AD8\u4EAE\u7684\u53E5\u5B50\uFF0C\u5176\u5B9E\u8FD8\u5E26\u7740\u4E00\u6761\u4E0B\u5212\u7EBF\u3002\u4FA7\u680F\u6807\u8BB0\u9875\u73B0\u5728\u4E5F\u80FD\u5217\u51FA\u6765\uFF0C\u8DDF\u9605\u8BFB\u5668\u76EE\u5F55\u91CC\u7684\u6570\u91CF\u5BF9\u5F97\u4E0A\u3002
+`;
 var CHANGELOG_1_1_9 = `## [1.1.9] - 2026-12-05
 
 \u8FD9\u4E00\u7248\u628A\u300C\u6807\u8BB0\u300D\u505A\u6210\u4E86\u80FD\u7BA1\u8D77\u6765\u7684\u4E1C\u897F\uFF1A\u54EA\u53E5\u52A0\u4E86\u9AD8\u4EAE\uFF0C\u90FD\u80FD\u7FFB\u51FA\u6765\u3001\u8DF3\u8FC7\u53BB\u3001\u6279\u91CF\u64A4\u6389\u3002
@@ -7970,6 +8018,7 @@ var CHANGELOG_1_1_1 = `## [1.1.1] - 2026-11-28
 - \u62D6\u52A8\u53F3\u4FA7\u6EDA\u52A8\u6761\u65F6\u4E0D\u518D\u8BEF\u89E6\u53D1\u7EB2\u76EE\u3002
 `;
 var CHANGELOG_CONTENT = {
+  "1.1.10": CHANGELOG_1_1_10,
   "1.1.9": CHANGELOG_1_1_9,
   "1.1.8": CHANGELOG_1_1_8,
   "1.1.7": CHANGELOG_1_1_7,

@@ -1785,6 +1785,21 @@ async function testSidebarMarks() {
   check("行内代码里的记号不算标记", scanFormats("正文 `==不是标记==` 尾巴").length === 0);
   check("空标记不占一行", scanFormats("****").length === 0);
 
+  // `<u>==甲</u>`：高亮只开不闭，`==` 的配对会跨过 <u> 把下划线整段吞掉。
+  // 阅读视图按渲染后的 DOM 收，HTML 容错让人看得见，侧栏要是漏了就两边对不上。
+  const mixed = scanFormats("前文 ==高亮一== 中间。==高亮二。<u>==可惜下划线。</u>\n");
+  check(
+    "高亮没闭合时下划线不丢",
+    mixed.map((s) => s.kind).join("|") === "highlight|highlight|underline",
+    mixed.map((s) => `${s.kind}:${s.text}`).join(" ")
+  );
+  check("下划线文字去掉混在里面的 == 记号", mixed[2]?.text === "可惜下划线。", String(mixed[2]?.text));
+  check("按位置排出原文顺序", mixed.every((s, i) => i === 0 || mixed[i - 1].open[0] <= s.open[0]));
+  check(
+    "行内代码里的 <u> 不算下划线",
+    scanFormats("写法是 `<u>甲</u>` 这样\n").length === 0
+  );
+
   const crlf = "第一行\r\n前文 ==甲== 后文";
   const crlfSpan = scanFormats(crlf)[0];
   check(
@@ -5261,6 +5276,32 @@ async function testSelectionTools() {
     "下划线里的文字加粗，仍落在 <u> 里面",
     underlineCross.ok && underlineCross.text === "前文 <u>**画线**文字</u> 后文",
     underlineCross.text ?? underlineCross.reason
+  );
+
+  // 相邻两句先后加不同格式：选区起点前正好是一段高亮的**结尾**，
+  // 这时往左圈会把 <u> 插到 == 前面，得到 `==甲<u>==，乙</u>` 这种两头都不成立的结构
+  const afterHighlight = wrapSelection("==甲==，乙", "，乙", "underline");
+  check(
+    "上句高亮、下句下划线：<u> 落在 == 之后",
+    afterHighlight.ok && afterHighlight.text === "==甲==<u>，乙</u>",
+    afterHighlight.text ?? afterHighlight.reason
+  );
+  const tailThenNext = wrapSelection(
+    "==用某种工作来代替神的教会，但是==，我们知道，神的目的。",
+    "，我们知道，神的目的。",
+    "underline"
+  );
+  check(
+    "真实句子：闭合 == 不被圈进 <u>",
+    tailThenNext.ok && tailThenNext.text === "==用某种工作来代替神的教会，但是==<u>，我们知道，神的目的。</u>",
+    tailThenNext.text ?? tailThenNext.reason
+  );
+  // 反过来：选区起点前是别人的「开」标记，就该整对圈进来，别切在标记中间
+  const openBefore = wrapSelection("==甲==乙", "甲乙", "underline");
+  check(
+    "选区横跨高亮开头：整对圈进来",
+    openBefore.ok && openBefore.text === "<u>==甲==乙</u>",
+    openBefore.text ?? openBefore.reason
   );
 
   // ---- 阅读器里的工具条：选中正文 → 浮出 → 复制 / 加粗写回原文

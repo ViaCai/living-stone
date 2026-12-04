@@ -250,14 +250,29 @@ const MARK_RUN_HEAD_RE = /^(\*{2,}|~{2,}|={2,}|_{2,})/;
  * 把范围向外扩到「标记完整」的位置。
  * 选中的文字若正好横跨半截 `**爱**`，直接包标记会得到 `**神就是**爱**` 这种断开的结果；
  * 把首尾紧邻的标记一起圈进来（`**神就是**爱**`）才是成对的。
+ *
+ * 但只有「左边是开标记、右边是闭标记」才该圈：选区起点前正好是一段标记的**结尾**
+ * （`==甲==` 后面接着选下一句）时也往左圈，就会把 `<u>` 插到 `==` 前面，
+ * 得到 `==甲<u>==，下一句</u>` 这种两头都不成立的坏结构——正文里还会多出一个 `==` 字面量。
  */
-function balanceRange(raw: string, start: number, end: number): { start: number; end: number } {
+function balanceRange(
+  raw: string,
+  start: number,
+  end: number,
+  spans: FormatSpan[]
+): { start: number; end: number } {
   let s = start;
   let e = end;
   const before = MARK_RUN_TAIL_RE.exec(raw.slice(0, s));
-  if (before) s -= before[1].length;
+  if (before) {
+    const at = s - before[1].length;
+    if (spans.some((sp) => sp.open[0] === at && sp.open[1] === s)) s = at;
+  }
   const after = MARK_RUN_HEAD_RE.exec(raw.slice(e));
-  if (after) e += after[1].length;
+  if (after) {
+    const len = after[1].length;
+    if (spans.some((sp) => sp.close[0] === e && sp.close[1] === e + len)) e += len;
+  }
   return { start: s, end: e };
 }
 
@@ -363,12 +378,11 @@ export function removeFormatAt(
   line: number;
 }
 
-/** 扫的时候只认这四种，顺序无所谓（各自的开标记互不为前缀） */
+/** 扫的时候只认这三种，顺序无所谓（各自的开标记互不为前缀）。下划线单独扫，见 scanUnderlines */
 const SCAN_TOKENS: Array<{ open: string; close: string; kind: FormatKind }> = [
   { open: "==", close: "==", kind: "highlight" },
   { open: "~~", close: "~~", kind: "strike" },
   { open: "**", close: "**", kind: "bold" },
-  { open: "<u>", close: "</u>", kind: "underline" },
 ];
 
 /** 显示用的纯文字：把内层标记一并去掉 */
@@ -430,6 +444,47 @@ function scanRange(
 }
 
 /**
+ * 下划线单独扫一遍。
+ *
+ * `<u>` 是 HTML 标签，优先级本来就高于 `==` / `**` 这些行内标记。原文里要是出现
+ * `<u>==甲</u>`（`==` 只开了没闭）这种混排，`==` 的配对会一路跨过 `<u>` 把整段吞进高亮，
+ * 剩下的 `</u>` 就再也找不到开标记——下划线整段消失，而阅读视图（按渲染后的 DOM 收）
+ * 因为有 HTML 容错反而看得见，两边就对不上了。
+ */
+function scanUnderlines(raw: string, from: number, to: number, line: number, out: FormatSpan[]): void {
+  let i = from;
+  while (i < to) {
+    // 行内代码里的 `<u>` 是字面量
+    if (raw[i] === "`") {
+      const end = raw.indexOf("`", i + 1);
+      i = end < 0 || end >= to ? i + 1 : end + 1;
+      continue;
+    }
+    if (!raw.startsWith("<u>", i)) {
+      i++;
+      continue;
+    }
+    const innerFrom = i + 3;
+    const closeAt = raw.indexOf("</u>", innerFrom);
+    if (closeAt < 0 || closeAt + 4 > to) {
+      i = innerFrom;
+      continue;
+    }
+    const text = stripInlineMarks(raw.slice(innerFrom, closeAt));
+    if (text) {
+      out.push({
+        kind: "underline",
+        text,
+        open: [i, innerFrom],
+        close: [closeAt, closeAt + 4],
+        line,
+      });
+    }
+    i = closeAt + 4;
+  }
+}
+
+/**
  * 扫一篇原文里的全部标记（高亮 / 加粗 / 删除线 / 下划线）。
  * 只做行内匹配，不追求解析器完备：代码块整段跳过，行内代码也跳过。
  */
@@ -455,7 +510,12 @@ export function scanFormats(raw: string): FormatSpan[] {
       off += line.length + 1;
       continue;
     }
-    scanRange(raw, off, off + line.length, n, out);
+    // 一行里两种扫法各自收集，再按出现位置排好——列表要按原文顺序列
+    const lineOut: FormatSpan[] = [];
+    scanUnderlines(raw, off, off + line.length, n, lineOut);
+    scanRange(raw, off, off + line.length, n, lineOut);
+    lineOut.sort((a, b) => a.open[0] - b.open[0]);
+    for (const s of lineOut) out.push(s);
     off += line.length + 1;
   }
   return out;
@@ -508,7 +568,7 @@ export function wrapSelection(
   }
 
   // 把首尾紧邻的标记圈进来，再清掉同类内层标记（`**甲**乙**` 这种嵌套本来就没意义）
-  const balanced = balanceRange(raw, start, end);
+  const balanced = balanceRange(raw, start, end, scanFormats(raw));
   return {
     ok: true,
     text:
