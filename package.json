@@ -1,6 +1,6 @@
 {
   "name": "living-stone",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "Living Stone - 书库阅读与检索",
   "main": "main.js",
   "scripts": {

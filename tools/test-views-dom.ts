@@ -1039,6 +1039,58 @@ async function testRevealFirstClick() {
   scroller.remove();
 }
 
+// ============================================================ 1b-3f. 首次启动：文件列表视图还在占位，晚一步才建好
+async function testRevealExplorerAppearsLater() {
+  const path = "书库/分类/甲.md";
+  const { plugin } = mkIgnorePlugin([path]);
+  plugin.app.vault.getAbstractFileByPath = (p: string) => (p === path ? { path } : null);
+
+  const scroller = document.createElement("div");
+  scroller.style.overflowY = "auto";
+  Object.defineProperty(scroller, "clientHeight", { value: 300, configurable: true });
+  scroller.getBoundingClientRect = () =>
+    ({ top: 0, bottom: 300, left: 0, right: 100, height: 300, width: 100 } as DOMRect);
+  document.body.appendChild(scroller);
+  const inner = document.createElement("div");
+  inner.style.minHeight = "4000px";
+  scroller.appendChild(inner);
+  const fileEl = document.createElement("div");
+  fileEl.getBoundingClientRect = () => {
+    const top = 1800 - scroller.scrollTop;
+    return { top, bottom: top + 22, left: 0, right: 100, height: 22, width: 100 } as DOMRect;
+  };
+  inner.appendChild(fileEl);
+
+  // 刚启动时这个 leaf 的 view 还是占位对象：没有 fileItems，也没有行元素
+  const leaf: any = { view: {}, containerEl: scroller };
+  plugin.app.workspace.getLeavesOfType = (type: string) =>
+    type === "file-explorer" ? [leaf] : [];
+
+  const view: any = new LibrarySidebarView({ app: plugin.app } as any, plugin);
+  document.body.appendChild(view.contentEl);
+  (view as any).revealInFiles(path, "甲");
+  check("文件列表还没建好时先不标亮", !fileEl.classList.contains("ls-reveal-flash"));
+
+  // 侧栏真正切过去、视图建起来了：leaf.view 被替换成真正的文件列表
+  await new Promise((r) => setTimeout(r, 100));
+  leaf.view = {
+    fileItems: { [path]: { selfEl: fileEl, parent: null } },
+    containerEl: scroller,
+    revealInFolder: () => {},
+  };
+
+  await new Promise((r) => setTimeout(r, 200));
+  check(
+    "文件列表晚一步建好时，第一次点击也能定位并标亮",
+    fileEl.classList.contains("ls-reveal-flash"),
+    fileEl.className
+  );
+  check("…并且滚到目标位置", scroller.scrollTop === 1661, String(scroller.scrollTop));
+
+  view.contentEl.remove();
+  scroller.remove();
+}
+
 // ============================================================ 1b-4. 书库路径输入自动补全
 async function testPathAutocomplete() {
   const paths = [
@@ -4653,9 +4705,10 @@ async function testReadingNowShelf() {
 // ============================================================ 4c-2. 文件夹整夹算一本 + 书库内定位
 async function testFolderAsBookInShelf() {
   // 放够多的章节，目标才会落在首屏之外，验证真的滚动了
-  const paths = Array.from({ length: 10 }, (_, i) => `书库/大部头/${String(i + 1).padStart(2, "0")}.md`).concat([
-    "书库/其他.md",
-  ]);
+  const paths = Array.from({ length: 10 }, (_, i) => `书库/大部头/${String(i + 1).padStart(2, "0")}.md`)
+    // 第二个分类留着当展开/折叠的锚点：折了它，列表仍有足够长的行
+    .concat(Array.from({ length: 10 }, (_, i) => `书库/小部头/${String(i + 1).padStart(2, "0")}.md`))
+    .concat(["书库/其他.md"]);
   const folderPath = "书库/大部头";
   const ui = mkIgnorePlugin(paths, {}, [folderPath]);
   ui.app.vault.getAbstractFileByPath = (p: string) =>
@@ -4715,6 +4768,42 @@ async function testFolderAsBookInShelf() {
     "滚动重画换了行元素之后依然标亮目标行",
     !!dirRow2 && dirRow2 !== dirRow && dirRow2.classList.contains("ls-reveal-flash"),
     dirRow2 ? dirRow2.className : "目标行没渲染出来"
+  );
+
+  // 展开/折叠不该让列表弹回顶部：撑出总高度的占位层要跟着行数走，被点的那一行钉在原处
+  view.expandAll();
+  view.render();
+  const tree3 = view.contentEl.querySelector(".lsb-tree") as any;
+  const spacer3 = () => view.contentEl.querySelector(".lsb-virtual-spacer") as any;
+  const totalRows = () => Number(spacer3()?.getAttribute("data-total-rows"));
+  const heightOf = () => parseFloat(spacer3()?.style.height || "0");
+  const rowsExpanded = totalRows();
+  const beforeHeight = heightOf();
+  tree3.scrollTop = 400;
+  const dirRowByName = (name: string) =>
+    (Array.from(view.contentEl.querySelectorAll('.lsb-dir[data-row="dir"]')) as any[]).find(
+      (r) => (r.querySelector(".lsb-dir-name")?.textContent || "") === name
+    );
+
+  const folderRow = dirRowByName("小部头");
+  folderRow.click();
+  check(
+    "折叠文件夹时列表不弹回顶部（被点的行停在原处）",
+    tree3.scrollTop === 400,
+    `${tree3.scrollTop} / 行 ${folderRow.getAttribute("data-row-index")}`
+  );
+  check(
+    "折叠后占位层高度跟着行数收短",
+    totalRows() < rowsExpanded && heightOf() === totalRows() * 38 && heightOf() < beforeHeight,
+    `${totalRows()} 行 / ${heightOf()}px（原来 ${rowsExpanded} 行 / ${beforeHeight}px）`
+  );
+
+  dirRowByName("小部头").click();
+  check("展开文件夹时列表也不弹回顶部", tree3.scrollTop === 400, String(tree3.scrollTop));
+  check(
+    "展开后占位层高度长回来",
+    totalRows() === rowsExpanded && heightOf() === totalRows() * 38,
+    `${totalRows()} 行 / ${heightOf()}px`
   );
 
   view.contentEl.remove();
@@ -5388,6 +5477,7 @@ function testMobileBottomInset() {
   testRevealScrollAndFolder();
   await testRevealConsecutive();
   await testRevealFirstClick();
+  await testRevealExplorerAppearsLater();
   await testPathAutocomplete();
   await testMultiBookOpening();
   testChineseOrderSort();

@@ -132,6 +132,8 @@ export class LibrarySidebarView extends ItemView {
   /** 当前可见树的展平行；DOM 里只保留落在视口附近的一小段 */
   private flatRows: FlatRow[] = [];
   private treeWindowEl: HTMLElement | null = null;
+  /** 撑出总滚动高度的占位层；展开/折叠后要跟着行数改高度 */
+  private spacerEl: HTMLElement | null = null;
   private ignoredEl: HTMLElement | null = null;
   private treeScrollRaf = 0;
   /** 行元素 → 行数据，事件委托时按它找到对应的书/目录 */
@@ -986,10 +988,19 @@ export class LibrarySidebarView extends ItemView {
 
   /** 新 DOM 建好后把位置放回去；元素不存在（如搜索页）就跳过 */
   private restoreScroll() {
-    if (this.treeEl && this.scrollMemo.tree) {
-      this.treeEl.scrollTop = this.scrollMemo.tree;
+    const wanted = this.scrollMemo.tree;
+    if (this.treeEl && wanted) {
+      this.treeEl.scrollTop = wanted;
       // 窗口是按 scrollTop 算出来的，恢复位置后要重画一次
       this.renderTreeWindow();
+      // 侧栏刚挂上、还没量出高度时，赋 scrollTop 会被浏览器夹到 0，下一帧再放一次
+      const tree = this.treeEl;
+      window.requestAnimationFrame(() => {
+        if (tree !== this.treeEl) return; // 又重绘过，交给新一轮
+        if (tree.scrollTop > 1) return; // 已经落位，或用户自己滚走了
+        tree.scrollTop = wanted;
+        this.renderTreeWindow();
+      });
     }
     const rail = this.bodyEl?.querySelector<HTMLElement>(".lsb-now-rail");
     if (rail && this.scrollMemo.rail) rail.scrollLeft = this.scrollMemo.rail;
@@ -1249,12 +1260,45 @@ export class LibrarySidebarView extends ItemView {
     window.setTimeout(() => row.removeClass("is-open"), 600);
   }
 
-  private toggleFlatKey(key: string) {
+  /**
+   * 展开 / 折叠一行：把被点的那一行钉在原来的位置。
+   * 子行增减会改变整棵树的长度，浏览器会按新高度重算滚动范围，
+   * 只重画窗口不锁锚点的话，列表会自己跳（常见是跳回最上面）。
+   */
+  private toggleFlatKey(key: string, rowEl?: HTMLElement | null) {
+    const tree = this.treeEl;
+    // 行顶相对视口顶的距离：换完子行后用它把这一行放回原处
+    const index = Number(rowEl?.getAttribute("data-row-index"));
+    const offset = tree && Number.isFinite(index) ? index * ROW_H - tree.scrollTop : 0;
+
     if (this.expanded.has(key)) this.expanded.delete(key);
     else this.expanded.add(key);
     void this.persistExpanded();
     this.flatRows = this.flattenTreeRows();
+    // 总高度跟着行数走，否则滚动范围还停在展开前的长度
+    this.syncTreeHeight();
+
+    if (tree) {
+      const next = Number.isFinite(index) ? this.indexOfKey(key) : -1;
+      if (next >= 0) tree.scrollTop = Math.max(0, next * ROW_H - offset);
+      this.scrollMemo.tree = tree.scrollTop;
+    }
     this.renderTreeWindow();
+  }
+
+  /** 行在展平后列表里的位置；被折叠的父行自己还在，所以总能找到 */
+  private indexOfKey(key: string): number {
+    return this.flatRows.findIndex((r) =>
+      r.kind === "lib" ? r.group.key === key : r.kind === "book" ? false : r.node.rel === key
+    );
+  }
+
+  /** 占位层的高度 = 总行数 × 行高；展开/折叠后必须同步，否则滚动条长度是假的 */
+  private syncTreeHeight() {
+    const spacer = this.spacerEl;
+    if (!spacer) return;
+    spacer.style.height = this.flatRows.length * ROW_H + "px";
+    spacer.setAttr("data-total-rows", String(this.flatRows.length));
   }
 
   /** 滚动 + 点击全部委托在容器上；虚拟行随滚随建，不保留旧监听器 */
@@ -1369,13 +1413,13 @@ export class LibrarySidebarView extends ItemView {
       const libRow = t.closest<HTMLElement>('.lsb-lib[data-row="lib"]');
       if (libRow) {
         const data = this.rowData.get(libRow);
-        if (data && data.kind === "lib") this.toggleFlatKey(data.group.key);
+        if (data && data.kind === "lib") this.toggleFlatKey(data.group.key, libRow);
         return;
       }
       const dirRow = t.closest<HTMLElement>('.lsb-dir[data-row="dir"]');
       if (dirRow) {
         const data = this.rowData.get(dirRow);
-        if (data && data.kind === "dir") this.toggleFlatKey(data.node.rel);
+        if (data && data.kind === "dir") this.toggleFlatKey(data.node.rel, dirRow);
       }
     });
   }
@@ -1387,6 +1431,7 @@ export class LibrarySidebarView extends ItemView {
     this.ignoredEl?.empty();
     this.flatRows = [];
     this.treeWindowEl = null;
+    this.spacerEl = null;
 
     // 还没配置任何书库：跟「有书库但里面没文档」是两回事，别让人以为是路径写错
     if (!(this.plugin.settings.dataRoots ?? []).length) {
@@ -1430,10 +1475,10 @@ export class LibrarySidebarView extends ItemView {
     }
     this.flatRows = this.flattenTreeRows();
     const spacer = box.createDiv({ cls: "lsb-virtual-spacer" });
-    spacer.style.height = this.flatRows.length * ROW_H + "px";
-    spacer.setAttr("data-total-rows", String(this.flatRows.length));
+    this.spacerEl = spacer;
     this.treeWindowEl = spacer.createDiv({ cls: "lsb-window" });
     box.setAttr("data-row-height", String(ROW_H));
+    this.syncTreeHeight();
     this.renderTreeWindow();
     if (this.ignoredEl) this.renderIgnored(this.ignoredEl);
   }
@@ -1909,53 +1954,83 @@ export class LibrarySidebarView extends ItemView {
       !!leaf.containerEl?.isConnected && window.getComputedStyle(leaf.containerEl).display !== "none";
     const ordered = leaves.slice().sort((a, b) => Number(visible(b)) - Number(visible(a)));
     for (const leaf of ordered) {
-      const explorer = leaf?.view;
-      if (!explorer) continue;
+      // 视图可能还是占位（首次启动还没渲染），也要先把侧栏切过去，
+      // 真正的文件列表会在切换后建起来，由 revealInExplorer 的重试接着做。
+      if (!leaf) continue;
       ws.revealLeaf?.(leaf);
-      // 文件列表是虚拟滚动条目：第一次展开时 fileItems / selfEl 往往晚几帧才出现，
-      // 而且会被新行元素替换。每次重试都重新取，不能抱着第一次拿到的旧对象不放。
-      const findItem = () => explorer.fileItems?.[path] ?? null;
-      const item = findItem();
-      if (typeof explorer.revealInFolder === "function") explorer.revealInFolder(file);
-      if (item) {
-        try {
-          explorer.tree?.setFocusedItem?.(item, true);
-        } catch (e) {
-          console.warn("[Living Stone] 文件列表聚焦失败", path, e);
-        }
-      }
-      const tryCenter = () => {
-        if (token !== this.revealToken) return;
-        const current = findItem();
-        if (!current) return;
-        let p = current.parent;
-        while (p) {
-          p.setCollapsed?.(false);
-          const parentEl = p.selfEl;
-          if (parentEl && parentEl !== current.selfEl) this.markRevealed(parentEl, false);
-          p = p.parent;
-        }
-        const el = current.selfEl ?? null;
-        // 侧栏刚打开时容器可能还是 0 高，也要在每次重试里重新找可滚容器
-        const container = this.explorerScroller(explorer, el ?? undefined);
-        // 目标还没被虚拟列表渲染出来时也要先滚，否则永远等不到它出现
-        if (el) this.scrollRevealItem(el, container, explorer.fileItems, current);
-        if (!el || !el.isConnected || !activeDocument.body.contains(el)) return;
-        this.markRevealed(el, true);
-      };
-      // 展开父目录后，虚拟列表往往晚几帧才把目标渲染出来，反复校准到居中
-      tryCenter();
-      window.requestAnimationFrame(() => {
-        tryCenter();
-        window.requestAnimationFrame(() => tryCenter());
-      });
-      window.setTimeout(tryCenter, 80);
-      window.setTimeout(tryCenter, 220);
-      window.setTimeout(tryCenter, 500);
+      // 刚启动、还没切到文件列表时，这个视图可能只是占位：fileItems 与行元素都要等
+      // 侧栏真正渲染出来才有。所以重试里每次重新读 leaf.view，别抱着首次拿到的对象。
+      this.revealInExplorer(leaf, path, file, token);
       new Notice(`已在文件列表定位：${label}`);
       return;
     }
     new Notice("没有找到文件列表，请先打开左侧文件列表再定位");
+  }
+
+  /**
+   * 在（可能还没渲染完的）文件列表里定位。
+   * 首次打开 Obsidian 时，文件列表视图是在 revealLeaf 之后才真正建起来的：
+   * 这时候 fileItems 是空的、行元素还不存在，只在当下做一次定位会什么都没发生，
+   * 用户得再点一次。这里按时间表反复尝试，直到目标行真的被渲染出来并标亮。
+   */
+  private revealInExplorer(
+    leaf: { view?: FileExplorerLike; containerEl?: HTMLElement },
+    path: string,
+    file: VaultFileLike,
+    token: number
+  ) {
+    // 行元素会被虚拟列表换掉：换了一行就重新贴一次高亮，别停在旧元素上
+    let markedEl: HTMLElement | null = null;
+    // 文件列表自己的 revealInFolder 只在开头几次调用：它能正确处理折叠层级，
+    // 但反复调用会跟我们的居中滚动互相拉扯
+    let reveals = 0;
+    const attempt = () => {
+      if (token !== this.revealToken) return;
+      // 视图可能刚被替换成真正的文件列表，每轮都重新取
+      const explorer = leaf?.view;
+      if (!explorer) return;
+      const known = explorer.fileItems?.[path] ?? null;
+      const knownEl = known?.selfEl ?? null;
+      if (known && knownEl && knownEl === markedEl && knownEl.isConnected) return;
+      if (reveals < 3) {
+        reveals++;
+        // 树还没建好时这条也是唯一能做的一步：先让核心插件把路径带进视野
+        try {
+          explorer.revealInFolder?.(file);
+        } catch {
+          /* 视图还没就绪，下一轮再来 */
+        }
+      }
+      // revealInFolder 可能刚刚才把条目补进 fileItems，这里要重新取
+      const item = explorer.fileItems?.[path] ?? null;
+      if (!item) return;
+      try {
+        explorer.tree?.setFocusedItem?.(item, true);
+      } catch (e) {
+        console.warn("[Living Stone] 文件列表聚焦失败", path, e);
+      }
+      let p = item.parent;
+      while (p) {
+        p.setCollapsed?.(false);
+        const parentEl = p.selfEl;
+        if (parentEl && parentEl !== item.selfEl) this.markRevealed(parentEl, false);
+        p = p.parent;
+      }
+      const el = item.selfEl ?? null;
+      // 侧栏刚打开时容器可能还是 0 高，也要在每次重试里重新找可滚容器
+      const container = this.explorerScroller(explorer, el ?? undefined);
+      // 目标还没被虚拟列表渲染出来时也要先滚，否则永远等不到它出现
+      if (el) this.scrollRevealItem(el, container, explorer.fileItems, item);
+      if (!el || !el.isConnected || !activeDocument.body.contains(el)) return;
+      if (el === markedEl) return;
+      markedEl = el;
+      this.markRevealed(el, true);
+    };
+    // 立刻试一次，之后覆盖「侧栏刚切过去 → 视图建好 → 虚拟列表渲染出目标」这段过程
+    attempt();
+    for (const delay of [40, 90, 160, 260, 400, 650, 1000, 1500]) {
+      window.setTimeout(attempt, delay);
+    }
   }
 
   private confirmDelete(title: string, message: string, confirmText: string): Promise<boolean> {
