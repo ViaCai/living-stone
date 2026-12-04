@@ -6,6 +6,19 @@ const NAV_RE = new RegExp(
   "^\\s*(?:(?:" + NAV_VOCAB.join("|") + ")\\|?[\\s\\u3000]*)+$"
 );
 
+/**
+ * 这一行是不是真的「导航行」。
+ *
+ * 只有整行都是导航词还不够：很多书的正文里就孤零零一行「回目录」（作者本想做成
+ * 链接，仓库里却是纯文本），按导航删掉就等于吞掉了原文——原生视图里它明明在。
+ * 所以再加一条：至少两个词（「上一篇 回目录 下一篇」），或带链接语法。
+ */
+function isNavLine(trimmed: string): boolean {
+  if (!NAV_RE.test(trimmed)) return false;
+  if (/\[\[[^\]]*\]\]|\[[^\]]*\]\([^)]*\)/.test(trimmed)) return true;
+  return trimmed.split(/[|\s\u3000]+/).filter(Boolean).length >= 2;
+}
+
 const WIKI_EMBED_RE = /^\s*!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]\s*$/;
 const MD_EMBED_RE = /^\s*!\[[^\]]*\]\(([^)]+)\)\s*$/;
 /**
@@ -82,10 +95,23 @@ export interface Prepared {
   verseStyle: boolean;
 }
 
+/** 章节/卷级标题行：只有它们才值得去掉尾随的「书名：…」噪声 */
+const TITLE_PREFIX_RE =
+  /^(?:第\s*[一二三四五六七八九十百千零〇\d]+\s*(?:部分|部|章|篇|讲|课|节)|卷\s*[一二三四五六七八九十百千零〇\d]+|第\s*[一二三四五六七八九十百千零〇\d]+\s*卷)/;
+
 function stripTrailingBookName(line: string): string {
   // 「第一章 灵与魂与身子书名：属灵人（上册）」这类尾随书名噪声，只对短行处理
   if (line.length > 60) return line;
-  return line.replace(/书名[:：][^。]*$/, "").replace(/[\s\u3000]+$/, "");
+  const m = /书名[:：]([^。]*)$/.exec(line);
+  if (!m) return line;
+  const head = line.slice(0, m.index);
+  // 只认「第X章 / 第X篇 / 卷X」这种标题行。其它行（「序书名：…」「引言书名：…」）
+  // 在原生视图里本来就是完整一行，删掉半截等于改原文。
+  if (!TITLE_PREFIX_RE.test(head.trim())) return line;
+  const kept = head.replace(/[\s\u3000]+$/, "");
+  // 去掉后只剩一两个字（「序」）的，留着更忠实
+  if (kept.length < 4) return line;
+  return kept;
 }
 
 export function prepare(raw: string, opts: PrepareOptions = {}): Prepared {
@@ -103,7 +129,7 @@ export function prepare(raw: string, opts: PrepareOptions = {}): Prepared {
       continue;
     }
 
-    if (NAV_RE.test(trimmed)) continue;
+    if (isNavLine(trimmed)) continue;
 
     const wiki = WIKI_EMBED_RE.exec(trimmed);
     if (wiki) {
@@ -259,4 +285,4 @@ export function prepare(raw: string, opts: PrepareOptions = {}): Prepared {
   return { text, toc, chars, verseStyle: verseLines > 20 };
 }
 
-export { VERSE_RE, HEADING_RE, NAV_RE, CHAPTER_RE, VOLUME_RE, TOC_SECTION_RE };
+export { VERSE_RE, HEADING_RE, NAV_RE, CHAPTER_RE, VOLUME_RE, TOC_SECTION_RE, isNavLine };

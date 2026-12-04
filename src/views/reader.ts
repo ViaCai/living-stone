@@ -2,7 +2,15 @@ import { ItemView, WorkspaceLeaf, MarkdownRenderer, ViewStateResult, TFile, Noti
 import { setPluginIcon } from "../icons";
 import { BookMeta, DEFAULT_SETTINGS, TYPO_DEFAULTS, TocEntry, TypographyField } from "../types";
 import { prepare, Prepared, VERSE_RE } from "../markdown";
-import { FORMAT_LABEL, wrapSelection, type FormatKind } from "../annotate";
+import {
+  FORMAT_LABEL,
+  decodeMarkTarget,
+  noteKinds,
+  removeFormatAt,
+  wrapSelection,
+  type FormatKind,
+  type MarkTarget,
+} from "../annotate";
 import { dlog, describeEl } from "../debug";
 import { parseTerms } from "../search";
 import { attachClearButton } from "../ui";
@@ -15,14 +23,29 @@ export const VIEW_TYPE_READER = "living-stone-reader";
 /** 单篇内最多高亮多少处，防止常见字把 DOM 撑爆 */
 const MAX_MARKS = 500;
 
-/** 视图 state 是外部给的对象，只挑出我们认识的三个字段 */
-function readViewState(raw: unknown): { path?: string; query?: string; context?: string } {
+/** 目录面板里的第一篇文档标记（高亮 / 加粗 / 删除线 / 下划线） */
+interface DocNote {
+  kind: FormatKind;
+  text: string;
+  el: HTMLElement;
+  /** 在正文里的相对高度：同一段文字出现多次时用来定位到最近的一处 */
+  ratio: number;
+}
+
+/** 视图 state 是外部给的对象，只挑出我们认识的几个字段 */
+function readViewState(raw: unknown): {
+  path?: string;
+  query?: string;
+  context?: string;
+  mark?: string;
+} {
   if (!raw || typeof raw !== "object") return {};
-  const s = raw as { path?: unknown; query?: unknown; context?: unknown };
+  const s = raw as { path?: unknown; query?: unknown; context?: unknown; mark?: unknown };
   return {
     path: typeof s.path === "string" ? s.path : undefined,
     query: typeof s.query === "string" ? s.query : undefined,
     context: typeof s.context === "string" ? s.context : undefined,
+    mark: typeof s.mark === "string" ? s.mark : undefined,
   };
 }
 
@@ -43,6 +66,14 @@ export class ReaderView extends ItemView {
 
   private tocVisible: boolean;
   private activeTocId = "";
+  /** 目录面板当前显示哪一页：标题纲目 / 本篇标记管理 */
+  private tocTab: "toc" | "notes" = "toc";
+  /** 本篇正文里现有的标记（每次重画目录时重新收集） */
+  private noteItems: DocNote[] = [];
+  /** 标记页里勾选中的下标 */
+  private notePicked = new Set<number>();
+  private noteBoxes: HTMLInputElement[] = [];
+  private noteFootEl: HTMLElement | null = null;
   private scrollMemo = new Map<string, number>();
   /** 有检索/跳标题目标时不还原上次位置，否则两处跳转会互相打架 */
   private skipRestore = false;
@@ -69,11 +100,16 @@ export class ReaderView extends ItemView {
   private markIndex = -1;
   private jumpQuery = "";
   private jumpContext = "";
+  /** 从侧栏「标记」页点过来时要落到的那一处标记 */
+  private jumpMark: MarkTarget | null = null;
 
-  // 划词工具条（复制 / 高亮 / 删除线 / 加粗）
+  // 划词工具条（复制 / 高亮 / 删除线 / 下划线 / 加粗）
   private selBarEl: HTMLElement | null = null;
   private selTimer = 0;
   private selBound = false;
+  /** 点到已有格式时弹出的「取消…」小条（与划词工具条分开，两者不会同时出现） */
+  private fmtBarEl: HTMLElement | null = null;
+  private fmtHit: { kind: FormatKind; text: string; ratio: number } | null = null;
   /** 改完正文要恢复的滚动位置：重渲染会换掉整个正文，位置得自己放回去 */
   private pendingScrollTop: number | null = null;
 
@@ -125,6 +161,16 @@ export class ReaderView extends ItemView {
     if (!this.selBound) {
       this.selBound = true;
       this.registerDomEvent(activeDocument, "selectionchange", () => this.scheduleSelectionBar());
+      // 点到别处就把「取消…」小条收掉（捕获阶段，放进正文子面板里的点击也算）
+      this.registerDomEvent(
+        activeDocument,
+        "pointerdown",
+        (evt: PointerEvent) => {
+          const node = evt.target as Node | null;
+          if (this.fmtBarEl && node && !this.fmtBarEl.contains(node)) this.hideFmtBar();
+        },
+        true
+      );
     }
     // open() 可能已经先渲染过（视图晚于取数就绪），此时不要重刷一遍
     if (!this.contentEl.querySelector(".lsr-main")) this.render();
@@ -147,6 +193,7 @@ export class ReaderView extends ItemView {
     window.clearTimeout(this.selTimer);
     this.selTimer = 0;
     this.hideSelBar(true);
+    this.hideFmtBar(true);
     this.contentEl.empty();
   }
 
@@ -216,7 +263,7 @@ export class ReaderView extends ItemView {
     if (s.path) {
       // 视图还没 onOpen 也照样能渲染，所以这里不再等待任何信号
       const book = this.resolveBook(s.path);
-      if (book) await this.openBook(book, { query: s.query, context: s.context });
+      if (book) await this.openBook(book, { query: s.query, context: s.context, mark: s.mark });
       else {
         // 索引还没建好（插件刚启动）时先记下来，onOpen / 索引就绪后再补
         this.pendingState = s;
@@ -240,11 +287,11 @@ export class ReaderView extends ItemView {
     return null;
   }
 
-  private async applyState(s: { path?: string; query?: string; context?: string }) {
+  private async applyState(s: { path?: string; query?: string; context?: string; mark?: string }) {
     if (!s.path) return;
     const book = this.resolveBook(s.path);
     if (!book) return;
-    await this.openBook(book, { query: s.query, context: s.context });
+    await this.openBook(book, { query: s.query, context: s.context, mark: s.mark });
   }
 
   // ---------------------------------------------------------------- 打开
@@ -262,9 +309,20 @@ export class ReaderView extends ItemView {
       dlog(`openBook 收到无效书籍 ${String((book as BookMeta | undefined)?.path)}`);
       return;
     }
-    if (this.currentBook?.path === book.path && this.prepared && !opts.query && !this.loading) {
+    // 同一篇已经开着、只是要跳到某处标记：不重载，直接滚过去
+    if (
+      this.currentBook?.path === book.path &&
+      this.prepared &&
+      !opts.query &&
+      !this.loading &&
+      !opts.mark
+    ) {
       dlog(`openBook 跳过重复打开 ${book.path}`);
       return;
+    }
+    if (this.currentBook?.path === book.path && this.prepared && opts.mark && !this.loading) {
+      this.jumpMark = decodeMarkTarget(opts.mark);
+      if (this.jumpToMarkTarget()) return;
     }
     dlog(
       `openBook 开始 path=${book.path} contentEl=${describeEl(this.contentEl)} connected=${this.contentEl?.isConnected}`
@@ -282,8 +340,12 @@ export class ReaderView extends ItemView {
     this.markIndex = -1;
     this.jumpQuery = opts.query ?? "";
     this.jumpContext = opts.context ?? "";
-    this.skipRestore = !!(opts.query || opts.heading);
+    this.jumpMark = opts.mark ? decodeMarkTarget(opts.mark) : null;
+    this.skipRestore = !!(opts.query || opts.heading || this.jumpMark);
     this.activeTocId = "";
+    // 换了一篇就回到纲目页：标记页留着一个「这篇还没有标记」的空面板反而让人以为出错了
+    this.tocTab = "toc";
+    this.notePicked.clear();
     this.render();
     dlog(`openBook 首帧渲染后 ${describeEl(this.contentEl)}`);
 
@@ -335,6 +397,9 @@ export class ReaderView extends ItemView {
   // ---------------------------------------------------------------- 渲染
 
   private render() {
+    // 重画会换掉整个正文，贴在旧元素上的小条必须先收掉
+    this.hideSelBar();
+    this.hideFmtBar();
     try {
       this.renderInner();
     } catch (e) {
@@ -448,6 +513,8 @@ export class ReaderView extends ItemView {
 
     const body = article.createDiv({ cls: "lsr-body markdown-rendered" });
     this.bodyEl = body;
+    // 点已有格式的文字弹「取消…」：委托在正文上，正文重画后自然失效、不用手动解绑
+    body.addEventListener("click", (evt) => this.onBodyClick(evt));
     const prepared = this.prepared;
     const token = this.loadToken;
 
@@ -465,6 +532,8 @@ export class ReaderView extends ItemView {
           this.jumpQuery = "";
           this.jumpContext = "";
         }
+        // 从侧栏「标记」页点进来：等排版落定再滚到那一处
+        if (this.jumpMark) window.requestAnimationFrame(() => this.jumpToMarkTarget());
       })
       .catch((e) => {
         if (token !== this.loadToken) return;
@@ -893,6 +962,8 @@ export class ReaderView extends ItemView {
       el.dataset.lsrToc = v.id;
     }
 
+    // 重画正文时这段会被再调一次：先摘掉旧的，免得监听越叠越多
+    this.readerEl?.removeEventListener("scroll", this.onScroll);
     this.readerEl?.addEventListener("scroll", this.onScroll, { passive: true });
     // 渲染完再编号：MarkdownRenderer 生成的结构这时才稳定
     this.paintLineNumbers();
@@ -901,24 +972,53 @@ export class ReaderView extends ItemView {
   private renderTocPlaceholder(parent: HTMLElement) {
     parent.empty();
     const head = parent.createDiv({ cls: "lsr-toc-head" });
-    head.createSpan({ text: "目录" });
+    const tab = head.createEl("button", { cls: "lsr-toc-tab is-on", attr: { type: "button" } });
+    tab.createSpan({ cls: "lsr-toc-tab-text", text: "目录" });
     parent.createDiv({ cls: "lsr-toc-empty", text: this.loading ? "载入中…" : "—" });
   }
 
   private renderToc(parent: HTMLElement) {
     this.renderRail();
     parent.empty();
-    const toc = this.tocEntries;
-    const head = parent.createDiv({ cls: "lsr-toc-head" });
-    head.createSpan({ text: "目录" });
-    head.createSpan({ cls: "lsr-toc-n", text: String(toc.length) });
+    this.noteItems = this.collectNotes();
+    // 重画后旧的下标就对不上了，勾选一并清掉
+    this.notePicked.clear();
+    this.renderTocHead(parent);
+    const pane = parent.createDiv({ cls: "lsr-toc-pane" });
+    if (this.tocTab === "notes") this.renderNotePane(pane);
+    else this.renderTocPane(pane);
+  }
 
+  /** 标题栏上的两个页签：目录 / 标记 */
+  private renderTocHead(parent: HTMLElement) {
+    const head = parent.createDiv({ cls: "lsr-toc-head" });
+    const tab = (key: "toc" | "notes", label: string, n: number) => {
+      const on = this.tocTab === key;
+      const btn = head.createEl("button", {
+        cls: "lsr-toc-tab" + (on ? " is-on" : ""),
+        attr: { type: "button", "aria-label": `${label}（${n}）` },
+      });
+      btn.createSpan({ cls: "lsr-toc-tab-text", text: label });
+      btn.createSpan({ cls: "lsr-toc-n", text: String(n) });
+      if (on) btn.setAttr("aria-current", "true");
+      btn.addEventListener("click", () => {
+        if (this.tocTab === key) return;
+        this.tocTab = key;
+        if (this.tocEl) this.renderToc(this.tocEl);
+      });
+    };
+    tab("toc", "目录", this.tocEntries.length);
+    tab("notes", "标记", this.noteItems.length);
+  }
+
+  private renderTocPane(pane: HTMLElement) {
+    const toc = this.tocEntries;
     if (!toc.length) {
-      parent.createDiv({ cls: "lsr-toc-empty", text: "这篇没有标题层级。" });
+      pane.createDiv({ cls: "lsr-toc-empty", text: "这篇没有标题层级。" });
       return;
     }
 
-    const list = parent.createDiv({ cls: "lsr-toc-list" });
+    const list = pane.createDiv({ cls: "lsr-toc-list" });
     for (const t of toc) {
       const level = t.kind === "volume" ? 0 : t.level;
       const item = list.createDiv({
@@ -933,6 +1033,225 @@ export class ReaderView extends ItemView {
       item.setAttr("title", t.text);
       item.addEventListener("click", () => this.jumpTo(t.id));
     }
+  }
+
+  // ------------------------------------------------------ 目录 · 标记管理
+
+  /**
+   * 收集正文里现有的标记：高亮 / 加粗 / 删除线 / 下划线各算一条。
+   * 直接读渲染后的 DOM —— 用户看到什么就列什么，跳转也不必再从原文反查位置。
+   * 本文检索的黄色高亮（`.lsr-mark`）不是文档里的标记，排除掉。
+   */
+  private collectNotes(): DocNote[] {
+    const body = this.bodyEl;
+    if (!body) return [];
+    const out: DocNote[] = [];
+    // 默认只认高亮与下划线：加粗 / 删除线要用户在设置里打开才列出来
+    const kinds = this.markKinds();
+    const els = Array.from(
+      body.querySelectorAll<HTMLElement>("mark,strong,b,del,s,strike,u,ins")
+    );
+    for (const el of els) {
+      if (el.classList.contains("lsr-mark")) continue;
+      if (el.closest(".lsr-mark, pre, code, .lsr-footnote")) continue;
+      const kind = ReaderView.FORMAT_TAGS[el.tagName];
+      if (!kind || !kinds.has(kind)) continue;
+      const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      out.push({ kind, text, el, ratio: this.elementRatio(el) });
+    }
+    return out;
+  }
+
+  /** 当前设置下标记列表要认的格式 */
+  private markKinds(): ReadonlySet<FormatKind> {
+    const s = this.plugin.settings;
+    return noteKinds(s.noteBold === true, s.noteStrike === true);
+  }
+
+  /** 设置里改了「标记也认加粗 / 删除线」：重画目录面板，不必重读正文 */
+  applyMarkKinds() {
+    if (this.tocEl) this.renderToc(this.tocEl);
+  }
+
+  private renderNotePane(pane: HTMLElement) {
+    const items = this.noteItems;
+    if (!items.length) {
+      const empty = pane.createDiv({ cls: "lsr-toc-empty" });
+      empty.createDiv({ text: "这篇还没有高亮、下划线这类标记。" });
+      empty.createDiv({
+        cls: "lsr-note-hint",
+        text: "在正文里选中文字，用划词工具条就能加上。",
+      });
+      this.renderNoteKindHint(empty);
+      return;
+    }
+
+    const list = pane.createDiv({ cls: "lsr-note-list" });
+    this.noteBoxes = [];
+    items.forEach((it, i) => {
+      const row = list.createDiv({ cls: "lsr-note-item" });
+      row.dataset.kind = it.kind;
+      const box = row.createEl("input", { cls: "lsr-note-pick", attr: { type: "checkbox" } });
+      box.checked = this.notePicked.has(i);
+      // 勾选框自己不该触发跳转
+      for (const evt of ["click", "pointerdown"]) {
+        box.addEventListener(evt, (e: Event) => e.stopPropagation());
+      }
+      box.addEventListener("change", () => {
+        if (box.checked) this.notePicked.add(i);
+        else this.notePicked.delete(i);
+        this.syncNoteFoot();
+      });
+      this.noteBoxes.push(box);
+
+      const main = row.createDiv({ cls: "lsr-note-main" });
+      main.createSpan({ cls: "lsr-note-kind", text: FORMAT_LABEL[it.kind] });
+      main.createSpan({ cls: "lsr-note-text", text: it.text });
+      row.setAttr("title", `${FORMAT_LABEL[it.kind]}：${it.text}\n单击跳到这一处`);
+      row.addEventListener("click", () => this.jumpToNote(i));
+    });
+
+    this.renderNoteKindHint(pane);
+    this.noteFootEl = pane.createDiv({ cls: "lsr-note-foot" });
+    this.syncNoteFoot();
+  }
+
+  /** 底部一句小声明：加粗 / 删除线默认不列，想看得去设置里打开 */
+  private renderNoteKindHint(parent: HTMLElement) {
+    const off: string[] = [];
+    const s = this.plugin.settings;
+    if (s.noteBold !== true) off.push(FORMAT_LABEL.bold);
+    if (s.noteStrike !== true) off.push(FORMAT_LABEL.strike);
+    if (!off.length) return;
+    parent.createDiv({
+      cls: "lsr-note-hint lsr-note-kind-hint",
+      text: `默认只认高亮与下划线；${off.join("、")}可在设置里打开。`,
+    });
+  }
+
+  /** 底部两个按钮的文案与可用状态跟着勾选走 */
+  private syncNoteFoot() {
+    const foot = this.noteFootEl;
+    if (!foot) return;
+    const total = this.noteItems.length;
+    const n = this.notePicked.size;
+    foot.empty();
+
+    const all = foot.createEl("button", {
+      cls: "lsr-note-btn",
+      text: n >= total && total > 0 ? "取消全选" : "全选",
+      attr: { type: "button" },
+    });
+    all.addEventListener("click", () => {
+      const clear = this.notePicked.size >= total;
+      this.notePicked.clear();
+      if (!clear) for (let i = 0; i < total; i++) this.notePicked.add(i);
+      this.noteBoxes.forEach((box, i) => (box.checked = this.notePicked.has(i)));
+      this.syncNoteFoot();
+    });
+
+    const del = foot.createEl("button", {
+      cls: "lsr-note-btn lsr-note-del",
+      text: n ? `取消标记 ${n}` : "取消标记",
+      attr: {
+        type: "button",
+        title: "只去掉 ==、~~、<u> 这些标记符号，正文文字一个字都不动",
+      },
+    });
+    del.disabled = n === 0;
+    del.addEventListener("click", () => void this.removePickedNotes());
+  }
+
+  /** 点一条标记：滚到它在正文里的位置，闪两下方便一眼看到 */
+  /** 跳到侧栏「标记」页点名的那一处：同格式同文字的按出现顺序取第 nth 个 */
+  private jumpToMarkTarget(): boolean {
+    const want = this.jumpMark;
+    if (!want) return false;
+    this.jumpMark = null;
+    const hits: number[] = [];
+    this.noteItems.forEach((it, i) => {
+      if (it.kind === want.kind && it.text === want.text) hits.push(i);
+    });
+    if (!hits.length) return false;
+    this.jumpToNote(hits[Math.min(hits.length - 1, Math.max(0, want.nth ?? 0))]);
+    return true;
+  }
+
+  private jumpToNote(index: number) {
+    const it = this.noteItems[index];
+    const reader = this.readerEl;
+    if (!it || !reader || !it.el.isConnected) return;
+    const y =
+      it.el.getBoundingClientRect().top -
+      reader.getBoundingClientRect().top +
+      reader.scrollTop -
+      reader.clientHeight / 3;
+    reader.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+    it.el.addClass("lsr-note-flash");
+    window.setTimeout(() => it.el.removeClass("lsr-note-flash"), 2400);
+    this.updateStatus();
+    // 窄屏目录是浮层，挡着正文：跳过去就收起来
+    if (window.innerWidth < 760) {
+      this.tocVisible = false;
+      this.tocEl?.addClass("lsr-hidden");
+    }
+  }
+
+  /** 把勾选的标记从原 md 里删掉（一次写盘），再按新内容重画 */
+  private async removePickedNotes() {
+    const book = this.currentBook;
+    if (!book) return;
+    const picked = this.noteItems.filter((_, i) => this.notePicked.has(i));
+    if (!picked.length) return;
+    const file = this.app.vault.getAbstractFileByPath(book.path);
+    if (!(file instanceof TFile)) {
+      new Notice("找不到这本书的文件，标记没有取消");
+      return;
+    }
+    let raw = "";
+    try {
+      raw = await this.app.vault.read(file);
+    } catch (e) {
+      console.warn("[Living Stone] 读取原文失败", book.path, e);
+      new Notice("读取原文失败，标记没有取消");
+      return;
+    }
+
+    // 先全部按原文本算出要删的区间，再用一张「保留位图」一次拼出新文本：
+    // 直接按下标倒着截会把嵌套标记（加粗里套高亮）的区间算错
+    const drop = new Uint8Array(raw.length);
+    let removed = 0;
+    let missed = 0;
+    for (const it of picked) {
+      const res = removeFormatAt(raw, it.kind, it.text, it.ratio);
+      if (!res) {
+        missed++;
+        continue;
+      }
+      for (const cut of res.cuts) {
+        for (let i = Math.max(0, cut.start); i < Math.min(raw.length, cut.end); i++) drop[i] = 1;
+      }
+      removed++;
+    }
+    if (!removed) {
+      new Notice("这些标记在原文里对不上（可能被改过），没有改动");
+      return;
+    }
+
+    let text = "";
+    for (let i = 0; i < raw.length; i++) if (!drop[i]) text += raw[i];
+    try {
+      await this.app.vault.modify(file, text);
+    } catch (e) {
+      console.warn("[Living Stone] 写入失败", book.path, e);
+      new Notice("写入失败：文件可能没有写权限");
+      return;
+    }
+    this.notePicked.clear();
+    new Notice(`已取消 ${removed} 处标记，正文文字保留${missed ? `；${missed} 处对不上已跳过` : ""}`);
+    // 只换正文，不整屏重画：否则每删一次都闪一下、滚动位置还会跳
+    await this.repaintBody(text);
   }
 
   private jumpTo(id: string) {
@@ -968,6 +1287,7 @@ export class ReaderView extends ItemView {
     if (!el) return;
     // 正文滚走了，工具条还钉在原处就会挡住字，直接收起（选区也会随之消失）
     this.hideSelBar();
+    this.hideFmtBar();
     if (this.currentBook) this.scrollMemo.set(this.currentBook.path, el.scrollTop);
     const now = Date.now();
     // 滚动期间最多每 0.8 秒落一次盘，避免高频写 data.json；切书/关标签时还会补一次
@@ -1624,6 +1944,7 @@ export class ReaderView extends ItemView {
     const node = range.commonAncestorContainer;
     if (!body.contains(node)) return null;
     if (this.selBarEl?.contains(node)) return null;
+    if (this.fmtBarEl?.contains(node)) return null;
     const text = sel.toString().trim();
     return text ? { range, text } : null;
   }
@@ -1665,6 +1986,7 @@ export class ReaderView extends ItemView {
     add("copy", "copy", "复制", "⧉");
     add("highlight", "highlighter", "高亮", "▮");
     add("strike", "strikethrough", "删除线", "S");
+    add("underline", "underline", "下划线", "U");
     add("bold", "bold", "加粗", "B");
     activeDocument.body.appendChild(bar);
     this.selBarEl = bar;
@@ -1708,19 +2030,136 @@ export class ReaderView extends ItemView {
     }
   }
 
-  /** 工具条动作：复制走剪贴板，其余三种改写原文 */
+  // ------------------------------------------- 点到已有格式：弹「取消…」小条
+
+  /** 渲染出来的标签 → 对应的行内标记类型（检索高亮用的 <mark class="lsr-mark"> 不算） */
+  private static readonly FORMAT_TAGS: Record<string, FormatKind> = {
+    MARK: "highlight",
+    STRONG: "bold",
+    B: "bold",
+    DEL: "strike",
+    S: "strike",
+    STRIKE: "strike",
+    U: "underline",
+    INS: "underline",
+  };
+
+  /** 点在加粗 / 高亮 / 删除线 / 下划线的文字上：弹一条「取消…」，不用先选中 */
+  private onBodyClick(evt: MouseEvent) {
+    const body = this.bodyEl;
+    const target = evt.target as HTMLElement | null;
+    if (!body || !target || !body.contains(target)) return;
+    // 已经选了字：这次点击是划词的那一刻，交给划词工具条
+    const sel = activeDocument.getSelection?.();
+    if (sel && !sel.isCollapsed) return;
+    // 链接、检索高亮、脚注里的文字不当作可取消的格式
+    if (target.closest("a, button, .ls-hit, .lsr-mark, .lsr-footnote, .internal-link")) return;
+    const hit = this.findFormatted(target);
+    if (!hit) {
+      this.hideFmtBar();
+      return;
+    }
+    this.hideSelBar();
+    this.showFmtBar(hit, evt);
+  }
+
+  /** 从点击处往上找最近的一层格式标签 */
+  private findFormatted(target: HTMLElement): { kind: FormatKind; text: string; el: HTMLElement } | null {
+    const body = this.bodyEl;
+    let el: HTMLElement | null = target;
+    while (el && el !== body) {
+      const kind = ReaderView.FORMAT_TAGS[el.tagName];
+      if (kind) {
+        const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (text) return { kind, text, el };
+      }
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  private showFmtBar(hit: { kind: FormatKind; text: string; el: HTMLElement }, evt: MouseEvent) {
+    const label = `取消${FORMAT_LABEL[hit.kind]}`;
+    this.fmtHit = { kind: hit.kind, text: hit.text, ratio: this.elementRatio(hit.el) };
+    let bar = this.fmtBarEl;
+    if (!bar || !bar.isConnected) {
+      bar = activeDocument.createElement("div");
+      bar.className = "lsr-sel-bar lsr-fmt-bar lsr-hidden";
+      activeDocument.body.appendChild(bar);
+      this.fmtBarEl = bar;
+    }
+    bar.empty();
+    const btn = activeDocument.createElement("button");
+    btn.className = "lsr-sel-btn";
+    btn.setAttribute("type", "button");
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("title", label);
+    const ico = btn.createSpan({ cls: "lsr-sel-icon" });
+    setPluginIcon(ico, "eraser", "⌫");
+    btn.createSpan({ cls: "lsr-sel-label", text: label });
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void this.runRemoveFormat();
+    });
+    bar.appendChild(btn);
+    // 先显示再量尺寸，隐藏时 offsetWidth 是 0
+    bar.removeClass("lsr-hidden");
+    const w = bar.offsetWidth || 120;
+    const h = bar.offsetHeight || 34;
+    const vw = window.innerWidth || 800;
+    const vh = window.innerHeight || 600;
+    let left = evt.clientX - w / 2;
+    left = Math.max(8, Math.min(left, Math.max(8, vw - w - 8)));
+    let top = evt.clientY - h - 10;
+    if (top < 8) top = evt.clientY + 14;
+    top = Math.max(8, Math.min(top, Math.max(8, vh - h - 8)));
+    bar.style.left = `${Math.round(left)}px`;
+    bar.style.top = `${Math.round(top)}px`;
+  }
+
+  /** 元素在正文里的相对高度：同一段文字出现多次时用来取最近的一处 */
+  private elementRatio(el: HTMLElement): number {
+    const body = this.bodyEl;
+    if (!body) return 0;
+    const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    const total = body.scrollHeight || 1;
+    return Math.min(1, Math.max(0, top / total));
+  }
+
+  private hideFmtBar(detach = false) {
+    this.fmtHit = null;
+    const bar = this.fmtBarEl;
+    if (!bar) return;
+    bar.addClass("lsr-hidden");
+    if (detach) {
+      bar.remove();
+      this.fmtBarEl = null;
+    }
+  }
+
+  private async runRemoveFormat() {
+    const hit = this.fmtHit;
+    this.hideFmtBar();
+    if (!hit) return;
+    await this.applyFormat(hit.kind, hit.text, hit.ratio);
+  }
+
+  /** 工具条动作：复制走剪贴板，其余几种改写原文 */
   private async runSelectionAction(kind: FormatKind | "copy") {
     const hit = this.currentSelection();
     if (!hit) {
       new Notice("先选中要处理的文字");
       return;
     }
+    // 点了哪一项都先把工具条收掉：留着会盖住刚改过的那段字
+    this.hideSelBar();
     if (kind === "copy") {
       const ok = await copyPlainText(hit.text);
       new Notice(ok ? "已复制选中的文字" : "复制失败，请用系统菜单复制");
       return;
     }
-    await this.applyFormat(kind, hit.text, hit.range);
+    await this.applyFormat(kind, hit.text, this.selectionRatio(hit.range));
   }
 
   /** 选中位置在正文里的相对高度，同一段文字出现多次时用来取最近的一处 */
@@ -1736,7 +2175,7 @@ export class ReaderView extends ItemView {
   }
 
   /** 把格式写回原文件，然后按新内容重画（仍然停在原来读到的位置） */
-  private async applyFormat(kind: FormatKind, selected: string, range: Range) {
+  private async applyFormat(kind: FormatKind, selected: string, ratio: number) {
     const book = this.currentBook;
     if (!book) return;
     const vault = this.app.vault;
@@ -1753,7 +2192,7 @@ export class ReaderView extends ItemView {
       new Notice("读取原文失败，格式没有写入");
       return;
     }
-    const res = wrapSelection(raw, selected, kind, this.selectionRatio(range));
+    const res = wrapSelection(raw, selected, kind, ratio);
     if (!res.ok || res.text === undefined) {
       new Notice(res.reason ?? "这段文字没法直接改");
       return;
@@ -1770,7 +2209,89 @@ export class ReaderView extends ItemView {
       res.matches && res.matches > 1 ? `（原文有 ${res.matches} 处相同文字，已改最近的一处）` : "";
     new Notice(`${res.removed ? `已取消${label}` : `已${label === "加粗" ? "加粗" : "加" + label}`}${hint}`);
     this.hideSelBar();
-    this.applyEditedText(res.text);
+    this.hideFmtBar();
+    // 只换正文那一段：整屏重画会闪一下，滚动位置也会跳
+    await this.repaintBody(res.text);
+  }
+
+  /**
+   * 原文变了：只把正文那一块换掉，不重画整屏。
+   *
+   * 整屏 render() 会先 empty 再等 MarkdownRenderer 画完，中间那一下空白就是「闪」，
+   * 而且滚动位置要事后找补（rAF + 80ms，容易看出跳动）。
+   * 这里先把新正文画到屏幕外的临时容器里，画好了再一次性替换：
+   * 老正文一直留在原位，滚动容器没被清空，滚动条也就不动。
+   */
+  private async repaintBody(raw: string) {
+    const book = this.currentBook;
+    const body = this.bodyEl;
+    const reader = this.readerEl;
+    if (!book || !body || !reader || !body.parentElement) {
+      // 正文还没画出来（载入中 / 渲染出错）：退回整屏重画
+      this.applyEditedText(raw);
+      return;
+    }
+
+    let prepared: Prepared;
+    try {
+      prepared = prepare(raw, {
+        exists: (target) => !!this.app.metadataCache.getFirstLinkpathDest(target, book.path),
+      });
+    } catch (e) {
+      console.warn("[Living Stone] 修改后重新解析失败", e);
+      return;
+    }
+
+    const bodyClass = body.className;
+    const top = reader.scrollTop;
+    const token = this.loadToken;
+
+    // 离屏容器：挂进 body 才能正常渲染内嵌内容，但不上屏、不参与布局
+    const sink = activeDocument.createElement("div");
+    sink.className = bodyClass + " lsr-render-sink";
+    sink.style.width = `${body.clientWidth || 720}px`;
+    activeDocument.body.appendChild(sink);
+    try {
+      await MarkdownRenderer.render(this.app, prepared.text, sink, book.path, this);
+    } catch (e) {
+      console.error("[Living Stone] 重画正文失败", e);
+      sink.remove();
+      return;
+    }
+    // 期间切了书、或者正文已经被换掉：这份结果作废
+    const target = this.bodyEl;
+    if (token !== this.loadToken || !target || !target.isConnected) {
+      sink.remove();
+      return;
+    }
+
+    sink.className = target.className;
+    sink.removeAttribute("style");
+    target.replaceWith(sink);
+    this.bodyEl = sink;
+    sink.addEventListener("click", (evt) => this.onBodyClick(evt));
+
+    this.prepared = prepared;
+    this.decorateBody(sink);
+    if (this.tocEl) this.renderToc(this.tocEl);
+    (this.readerEl ?? reader).scrollTop = top;
+    this.updateStatus();
+    // 书目 mtime 与检索索引跟着更新，否则搜到的还是旧正文；
+    // 带上路径，侧栏「标记」页只重扫这一篇
+    this.plugin.noteBookEdited?.(book.path);
+  }
+
+  /** 侧栏删掉了这篇的标记（或文件被外部改过）：按磁盘上的正文重画那一段 */
+  async reloadFromDisk() {
+    const book = this.currentBook;
+    if (!book) return;
+    const file = this.app.vault.getAbstractFileByPath(book.path);
+    if (!(file instanceof TFile)) return;
+    try {
+      await this.repaintBody(await this.app.vault.read(file));
+    } catch (e) {
+      console.warn("[Living Stone] 重新载入失败", book.path, e);
+    }
   }
 
   /** 原文变了：直接用新文本重算预览，不重新读盘，也不动阅读历史顺序 */
@@ -1789,8 +2310,9 @@ export class ReaderView extends ItemView {
     this.skipRestore = true;
     this.pendingScrollTop = top;
     this.render();
-    // 书目 mtime 与检索索引跟着更新，否则搜到的还是旧正文
-    this.plugin.noteBookEdited?.();
+    // 书目 mtime 与检索索引跟着更新，否则搜到的还是旧正文；
+    // 带上路径，侧栏「标记」页只重扫这一篇
+    this.plugin.noteBookEdited?.(book.path);
   }
 
   /** 重画完把滚动位置放回去；行高要等排版稳定，多补两帧 */

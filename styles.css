@@ -635,6 +635,198 @@
   padding: 0 6px 60px;
 }
 
+/* 标记子页：全库的高亮 / 加粗 / 删除线 / 下划线 */
+.lsb-marks {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.lsb-marks-status {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 12px 6px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.lsb-marks-hint {
+  flex: 0 0 auto;
+  padding: 0 12px 6px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-faint);
+  opacity: 0.9;
+}
+
+.lsb-marks-rescan.lsb-marks-rescan {
+  margin-left: auto;
+  flex: 0 0 auto;
+  height: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.lsb-marks-rescan.lsb-marks-rescan:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.lsb-marks-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 6px 12px;
+}
+
+.lsb-mark-book {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.lsb-mark-book:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.lsb-mark-book-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsb-mark-book-n {
+  flex: 0 0 auto;
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.lsb-mark-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.lsb-mark-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.lsb-mark-pick {
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  cursor: pointer;
+}
+
+.lsb-mark-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lsb-mark-kind {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.lsb-mark-text {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.lsb-marks-more {
+  padding: 10px 8px 2px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.lsb-marks-more:hover {
+  color: var(--text-normal);
+}
+
+.lsb-marks-empty {
+  padding: 16px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-faint);
+}
+
+.lsb-marks-foot {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.lsb-mark-btn.lsb-mark-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-primary);
+  box-shadow: none;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.lsb-mark-btn.lsb-mark-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.lsb-mark-btn.lsb-mark-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 「取消标记」只去掉标记符号，正文不动：用强调色而不是警告红，别吓人 */
+.lsb-mark-del.lsb-mark-del:not(:disabled) {
+  color: var(--text-accent);
+  border-color: var(--interactive-accent);
+}
+
+.lsb-mark-del.lsb-mark-del:not(:disabled):hover {
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+}
+
 /* 虚拟列表：占位层撑出总高度，窗口里只放视口附近的几十行 */
 .lsb-virtual-spacer {
   position: relative;
@@ -1556,14 +1748,41 @@
 .lsr-toc-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 10px 12px 8px;
+  gap: 2px;
+  padding: 8px 8px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex: 0 0 auto;
+}
+
+/* 页签：目录 / 标记。双类名压过 Obsidian 的 button:not(.clickable-icon) */
+.lsr-toc-tab.lsr-toc-tab {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: -1px;
+  padding: 5px 9px 7px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  box-shadow: none;
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.08em;
   color: var(--text-faint);
-  border-bottom: 1px solid var(--background-modifier-border);
-  flex: 0 0 auto;
+  cursor: pointer;
+  height: auto;
+}
+
+.lsr-toc-tab.lsr-toc-tab:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.lsr-toc-tab.lsr-toc-tab.is-on {
+  color: var(--text-accent);
+  border-bottom-color: var(--text-accent);
+  background: transparent;
 }
 
 .lsr-toc-n {
@@ -1571,10 +1790,151 @@
   opacity: 0.7;
 }
 
+.lsr-toc-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .lsr-toc-list {
   flex: 1 1 auto;
   overflow-y: auto;
   padding: 6px 6px 40px;
+}
+
+/* 标记管理 */
+
+.lsr-note-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lsr-note-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.lsr-note-item:hover {
+  background: var(--background-modifier-hover);
+}
+
+.lsr-note-pick {
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  cursor: pointer;
+}
+
+.lsr-note-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lsr-note-kind {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.lsr-note-text {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.lsr-note-hint {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+/* 末尾那行「加粗 / 删除线可在设置里打开」：贴在列表下面，不抢眼但看得见 */
+.lsr-note-kind-hint {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 6px 10px 2px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-faint);
+  opacity: 0.9;
+}
+
+.lsr-note-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.lsr-note-btn.lsr-note-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-primary);
+  box-shadow: none;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.lsr-note-btn.lsr-note-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.lsr-note-btn.lsr-note-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.lsr-note-btn.lsr-note-del:not(:disabled) {
+  color: var(--text-accent);
+  border-color: var(--interactive-accent);
+}
+
+.lsr-note-btn.lsr-note-del:not(:disabled):hover {
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+}
+
+/* 从标记页跳过来时闪一下：只闪描边，不动文字与既有底色 */
+.lsr .lsr-body .lsr-note-flash {
+  border-radius: 3px;
+  animation: lsr-note-flash 1.1s ease-out 2;
+}
+
+@keyframes lsr-note-flash {
+  0% {
+    box-shadow: 0 0 0 0 var(--interactive-accent);
+  }
+  45% {
+    box-shadow: 0 0 0 3px var(--interactive-accent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
 }
 
 .lsr-toc-item {
@@ -5407,15 +5767,20 @@
   box-shadow: 0 0 0 1px var(--interactive-accent-hover);
 }
 
-/* ---------------- 划词工具条（复制 / 高亮 / 删除线 / 加粗） ----------------
+/* ---------------- 划词工具条（复制 / 高亮 / 删除线 / 下划线 / 加粗） ----------------
    挂 activeDocument.body + position: fixed：正文是滚动容器，放进去会被裁掉。
    按钮一律双类名：Obsidian 的 button:not(.clickable-icon) 特异性比单类名高，
-   只写 .lsr-sel-btn 会被套上默认底色和阴影。 */
+   只写 .lsr-sel-btn 会被套上默认底色和阴影。
+   同一套样式也给「点已有格式 → 取消…」的小条（.lsr-fmt-bar）用。 */
 .lsr-sel-bar {
   position: fixed;
   z-index: var(--layer-menu, 60);
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  /* 窗口很窄时宁可折成两行，也不能顶出屏幕右边点不到 */
+  max-width: calc(100vw - 16px);
   gap: 2px;
   padding: 3px;
   border-radius: 9px;
@@ -5481,13 +5846,38 @@
   }
 }
 
-/* 复制兜底用的离屏 textarea：只为了走 execCommand("copy")，不能让人看见 */
-.lsr-copy-sink {
+/* 窄屏（手机竖屏）五个按钮会顶出屏幕：只留图标，名称仍可从 aria-label / title 看到。
+   「取消…」小条只有一个按钮，保留文字，否则只剩一个看不懂的图标。 */
+@media (max-width: 400px) {
+  .lsr-sel-bar:not(.lsr-fmt-bar) .lsr-sel-label {
+    display: none;
+  }
+
+  .lsr-sel-bar:not(.lsr-fmt-bar) .lsr-sel-btn.lsr-sel-btn {
+    padding: 0 9px;
+  }
+}
+
+/* 复制兜底用的离屏 textarea：只为了走 execCommand("copy")，不能让人看见 */.lsr-copy-sink {
   position: fixed;
   top: -1000px;
   left: 0;
   width: 1px;
   height: 1px;
   opacity: 0;
+  pointer-events: none;
+}
+
+/*
+ * 改完标记只换正文时的离屏容器：挂在 body 上才能正常渲染内嵌内容，
+ * 但 fixed + 移出屏幕，不上屏也不参与任何布局（滚动条不会因为它在而变长）。
+ * 画好之后整块替换掉旧正文，所以看不到中间那一下空白。
+ */
+.lsr-render-sink {
+  position: fixed;
+  top: 0;
+  left: -20000px;
+  z-index: -1;
+  visibility: hidden;
   pointer-events: none;
 }

@@ -31,6 +31,9 @@ import { deliverFiles, packZip, safeName, ShareFile, textBytes } from "./share";
 import { OnboardingModal, onboardingSeenBefore } from "./onboarding";
 import { foldersFromFiles } from "./suggest";
 import { IdbSearchIndexStore, SearchIndex } from "./search-index";
+import { MarksIndex } from "./marks-index";
+import { fileMarksCache } from "./marks-cache";
+import { noteKinds } from "./annotate";
 
 /**
  * 运行时探测视图能力用的小接口。
@@ -79,6 +82,8 @@ export interface OpenOptions {
   context?: string;
   /** 直接跳到某个标题 */
   heading?: string;
+  /** 跳到某一处标记（`encodeMarkTarget` 压成的字符串，侧栏「标记」页用） */
+  mark?: string;
 }
 
 interface Persisted {
@@ -94,6 +99,8 @@ export default class LivingStonePlugin extends Plugin {
   library!: Library;
   /** 正文签名索引：查询时先把候选从几千篇压到几十篇；不可用时自动退回全库扫描 */
   searchIndex: SearchIndex | null = null;
+  /** 全库标记索引（侧栏「标记」页）：按需扫描，结果只留在内存里 */
+  marksIndex!: MarksIndex;
   /** 兼容 v1 的 recent 路径清单；新数据统一放在 history 里 */
   recent: string[] = [];
   /** 按最近阅读时间倒序，最多 40 条；同一条同时保存该书的阅读位置 */
@@ -186,6 +193,14 @@ export default class LivingStonePlugin extends Plugin {
       new IdbSearchIndexStore(`${this.app.vault.getName()}|${this.app.vault.configDir}`),
       (b) => this.library.read(b)
     );
+    // 全库标记：不进启动流程，第一次点开侧栏「标记」页才开扫；
+    // 扫出来的结果按 mtime / size 落盘到插件目录，下次只读改过的篇
+    this.marksIndex = new MarksIndex(
+      () => this.library.books,
+      (b) => this.library.read(b),
+      () => noteKinds(this.settings.noteBold, this.settings.noteStrike),
+      fileMarksCache(this.app.vault.adapter, `${this.pluginDir()}/marks-cache.json`)
+    );
 
     // vault 扫完之后才是真数据，多路兜底触发一次校准
     // （「resolved」在部分版本会逐文件触发，所以统一走防抖）
@@ -213,6 +228,12 @@ export default class LivingStonePlugin extends Plugin {
       this.app.vault.on("rename", (file, oldPath) => {
         this.handleRename(oldPath, file.path);
         bump();
+      })
+    );
+    // 正文被外部改过（在普通编辑器里编辑）：标记页只重扫这一篇
+    this.registerEvent(
+      this.app.vault.on("modify", (file) => {
+        if ((file as { extension?: string }).extension === "md") this.queueMarkRescan(file.path);
       })
     );
 
@@ -274,6 +295,9 @@ export default class LivingStonePlugin extends Plugin {
     window.clearTimeout(this.indexTimer);
     window.clearTimeout(this.settleTimer);
     window.clearTimeout(this.searchIndexTimer);
+    for (const t of this.markRescanTimers.values()) window.clearTimeout(t);
+    this.markRescanTimers.clear();
+    this.marksIndex?.destroy();
     void this.saveData({
       settings: this.settings,
       recent: this.recent,
@@ -508,7 +532,12 @@ export default class LivingStonePlugin extends Plugin {
    */
   private async mountReader(leaf: WorkspaceLeaf, book: BookMeta | null, opts: OpenOptions = {}) {
     const state = book
-      ? { path: book.path, query: opts.query ?? "", context: opts.context ?? "" }
+      ? {
+          path: book.path,
+          query: opts.query ?? "",
+          context: opts.context ?? "",
+          mark: opts.mark ?? "",
+        }
       : undefined;
     dlog(`mountReader 开始 path=${book?.path ?? "(无)"} leaf.view=${leaf.view?.getViewType?.() ?? "?"}`);
     try {
@@ -535,7 +564,8 @@ export default class LivingStonePlugin extends Plugin {
     if (view) {
       const cur = (view.getState?.() as { path?: string } | undefined)?.path ?? "";
       dlog(`兜底1 命中 reader 实例 cur=${cur || "(空)"} 目标=${book.path}`);
-      if (cur !== book.path) await view.openBook(book, opts);
+      // 同一篇也要走一次：opts.mark 是「跳到某处标记」，不重载正文，只滚过去
+      if (cur !== book.path || opts.mark) await view.openBook(book, opts);
       this.dumpReaderLeaves("兜底1 完成后");
       return leaf;
     }
@@ -670,9 +700,39 @@ export default class LivingStonePlugin extends Plugin {
    * 重扫书目拿到新的 mtime/size，再排队增量重建检索索引。
    * 不动界面、不动阅读历史与「正在阅读」。
    */
-  noteBookEdited() {
+  noteBookEdited(path?: string) {
     this.library.build(this.settings.dataRoots);
     this.queueSearchIndex();
+    // 侧栏「标记」页跟着变：只重扫这一篇，扫过的其它篇不用管。
+    // 不带路径时（批量删除已经自己 set() 过）不再整库重扫——那是几千篇的代价。
+    if (path) this.queueMarkRescan(path);
+  }
+
+  /** 同一篇连改几次只扫一次：写盘 + 重扫都要等手停下来 */
+  private markRescanTimers = new Map<string, number>();
+
+  private queueMarkRescan(path: string) {
+    if (!path || !this.marksIndex.started) return;
+    const old = this.markRescanTimers.get(path);
+    if (old) window.clearTimeout(old);
+    this.markRescanTimers.set(
+      path,
+      window.setTimeout(() => {
+        this.markRescanTimers.delete(path);
+        void this.marksIndex.rescanPath(path);
+      }, 500)
+    );
+  }
+
+  /** 侧栏删了标记 / 外部改了文件：正开着这篇的阅读器按新正文重画 */
+  refreshReaderFor(paths: string[]) {
+    if (!paths.length) return;
+    const want = new Set(paths);
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_READER)) {
+      const view = this.asReader(leaf.view);
+      const cur = (view?.getState?.() as { path?: string } | undefined)?.path ?? "";
+      if (cur && want.has(cur)) void view?.reloadFromDisk?.();
+    }
   }
 
   /** 「增量更新」：只重读 mtime/size 变过的书，不动已经建好的签名 */

@@ -17,6 +17,7 @@ import LivingStonePlugin from "../src/main";
 import { LibrarySettingTab } from "../src/settings";
 import { buildSnippet, fullTextSearch, parseTerms, searchTitles, snippetParts } from "../src/search";
 import { prepare } from "../src/markdown";
+import { MemoryMarksCache, decodeMarksCache, encodeMarksCache } from "../src/marks-cache";
 import { setPluginIcon } from "../src/icons";
 import { compareVersion } from "../src/update";
 import { dlog, initDebug, isDebugEnabled, setDebugEnabled } from "../src/debug";
@@ -24,9 +25,17 @@ import { coverLink, plainPreview } from "../src/cover";
 import { crc32, zipStore } from "../src/zip";
 import { deliverFiles, packZip, safeName } from "../src/share";
 import { OnboardingModal, onboardingSeenBefore } from "../src/onboarding";
-import { wrapSelection } from "../src/annotate";
+import {
+  decodeMarkTarget,
+  encodeMarkTarget,
+  noteKinds,
+  removeFormatAt,
+  scanFormats,
+  wrapSelection,
+} from "../src/annotate";
 import { Platform, Setting, TFile } from "obsidian";
 import { MemorySearchIndexStore, SearchIndex } from "../src/search-index";
+import { MarksIndex } from "../src/marks-index";
 import type { SearchIndexStatus } from "../src/search-index";
 
 declare const document: any;
@@ -1581,10 +1590,10 @@ async function testSidebarSearch() {
   const tabClick = (i: number) => (view.contentEl.querySelectorAll(".lsb-tab")[i] as any).click();
   const tabs = Array.from(view.contentEl.querySelectorAll(".lsb-tab")) as any[];
 
-  check("侧栏有两个子分页：书库 / 搜索", tabs.length === 2, String(tabs.length));
+  check("侧栏有三个子分页：书库 / 搜索 / 标记", tabs.length === 3, String(tabs.length));
   check(
     "子分页文案与顺序",
-    tabs.map((t: any) => t.textContent).join("|") === "书库|搜索",
+    tabs.map((t: any) => t.textContent).join("|") === "书库|搜索|标记",
     tabs.map((t: any) => t.textContent).join("|")
   );
   check("默认停在书库页", tabs[0].classList.contains("is-active") && !tabs[1].classList.contains("is-active"));
@@ -1737,7 +1746,356 @@ function testIndexGuard() {
 }
 
 
+// ============================================================ 1c-3. 侧栏「标记」子页（全库）
+async function testSidebarMarks() {
+  // ---- 扫原文：四种标记、嵌套、代码、CRLF
+  const raw = "# 第一章\n\n前文 ==高亮甲== 中间 **加粗乙**。\n\n~~删除丙~~ 与 <u>下划线丁</u>\n";
+  const spans = scanFormats(raw);
+  check(
+    "扫出四种标记",
+    spans.map((s) => s.kind).join("|") === "highlight|bold|strike|underline",
+    spans.map((s) => s.kind).join("|")
+  );
+  check(
+    "标记文字是去掉记号后的正文",
+    spans.map((s) => s.text).join("|") === "高亮甲|加粗乙|删除丙|下划线丁",
+    spans.map((s) => s.text).join("|")
+  );
+
+  const drop = new Uint8Array(raw.length);
+  for (const s of spans) {
+    for (let i = s.open[0]; i < s.open[1]; i++) drop[i] = 1;
+    for (let i = s.close[0]; i < s.close[1]; i++) drop[i] = 1;
+  }
+  let bare = "";
+  for (let i = 0; i < raw.length; i++) if (!drop[i]) bare += raw[i];
+  check(
+    "按扫出来的切口全删掉 = 只剩正文",
+    bare === "# 第一章\n\n前文 高亮甲 中间 加粗乙。\n\n删除丙 与 下划线丁\n",
+    bare
+  );
+
+  const nested = scanFormats("**==甲==**");
+  check(
+    "嵌套的两层都扫出来",
+    nested.length === 2 && nested[0].kind === "bold" && nested[1].kind === "highlight",
+    nested.map((s) => s.kind).join("|")
+  );
+  check("代码块里的记号不算标记", scanFormats("```\n==不是标记==\n```\n").length === 0);
+  check("行内代码里的记号不算标记", scanFormats("正文 `==不是标记==` 尾巴").length === 0);
+  check("空标记不占一行", scanFormats("****").length === 0);
+
+  const crlf = "第一行\r\n前文 ==甲== 后文";
+  const crlfSpan = scanFormats(crlf)[0];
+  check(
+    "CRLF 文件里切口也对得上（写回不用改换行）",
+    !!crlfSpan && crlf.slice(crlfSpan.open[0], crlfSpan.open[1]) === "==" &&
+      crlf.slice(crlfSpan.close[0], crlfSpan.close[1]) === "=="
+  );
+
+  // ---- 侧栏：切到「标记」页 → 全库扫描 → 分组列表 → 筛选 / 打开 / 批量删除
+  const ui = mkIgnorePlugin(PATHS);
+  ui.plugin.openInNewTab = () => {};
+  const p1 = PATHS[0];
+  const p2 = PATHS[1];
+  const disk: Record<string, string> = {
+    [p1]: "# 第一本\n\n前文 ==高亮甲== 后文\n\n**加粗乙**\n",
+    [p2]: "# 第二本\n\n~~删除丙~~ 和 <u>下划线丁</u>\n",
+  };
+  (ui.plugin.library as any).read = async (b: any) => disk[b.path] ?? "";
+  const vault: any = ui.app.vault;
+  vault.getAbstractFileByPath = (p: string) => (p in disk ? new TFile(p) : null);
+  vault.read = async (f: any) => disk[f.path];
+  vault.modify = async (f: any, text: string) => {
+    disk[f.path] = text;
+  };
+
+  const view: any = new LibrarySidebarView({ app: ui.app } as any, ui.plugin);
+  ui.attach(view);
+  (document.body as any).appendChild(view.contentEl);
+  await view.onOpen();
+
+  (view.contentEl.querySelectorAll(".lsb-tab")[2] as any).click();
+  check("点「标记」页会挂上列表", await waitUntil(() => !!view.contentEl.querySelector(".lsb-marks-list")));
+
+  const status = () => view.contentEl.querySelector(".lsb-marks-status")?.textContent ?? "";
+  const rows = () => Array.from(view.contentEl.querySelectorAll(".lsb-mark-row")) as any[];
+  const kindsOf = () =>
+    rows().map((r) => r.querySelector(".lsb-mark-kind")?.textContent).join("|");
+
+  // 默认只认高亮与下划线：加粗、删除线要在设置里打开
+  check("默认只列高亮与下划线（2 处）", await waitUntil(() => rows().length === 2), String(rows().length));
+  check("默认的处数也只算这 2 处", status().includes("2 处"), status());
+  check("默认的格式只有高亮与下划线", kindsOf() === "高亮|下划线", kindsOf());
+  check(
+    "列表上说明加粗 / 删除线可在设置里打开",
+    (view.contentEl.querySelector(".lsb-marks-hint")?.textContent ?? "").includes("设置"),
+    view.contentEl.querySelector(".lsb-marks-hint")?.textContent ?? ""
+  );
+
+  // 设置页打开两个开关后会调 refreshViews()：侧栏重画，一次不用重扫
+  ui.plugin.settings.noteBold = true;
+  ui.plugin.settings.noteStrike = true;
+  view.refresh();
+  check("打开开关后四种都列出来", await waitUntil(() => rows().length === 4), String(rows().length));
+  check("打开开关后不再显示那句提示", !view.contentEl.querySelector(".lsb-marks-hint"));
+
+  check("扫完报出全库处数", await waitUntil(() => status().includes("4 处")), status());
+  check("副标题也跟着变", (view.contentEl.querySelector(".lsb-sub")?.textContent ?? "").includes("4 处"), view.contentEl.querySelector(".lsb-sub")?.textContent ?? "");
+
+  check("列出两篇共 4 处", rows().length === 4, String(rows().length));
+  check("按书分组", view.contentEl.querySelectorAll(".lsb-mark-book").length === 2);
+  check("每行标明格式", kindsOf() === "高亮|加粗|删除线|下划线", kindsOf());
+
+  const input = view.contentEl.querySelector(".lsb-search .lsb-filter-input") as any;
+  input.value = "删除丙";
+  input.dispatchEvent(new window.Event("input"));
+  check("筛选只留命中的那处", rows().length === 1 && (rows()[0].textContent || "").includes("删除丙"), String(rows().length));
+  input.value = "";
+  input.dispatchEvent(new window.Event("input"));
+  check("清空筛选恢复全部", rows().length === 4, String(rows().length));
+
+  const opened: any[] = [];
+  ui.plugin.activateReader = (b: any, opts: any) => {
+    opened.push({ b, opts });
+  };
+  rows()
+    .find((r) => (r.textContent || "").includes("加粗乙"))
+    .click();
+  check(
+    "点一行带着标记目标打开阅读器",
+    opened.length === 1 && String(opened[0]?.opts?.mark ?? "").startsWith("bold") &&
+      String(opened[0]?.opts?.mark ?? "").includes("加粗乙"),
+    JSON.stringify(opened[0]?.opts ?? null)
+  );
+
+  const boxAt = (i: number) => rows()[i].querySelector("input.lsb-mark-pick") as any;
+  const footBtn = (label: string) =>
+    (Array.from(view.contentEl.querySelectorAll(".lsb-marks-foot button")) as any[]).find((b) =>
+      (b.textContent || "").includes(label)
+    ) as any;
+  boxAt(0).checked = true;
+  boxAt(0).dispatchEvent(new window.Event("change"));
+  boxAt(2).checked = true;
+  boxAt(2).dispatchEvent(new window.Event("change"));
+  check(
+    "按钮写明是「取消标记」而不是删内容",
+    (footBtn("取消标记")?.textContent || "").includes("2"),
+    footBtn("取消标记")?.textContent ?? ""
+  );
+  check(
+    "按钮提示说明正文不动",
+    /正文文字/.test(footBtn("取消标记")?.title ?? ""),
+    footBtn("取消标记")?.title ?? ""
+  );
+
+  footBtn("取消标记").click();
+  check(
+    "两篇文件都写回、只去掉勾选的那两处",
+    await waitUntil(() => !disk[p1].includes("==") && !disk[p2].includes("~~")),
+    `${disk[p1]} // ${disk[p2]}`
+  );
+  check(
+    "只取消标记、正文文字一个字没少",
+    disk[p1].includes("前文 高亮甲 后文") && disk[p2].includes("删除丙 和 <u>下划线丁</u>"),
+    `${disk[p1]} // ${disk[p2]}`
+  );
+  check(
+    "没勾的标记原封不动",
+    disk[p1].includes("**加粗乙**") && disk[p2].includes("<u>下划线丁</u>"),
+    `${disk[p1]} // ${disk[p2]}`
+  );
+  check("删完列表跟着少两行", await waitUntil(() => rows().length === 2), String(rows().length));
+  check("删完通知阅读器重画", ui.plugin.refreshedReaders === true);
+
+  footBtn("全选").click();
+  check(
+    "全选勾上当前列出的全部",
+    (Array.from(view.contentEl.querySelectorAll("input.lsb-mark-pick")) as any[]).every(
+      (b: any) => b.checked
+    )
+  );
+
+  view.contentEl.remove();
+}
+
 // ============================================================ 1e. 忽略文件夹
+/** 缓存命中：第二次打开标记页不再读盘（NAS 上这一步最慢） */
+async function testMarksIndexCache() {
+  const mkBook = (path: string, mtime: number, size: number) => ({
+    path,
+    rel: path,
+    cat: "",
+    group: "",
+    title: path,
+    mtime,
+    size,
+  });
+  let books = [mkBook("a.md", 100, 10), mkBook("b.md", 200, 10), mkBook("c.md", 300, 10)];
+  const content: Record<string, string> = {
+    "a.md": "==甲==\n",
+    "b.md": "正文里没有标记\n",
+    "c.md": "尾巴 <u>丁</u>\n",
+  };
+  let reads = 0;
+  const cache = new MemoryMarksCache();
+  const make = () =>
+    new MarksIndex(
+      () => books as any,
+      async (b: any) => {
+        reads++;
+        return content[b.path] ?? "";
+      },
+      () => noteKinds(false, false),
+      cache
+    );
+
+  const first = make();
+  first.start();
+  check("首轮扫完", await waitUntil(() => first.status().done));
+  check("首轮每篇都真读了", reads === 3, String(reads));
+  check("首轮扫出两处标记", first.status().marks === 2, String(first.status().marks));
+  check("首轮没有缓存命中", first.status().reused === 0, String(first.status().reused));
+  await first.flush();
+  check("缓存落盘", Object.keys(cache.data).length === 3, String(Object.keys(cache.data).length));
+  check(
+    "没标记的篇也记了 mtime / size（下次才知道它扫过）",
+    cache.data["b.md"]?.mtime === 200 && cache.data["b.md"]?.spans.length === 0,
+    JSON.stringify(cache.data["b.md"] ?? null)
+  );
+
+  // 第二轮：什么都没变 → 一次盘都不读
+  const second = make();
+  second.start();
+  check("第二轮扫完", await waitUntil(() => second.status().done));
+  check("第二轮一处都没读盘", reads === 3, String(reads));
+  check("第二轮全部吃缓存", second.status().reused === 3, String(second.status().reused));
+  check("第二轮结果和第一轮一致", second.status().marks === 2, String(second.status().marks));
+
+  // 改一篇：只有它重读
+  content["b.md"] = "新加 ==乙==\n";
+  books = [mkBook("a.md", 100, 10), mkBook("b.md", 999, 12), mkBook("c.md", 300, 10)];
+  const third = make();
+  third.start();
+  check("第三轮扫完", await waitUntil(() => third.status().done));
+  check("只有改过的那篇被重读", reads === 4, String(reads));
+  check("改过的篇扫出新标记", third.status().marks === 3, String(third.status().marks));
+  check("其余两篇仍然吃缓存", third.status().reused === 2, String(third.status().reused));
+
+  // 单篇重扫也要落到缓存里（侧栏删标记后走这条）
+  content["a.md"] = "甲\n";
+  await third.rescanPath("a.md");
+  await third.flush();
+  check("单篇重扫后缓存跟着更新", cache.data["a.md"]?.spans.length === 0, JSON.stringify(cache.data["a.md"] ?? null));
+
+  // 缓存文件坏了不该把整页拖死：解析失败当空表
+  check("坏掉的缓存当空表", Object.keys(decodeMarksCache("{{{").entries).length === 0);
+  const hu = noteKinds(false, false);
+  const roundTrip = decodeMarksCache(encodeMarksCache(cache.data, hu));
+  check(
+    "缓存编解码能来回",
+    roundTrip.entries["c.md"]?.spans[0]?.text === "丁",
+    JSON.stringify(roundTrip.entries["c.md"] ?? null)
+  );
+  check("缓存记得自己存了哪几种格式", roundTrip.kinds?.has("underline") === true && roundTrip.kinds.has("bold") === false);
+
+  // 加粗占全库标记九成以上（标题行、经文引用原生就带 **）：默认不显示就不该写进磁盘
+  const bulky: Record<string, any> = {
+    "d.md": {
+      mtime: 1,
+      size: 2,
+      spans: [
+        { kind: "bold", text: "标题", open: [0, 0], close: [1, 1], line: 0 },
+        { kind: "highlight", text: "要点", open: [2, 2], close: [3, 3], line: 1 },
+      ],
+    },
+  };
+  const slim = JSON.parse(encodeMarksCache(bulky, hu)) as any;
+  check(
+    "加粗不进缓存",
+    slim.books["d.md"][2].length === 1 && slim.books["d.md"][2][0][0] === "h",
+    JSON.stringify(slim.books["d.md"])
+  );
+  check("缓存顶层记下范围", slim.mk === "hu", String(slim.mk));
+  // 旧版（v1）是全量存的：认它，别让升级的人白等一次全库重扫
+  const legacy = decodeMarksCache(
+    JSON.stringify({
+      v: 1,
+      books: { "e.md": [1, 2, [["b", "粗体", 0, 0, 1, 1, 0]]] },
+    })
+  );
+  check(
+    "v1 旧缓存直接认，标成全量",
+    legacy.entries["e.md"]?.spans.length === 1 && legacy.kinds?.has("bold") === true && legacy.kinds.has("highlight")
+  );
+
+  // 改设置：关掉不再显示的那几种不必重扫；新勾上「加粗」磁盘上没有这一层，必须重扫
+  let showBold = false;
+  const flex = new MarksIndex(
+    () => books as any,
+    async (b: any) => {
+      reads++;
+      return content[b.path] ?? "";
+    },
+    () => noteKinds(showBold, false),
+    cache
+  );
+  flex.start();
+  check("换索引扫完", await waitUntil(() => flex.status().done));
+  const beforeWiden = reads;
+  check("范围没扩大：不重扫", flex.kindsChanged() === false && reads === beforeWiden);
+  showBold = true;
+  check("勾上加粗：要重扫", flex.kindsChanged() === true && reads === beforeWiden);
+  check("重扫真的读了盘", await waitUntil(() => flex.status().done) && reads > beforeWiden, String(reads - beforeWiden));
+  flex.destroy();
+
+  third.destroy();
+}
+
+/** 几千处标记也要能一条不漏地看到：先画一页，滚到底（或点提示）再续 */
+async function testMarksPaging() {
+  const ui = mkIgnorePlugin(PATHS);
+  ui.plugin.openInNewTab = () => {};
+  const p1 = PATHS[0];
+  const p2 = PATHS[1];
+  const many = Array.from({ length: 260 }, (_, i) => `==高亮${i}==`).join("\n\n") + "\n";
+  const disk: Record<string, string> = { [p1]: many, [p2]: "没有标记\n" };
+  (ui.plugin.library as any).read = async (b: any) => disk[b.path] ?? "";
+  const view: any = new LibrarySidebarView({ app: ui.app } as any, ui.plugin);
+  ui.attach(view);
+  (document.body as any).appendChild(view.contentEl);
+  await view.onOpen();
+  (view.contentEl.querySelectorAll(".lsb-tab")[2] as any).click();
+
+  const rows = () => Array.from(view.contentEl.querySelectorAll(".lsb-mark-row")) as any[];
+  const more = () => view.contentEl.querySelector(".lsb-marks-more") as any;
+  check("标记页报出全部 260 处", await waitUntil(() => (view.contentEl.querySelector(".lsb-marks-status")?.textContent ?? "").includes("260 处")), view.contentEl.querySelector(".lsb-marks-status")?.textContent ?? "");
+  check("先画 200 行，不一次全塞进 DOM", await waitUntil(() => rows().length === 200), String(rows().length));
+  check(
+    "底部说明还有多少没显示",
+    (more()?.textContent ?? "").includes("200 / 260"),
+    more()?.textContent ?? ""
+  );
+
+  // 滚到底自动续页
+  (view.contentEl.querySelector(".lsb-marks-list") as any).dispatchEvent(new window.Event("scroll"));
+  check("滚动到底自动续一页，260 处全在", rows().length === 260, String(rows().length));
+  check("全部画完后不再提示", !more());
+
+  const input = view.contentEl.querySelector(".lsb-search .lsb-filter-input") as any;
+  input.value = "高亮1";
+  input.dispatchEvent(new window.Event("input"));
+  const filtered = rows().length;
+  check("换筛选词回到第一页", filtered <= 200 && filtered > 0, String(filtered));
+
+  input.value = "";
+  input.dispatchEvent(new window.Event("input"));
+  check("清空筛选又只画第一页", rows().length === 200, String(rows().length));
+  more()?.click();
+  check("点提示也能续页", rows().length === 260, String(rows().length));
+  view.contentEl.remove();
+}
+
 /** 带忽略能力的插件替身：setIgnoreFolders 与真实实现同序（规范化 → 重建 → 刷新） */
 function mkIgnorePlugin(paths: string[], over: any = {}, folders: string[] = []) {
   const files = mkFiles(paths);
@@ -1808,6 +2166,18 @@ function mkIgnorePlugin(paths: string[], over: any = {}, folders: string[] = [])
     if (names) plugin.settings.dataRootNames = names.slice();
     plugin.library.build(plugin.settings.dataRoots);
     plugin.refreshViews();
+  };
+  // 侧栏「标记」页要用的全库标记索引（按需扫描，读的是同一份 library.read）
+  plugin.marksIndex = new MarksIndex(
+    () => plugin.library.books,
+    (b: any) => plugin.library.read(b),
+    () => noteKinds(plugin.settings.noteBold, plugin.settings.noteStrike)
+  );
+  plugin.noteBookEdited = () => {
+    plugin.library.build(plugin.settings.dataRoots);
+  };
+  plugin.refreshReaderFor = () => {
+    plugin.refreshedReaders = true;
   };
   return { plugin, app, attach: (v: any) => (view = v) };
 }
@@ -4762,11 +5132,15 @@ async function testFolderAsBookInShelf() {
   // 真正的浏览器里设置 scrollTop 会补一个 scroll 事件：虚拟窗口整块重画、行元素被替换，
   // 只在定位那一刻加类的话，「目标本来不在视口里」这种情况下方框就闪不出来
   tree.dispatchEvent(new window.Event("scroll"));
-  await new Promise((r) => setTimeout(r, 10));
+  // 重画排在下一帧（rAF）里，固定 sleep 会卡在「还没重画」上，等到行元素真换了再看
+  const swapped = await waitUntil(() => {
+    const now = view.contentEl.querySelector('.lsb-dir[data-rel="大部头"]');
+    return !!now && now !== dirRow;
+  });
   const dirRow2 = view.contentEl.querySelector('.lsb-dir[data-rel="大部头"]') as any;
   check(
     "滚动重画换了行元素之后依然标亮目标行",
-    !!dirRow2 && dirRow2 !== dirRow && dirRow2.classList.contains("ls-reveal-flash"),
+    swapped && !!dirRow2 && dirRow2.classList.contains("ls-reveal-flash"),
     dirRow2 ? dirRow2.className : "目标行没渲染出来"
   );
 
@@ -4870,6 +5244,25 @@ async function testSelectionTools() {
   const miss = wrapSelection(raw, "原文里没有这句", "bold");
   check("对不上原文时给出原因而不是乱改", !miss.ok && !!miss.reason, miss.reason ?? "");
 
+  const underline = wrapSelection("前文 画线文字 后文", "画线文字", "underline");
+  check(
+    "下划线写成 <u>…</u>（Markdown 没有同型标记）",
+    underline.ok && underline.text === "前文 <u>画线文字</u> 后文",
+    underline.text ?? underline.reason
+  );
+  const unUnderline = wrapSelection("前文 <u>画线文字</u> 后文", "画线文字", "underline");
+  check(
+    "对已有下划线再执行一次等于取消",
+    unUnderline.ok && unUnderline.removed === true && unUnderline.text === "前文 画线文字 后文",
+    `${unUnderline.removed}|${unUnderline.text ?? unUnderline.reason}`
+  );
+  const underlineCross = wrapSelection("前文 <u>画线文字</u> 后文", "画线", "bold");
+  check(
+    "下划线里的文字加粗，仍落在 <u> 里面",
+    underlineCross.ok && underlineCross.text === "前文 <u>**画线**文字</u> 后文",
+    underlineCross.text ?? underlineCross.reason
+  );
+
   // ---- 阅读器里的工具条：选中正文 → 浮出 → 复制 / 加粗写回原文
   const library = mkLibrary(PATHS);
   const book = library.books[0];
@@ -4943,8 +5336,8 @@ async function testSelectionTools() {
   const bar = document.querySelector(".lsr-sel-bar") as any;
   const labels = Array.from(bar.querySelectorAll(".lsr-sel-label")).map((el: any) => el.textContent);
   check(
-    "工具条有复制 / 高亮 / 删除线 / 加粗",
-    JSON.stringify(labels) === JSON.stringify(["复制", "高亮", "删除线", "加粗"]),
+    "工具条有复制 / 高亮 / 删除线 / 下划线 / 加粗",
+    JSON.stringify(labels) === JSON.stringify(["复制", "高亮", "删除线", "下划线", "加粗"]),
     labels.join("|")
   );
 
@@ -4955,6 +5348,7 @@ async function testSelectionTools() {
   btn("复制").click();
   await waitUntil(() => !!copied);
   check("复制拿到的是干净纯文本", copied === needle, copied);
+  check("点复制后工具条也收起", bar.classList.contains("lsr-hidden"));
 
   btn("加粗").click();
   check(
@@ -4969,9 +5363,347 @@ async function testSelectionTools() {
   check("写回后通知插件更新索引", edits === 1, String(edits));
   check("写完把工具条收起来", bar.classList.contains("lsr-hidden"));
 
+  // ---- 点已有格式的文字：直接弹「取消…」，不用先选中
+  sel.removeAllRanges();
+  const bodyNow = view.contentEl.querySelector(".lsr-body") as any;
+  const strongEl = bodyNow.createEl("strong");
+  strongEl.setText(needle);
+  strongEl.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  check(
+    "点加粗的文字弹出「取消加粗」",
+    await waitUntil(() => !!document.querySelector(".lsr-fmt-bar:not(.lsr-hidden)")),
+    document.body.textContent?.slice(-40) ?? ""
+  );
+  const fmtBar = document.querySelector(".lsr-fmt-bar") as any;
+  check("小条写明要取消哪种格式", (fmtBar.textContent || "").includes("取消加粗"), fmtBar.textContent || "");
+  fmtBar.querySelector("button").click();
+  check(
+    "点取消后标记从原文去掉",
+    await waitUntil(() => !disk.includes(`**${needle}**`)),
+    disk
+  );
+  check("取消完小条立即收起", fmtBar.classList.contains("lsr-hidden"));
+  check("取消格式后同样重画并通知索引", edits === 2, String(edits));
+
   sel.removeAllRanges();
   document.body.dispatchEvent(new window.Event("selectionchange"));
   bar.remove();
+  view.contentEl.remove();
+}
+
+// ============================================================ 4c-4. 目录 · 标记管理子页面
+async function testNoteManager() {
+  // ---- 纯函数：按渲染出来的那截文字反查原文，只删掉那一对标记
+  const plain = removeFormatAt("前文 ==高亮文字== 后文", "highlight", "高亮文字");
+  check(
+    "取消高亮只删 == 本身，正文一字不动",
+    !!plain && plain.text === "前文 高亮文字 后文",
+    plain?.text ?? "null"
+  );
+
+  const nestedBold = removeFormatAt("**==甲==**", "bold", "甲");
+  check(
+    "嵌套里取消外层加粗，内层高亮留着",
+    !!nestedBold && nestedBold.text === "==甲==",
+    nestedBold?.text ?? "null"
+  );
+
+  const nestedHl = removeFormatAt("**==甲==**", "highlight", "甲");
+  check(
+    "嵌套里取消内层高亮，外层加粗留着",
+    !!nestedHl && nestedHl.text === "**甲**",
+    nestedHl?.text ?? "null"
+  );
+
+  const under = removeFormatAt("前文 <u>画线</u> 后文", "underline", "画线");
+  check("取消下划线认 <u>…</u>", !!under && under.text === "前文 画线 后文", under?.text ?? "null");
+
+  check(
+    "原文里没有这一层标记时返回 null（不乱删）",
+    removeFormatAt("前文 文字 后文", "highlight", "文字") === null
+  );
+
+  const apart = removeFormatAt("甲处 **同文**\n\n乙处 同文", "bold", "同文", 1);
+  check(
+    "同一段文字出现多次时，挑真正带标记的那一处",
+    !!apart && apart.text === "甲处 同文\n\n乙处 同文",
+    apart?.text ?? "null"
+  );
+
+  // ---- 阅读器里的「标记」子页面
+  const library = mkLibrary(PATHS);
+  const book = library.books[0];
+  const doc = "# 第一章\n\n前文 ==高亮甲== 中间 **加粗乙**。\n\n~~删除丙~~ 与 <u>下划线丁</u>。\n";
+  (library as any).read = async () => doc;
+  const app: any = mkApp(PATHS);
+  const file = new TFile(book.path) as any;
+  let disk = doc;
+  app.vault = {
+    ...app.vault,
+    getAbstractFileByPath: (p: string) => (p === book.path ? file : null),
+    read: async () => disk,
+    modify: async (_f: any, text: string) => {
+      disk = text;
+    },
+  };
+  const plugin: any = {
+    settings: mkSettings(),
+    library,
+    rememberRecent: () => {},
+    rememberReading: () => {},
+    getReading: () => null,
+    markCurrentBook: () => {},
+    saveSettings: async () => {},
+    bumpFont: () => {},
+    bumpLineHeight: () => {},
+    bumpParagraphGap: () => {},
+    toggleIndent: () => {},
+    noteBookEdited: () => {},
+  };
+  const view: any = new ReaderView({ app } as any, plugin);
+  (document.body as any).appendChild(view.contentEl);
+  await view.onOpen();
+  await view.openBook(book);
+  check("标记页前提：正文已渲染", await waitUntil(() => !!view.contentEl.querySelector(".lsr-body")));
+
+  /** 测试桩里的渲染器只把原文塞进容器，不生成标签：这里照着 md 摆出「渲染后」的正文 */
+  const paintBody = (source: string) => {
+    const body = view.contentEl.querySelector(".lsr-body") as any;
+    body.empty();
+    const p1 = body.createEl("p");
+    p1.appendText("前文 ");
+    if (source.includes("==高亮甲==")) p1.createEl("mark").setText("高亮甲");
+    p1.appendText(" 中间 ");
+    if (source.includes("**加粗乙**")) p1.createEl("strong").setText("加粗乙");
+    const p2 = body.createEl("p");
+    if (source.includes("~~删除丙~~")) p2.createEl("del").setText("删除丙");
+    p2.appendText(" 与 ");
+    if (source.includes("<u>下划线丁</u>")) p2.createEl("u").setText("下划线丁");
+    // 本文检索的黄色高亮不是文档里的标记，不该混进列表
+    p2.createEl("mark", { cls: "lsr-mark" }).setText("检索命中");
+    view.renderToc(view.tocEl);
+  };
+  paintBody(doc);
+
+  const tabs = () => Array.from(view.contentEl.querySelectorAll(".lsr-toc-tab")) as any[];
+  const tabNotes = () => tabs().find((t) => (t.textContent || "").includes("标记"));
+  const rows = () => Array.from(view.contentEl.querySelectorAll(".lsr-note-item")) as any[];
+  const kinds = () =>
+    rows()
+      .map((r) => r.querySelector(".lsr-note-kind")?.textContent)
+      .join("|");
+
+  check("目录头部有「目录 / 标记」两个页签", tabs().length === 2, String(tabs().length));
+  check("标记页签上方写着本篇标记条数", (tabNotes()?.textContent || "").includes("2"), tabNotes()?.textContent ?? "");
+
+  tabNotes()?.click();
+  // 默认只认高亮与下划线：加粗、删除线要设置里打开
+  check("默认只列出高亮与下划线", rows().length === 2, String(rows().length));
+  check("默认的格式只有高亮与下划线", kinds() === "高亮|下划线", kinds());
+  check("检索命中的黄色高亮不进列表", !rows().some((r) => (r.textContent || "").includes("检索命中")));
+  check(
+    "底部说明加粗 / 删除线可在设置里打开",
+    (view.contentEl.querySelector(".lsr-note-kind-hint")?.textContent ?? "").includes("设置"),
+    view.contentEl.querySelector(".lsr-note-kind-hint")?.textContent ?? ""
+  );
+  check("标记页底部有全选与删除按钮", view.contentEl.querySelectorAll(".lsr-note-foot button").length === 2);
+
+  // 设置页打开两个开关 → applyMarkKinds() 重排目录面板，不用重读正文
+  plugin.settings.noteBold = true;
+  plugin.settings.noteStrike = true;
+  view.applyMarkKinds();
+  check("打开开关后页签计数变成 4", (tabNotes()?.textContent || "").includes("4"), tabNotes()?.textContent ?? "");
+  check("打开开关后列出 4 处标记", rows().length === 4, String(rows().length));
+  check("列表逐条写明是哪种格式", kinds() === "高亮|加粗|删除线|下划线", kinds());
+  check("打开开关后不再显示那句提示", !view.contentEl.querySelector(".lsr-note-kind-hint"));
+  check("检索命中的黄色高亮依然不进列表", !rows().some((r) => (r.textContent || "").includes("检索命中")));
+
+  // 勾选两条：勾选框不该顺带跳转
+  const boxAt = (i: number) => rows()[i].querySelector("input.lsr-note-pick") as any;
+  boxAt(0).checked = true;
+  boxAt(0).dispatchEvent(new window.Event("change"));
+  boxAt(2).checked = true;
+  boxAt(2).dispatchEvent(new window.Event("change"));
+  const footBtn = (label: string) =>
+    (Array.from(view.contentEl.querySelectorAll(".lsr-note-foot button")) as any[]).find((b) =>
+      (b.textContent || "").includes(label)
+    ) as any;
+  check(
+    "勾选后按钮写明取消几条",
+    (footBtn("取消标记")?.textContent || "").includes("2"),
+    footBtn("取消标记")?.textContent ?? ""
+  );
+  const bodyEl = () => view.contentEl.querySelector(".lsr-body") as any;
+  check(
+    "勾选不会把正文滚走（没加闪烁标记）",
+    !bodyEl().querySelector("mark")?.classList.contains("lsr-note-flash")
+  );
+
+  // 点条目本体：跳到那一处并闪一下
+  rows()[1].click();
+  check(
+    "点标记条目会闪出提示，方便一眼看到原处",
+    !!bodyEl().querySelector("strong")?.classList.contains("lsr-note-flash"),
+    String(!!bodyEl().querySelector("strong"))
+  );
+
+  footBtn("取消标记").click();
+  check(
+    "取消高亮与删除线的标记写回原文件",
+    await waitUntil(() => !disk.includes("==") && !disk.includes("~~")),
+    disk
+  );
+  check(
+    "只取消标记、正文文字一个字没少",
+    disk.includes("前文 高亮甲 中间 **加粗乙**") && disk.includes("删除丙 与 <u>下划线丁</u>"),
+    disk
+  );
+  check(
+    "没勾选的加粗与下划线原封不动",
+    disk.includes("**加粗乙**") && disk.includes("<u>下划线丁</u>"),
+    disk
+  );
+  check(
+    "删除后正文按新内容重画",
+    await waitUntil(() => (view.prepared?.text ?? "").trim() === disk.trim()),
+    view.prepared?.text ?? ""
+  );
+
+  // 重画后列表要按新正文重新收集（测试桩不解析 md，这里再摆一次渲染结果）
+  paintBody(disk);
+  tabNotes()?.click();
+  check("删完再收集只剩没勾的两条", rows().length === 2, String(rows().length));
+  check("剩下的两条是加粗与下划线", kinds() === "加粗|下划线", kinds());
+
+  footBtn("全选")?.click();
+  check(
+    "全选把剩下的都勾上",
+    rows().every((_, i) => rows()[i].querySelector("input.lsr-note-pick")?.checked),
+    String(view.notePicked?.size ?? -1)
+  );
+  footBtn("取消全选")?.click();
+  check(
+    "再点一次取消全选",
+    rows().every((_, i) => !rows()[i].querySelector("input.lsr-note-pick")?.checked),
+    String(view.notePicked?.size ?? -1)
+  );
+
+  view.contentEl.remove();
+}
+
+// ============================================================ 4c-5. 改完标记不闪屏（只换正文）
+async function testQuietRepaint() {
+  const library = mkLibrary(PATHS);
+  const book = library.books[0];
+  const doc = "# 第一章\n\n前文 ==高亮甲== 后文\n";
+  (library as any).read = async () => doc;
+  const app: any = mkApp(PATHS);
+  const file = new TFile(book.path) as any;
+  app.vault = {
+    ...app.vault,
+    getAbstractFileByPath: (p: string) => (p === book.path ? file : null),
+    read: async () => doc,
+    modify: async () => {},
+  };
+  let edits = 0;
+  const plugin: any = {
+    settings: mkSettings(),
+    library,
+    rememberRecent: () => {},
+    rememberReading: () => {},
+    getReading: () => null,
+    markCurrentBook: () => {},
+    saveSettings: async () => {},
+    bumpFont: () => {},
+    bumpLineHeight: () => {},
+    bumpParagraphGap: () => {},
+    toggleIndent: () => {},
+    noteBookEdited: () => {
+      edits++;
+    },
+  };
+  const view: any = new ReaderView({ app } as any, plugin);
+  (document.body as any).appendChild(view.contentEl);
+  await view.onOpen();
+  await view.openBook(book);
+  check("不闪屏前提：正文已渲染", await waitUntil(() => !!view.contentEl.querySelector(".lsr-body")));
+
+  // 桩渲染器不解析 md：手动摆一处高亮，让「标记」页有内容
+  const first = view.contentEl.querySelector(".lsr-body") as any;
+  first.createEl("mark").setText("高亮甲");
+  view.renderToc(view.tocEl);
+  check(
+    "改之前标记页就 1 条",
+    (view.contentEl.querySelectorAll(".lsr-toc-tab")[1]?.textContent || "").includes("1")
+  );
+
+  // 记下外壳与正文，稍后确认「只换了正文那一块」
+  const shell = {
+    main: view.contentEl.querySelector(".lsr-main"),
+    article: view.contentEl.querySelector(".lsr-article"),
+    toc: view.tocEl,
+    reader: view.readerEl,
+    body: view.bodyEl,
+  };
+  view.readerEl.scrollTop = 260;
+
+  await view.repaintBody("# 第一章\n\n前文 ==高亮甲== 后文 **加粗乙**\n");
+
+  check(
+    "换正文时外壳（main / 文章 / 目录 / 滚动容器）一个都没换",
+    view.contentEl.querySelector(".lsr-main") === shell.main &&
+      view.contentEl.querySelector(".lsr-article") === shell.article &&
+      view.tocEl === shell.toc &&
+      view.readerEl === shell.reader
+  );
+  check("只有正文块换了新的，且已挂进页面", view.bodyEl !== shell.body && view.bodyEl.isConnected);
+  check("旧正文已经从文档里摘掉", !shell.body.isConnected);
+  check(
+    "新正文立刻可见",
+    (view.bodyEl.textContent || "").includes("**加粗乙**"),
+    view.bodyEl.textContent ?? ""
+  );
+  check("滚动位置原样保留（不用事后找补）", view.readerEl.scrollTop === 260, String(view.readerEl.scrollTop));
+  check("标记页计数跟着新正文", (view.prepared?.text ?? "").includes("加粗乙") && edits === 1, `edits=${edits}`);
+
+  // 换过正文之后，点正文里的格式仍要能弹「取消…」（委托要重挂）
+  const mark = view.bodyEl.createEl("mark");
+  mark.setText("高亮甲");
+  mark.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  check(
+    "换过正文后点已有格式仍能弹取消",
+    await waitUntil(() => !!document.querySelector(".lsr-fmt-bar:not(.lsr-hidden)"))
+  );
+  view.hideFmtBar(true);
+
+  // ---- 侧栏「标记」页点过来：同一种格式、同一段文字出现多次时按第几处落位
+  const encoded = encodeMarkTarget({ kind: "underline", text: "甲", nth: 2 });
+  check(
+    "标记目标能原样编解码",
+    JSON.stringify(decodeMarkTarget(encoded)) ===
+      JSON.stringify({ kind: "underline", text: "甲", nth: 2 }),
+    encoded
+  );
+  check("空的目标串解出来是 null", decodeMarkTarget("") === null);
+
+  const b2 = view.bodyEl;
+  b2.empty();
+  const markA = b2.createEl("mark");
+  markA.setText("同文");
+  b2.appendText(" 中间 ");
+  const markB = b2.createEl("mark");
+  markB.setText("同文");
+  view.renderToc(view.tocEl);
+  view.jumpMark = { kind: "highlight", text: "同文", nth: 1 };
+  check(
+    "跳到侧栏点名的那一处（按出现顺序取第 2 个）",
+    view.jumpToMarkTarget() === true &&
+      markB.classList.contains("lsr-note-flash") &&
+      !markA.classList.contains("lsr-note-flash")
+  );
+  view.jumpMark = { kind: "highlight", text: "这篇里没有", nth: 0 };
+  check("找不到就安静地不跳，不报错", view.jumpToMarkTarget() === false);
+
   view.contentEl.remove();
 }
 
@@ -5064,6 +5796,51 @@ async function testShareAndZip() {
 
 
 // ============================================================ 5. 目录标题反转义
+/** 清洗不能吞掉正文：原生视图里有的行，阅读区也得有 */
+function testPrepareFidelity() {
+  const p = prepare("# 第3天\n\n回目录\n\n经节与注解\n\n正文。\n", { exists: () => false });
+  check(
+    "孤立一行「回目录」不再被当成导航行删掉",
+    p.text.includes("回目录") && p.text.includes("经节与注解"),
+    JSON.stringify(p.text)
+  );
+
+  const nav = prepare("正文一。\n\n上一篇 回目录 下一篇\n\n正文二。\n", { exists: () => false });
+  check(
+    "真正的「上一篇 回目录 下一篇」导航行仍然去掉",
+    !nav.text.includes("回目录") && nav.text.includes("正文一") && nav.text.includes("正文二"),
+    JSON.stringify(nav.text)
+  );
+
+  const bookName = prepare("书名：聚会的生活　教会祷告的职事\n\n正文。\n", { exists: () => false });
+  check(
+    "整行只有书名时保留（那是版权页正文）",
+    bookName.text.includes("书名：聚会的生活"),
+    JSON.stringify(bookName.text)
+  );
+
+  const intro = prepare("### 序\n\n序书名：聚会的生活　教会祷告的职事\n\n引言书名：聚会的生活\n", {
+    exists: () => false,
+  });
+  check(
+    "「序书名：…」这类不是章节标题的行原样保留",
+    intro.text.includes("序书名：聚会的生活") && intro.text.includes("引言书名：聚会的生活"),
+    JSON.stringify(intro.text)
+  );
+
+  const tail = prepare("第一章 灵与魂与身子书名：属灵人（上册）\n\n正文。\n", { exists: () => false });
+  check(
+    "标题后尾随的书名噪声仍然去掉",
+    tail.text.includes("第一章 灵与魂与身子") && !tail.text.includes("书名："),
+    JSON.stringify(tail.text)
+  );
+  check(
+    "带书名尾注的行只剩标题本身",
+    tail.text.includes("第一章 灵与魂与身子\n") && !tail.text.includes("书名："),
+    JSON.stringify(tail.text)
+  );
+}
+
 function testTocUnescape() {
   const p = prepare(
     "# 十字架的道－与主同死\\(己\\)\n\n正文一段。\n\n## 另一节\\(上\\)\n\n正文。\n",
@@ -5134,7 +5911,7 @@ function testIcons() {
 }
 
 // ============================================================ 1b-4. 声明式设置（Obsidian 1.13+）
-function testSettingDefinitions() {
+async function testSettingDefinitions() {
   const { plugin } = mkIgnorePlugin(["书库/01 圣经/创世记.md"], { dataRoots: ["书库"] });
   const tab: any = new LibrarySettingTab({ workspace: { getLeavesOfType: () => [] } } as any, plugin);
   const defs: any[] = tab.getSettingDefinitions();
@@ -5153,7 +5930,11 @@ function testSettingDefinitions() {
     flat.filter((d) => d.type !== "group").every((d) => typeof d.name === "string" && d.name.length > 0)
   );
   const groups = flat.filter((d) => d.type === "group").map((g) => g.heading);
-  check("分组标题齐全", groups.join("|") === "书库|忽略的文件夹与书|搜索|排版|阅读|更新", groups.join("|"));
+  check(
+    "分组标题齐全",
+    groups.join("|") === "书库|忽略的文件夹与书|搜索|排版|阅读|标记|更新",
+    groups.join("|")
+  );
 
   const rows = flat.filter((d) => typeof d.render === "function");
   check("设置行都通过 render 建控件", rows.length >= 11, String(rows.length));
@@ -5175,6 +5956,27 @@ function testSettingDefinitions() {
   cardDef.render(cardSetting, null);
   check("「书库位置」渲染出书库卡片", !!cardSetting.settingEl.querySelector(".ls-roots"));
   check("书库行带块级类名", cardSetting.settingEl.classList.contains("ls-def-card"));
+
+  // 标记列表的两个开关：默认关，打开后写回设置并让侧栏重画（不用重扫全库）
+  const boldDef = rows.find((d) => d.name === "标记里也列出加粗");
+  check("设置里有「标记里也列出加粗」一行", !!boldDef, String(!!boldDef));
+  let refreshed = 0;
+  plugin.refreshViews = () => refreshed++;
+  const boldHost = document.createElement("div");
+  document.body.appendChild(boldHost);
+  const boldSetting: any = new Setting(boldHost);
+  boldDef.render(boldSetting, null);
+  const box = boldSetting.controlEl.querySelector("input[type=checkbox]") as any;
+  check("开关默认是关的", !!box && box.checked === false, String(box?.checked));
+  box.checked = true;
+  box.dispatchEvent(new window.Event("change"));
+  check(
+    "打开后写回设置",
+    await waitUntil(() => plugin.settings.noteBold === true),
+    String(plugin.settings.noteBold)
+  );
+  check("打开后让侧栏重画一版", await waitUntil(() => refreshed === 1), String(refreshed));
+  check("删除线开关默认仍然关着", plugin.settings.noteStrike === false, String(plugin.settings.noteStrike));
 }
 
 // ============================================================ 1m. 新手引导
@@ -5469,7 +6271,7 @@ function testMobileBottomInset() {
   testIndexCache();
   await testMultiRoot();
   await testRootNamesAndOrder();
-  testSettingDefinitions();
+  await testSettingDefinitions();
   await testRootGroups();
   await testFlatFilterPaging();
   await testDeleteAndReveal();
@@ -5500,6 +6302,9 @@ function testMobileBottomInset() {
   await testScopes();
   await testScopeGroups();
   await testSidebarSearch();
+  await testSidebarMarks();
+  await testMarksIndexCache();
+  await testMarksPaging();
   await testMultiKeyword();
   await testSearch();
   testSearchTitleHighlight();
@@ -5513,7 +6318,10 @@ function testMobileBottomInset() {
   await testReadingNowShelf();
   await testFolderAsBookInShelf();
   await testSelectionTools();
+  await testNoteManager();
+  await testQuietRepaint();
   await testShareAndZip();
+  testPrepareFidelity();
   testTocUnescape();
   testIcons();
   console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);

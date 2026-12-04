@@ -270,7 +270,29 @@ class Setting {
     }
     return this;
   }
-  addToggle() {
+  addToggle(cb) {
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.className = "checkbox-container";
+    this.controlEl.appendChild(input);
+    if (cb) {
+      let handler = null;
+      const api = chainStub({
+        toggleEl: input,
+        setValue: (v) => {
+          input.checked = !!v;
+          return api;
+        },
+        setTooltip: () => api,
+        onChange: (fn) => {
+          handler = fn;
+          input.addEventListener("change", () => fn(input.checked));
+          return api;
+        },
+      });
+      cb(api);
+      input.__handler = () => handler && handler(input.checked);
+    }
     return this;
   }
   addText(cb) {

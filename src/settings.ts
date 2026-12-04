@@ -1,4 +1,4 @@
-import { App, PluginSettingTab, Setting, requireApiVersion } from "obsidian";
+import { App, Notice, PluginSettingTab, Setting, requireApiVersion } from "obsidian";
 import type { SettingDefinition, SettingDefinitionItem } from "obsidian";
 import { DEFAULT_SETTINGS, TYPO_DEFAULTS, TypographyField } from "./types";
 import type LivingStonePlugin from "./main";
@@ -10,7 +10,7 @@ import { formatIndexInfo, type SearchIndexStatus } from "./search-index";
 
 /** 设置页开场那段说明：display() 与声明式定义共用 */
 const INTRO =
-  "左侧栏分「书库」「搜索」两个子页：书库按目录浏览、输入即筛选书名；搜索页默认全文检索正文（空格分隔多个关键词）。阅读器在标签页。命令面板里搜「Living Stone」可以随时单独打开。";
+  "左侧栏分「书库」「搜索」「标记」三个子页：书库按目录浏览、输入即筛选书名；搜索页默认全文检索正文（空格分隔多个关键词）；标记页汇总全库的高亮与下划线，可批量清理。阅读器在标签页。命令面板里搜「Living Stone」可以随时单独打开。";
 
 const ROOTS_DESC =
   "库内相对路径；可以添加多个根目录，各目录下的 Markdown 都会并入同一个书库。子文件夹自动识别为分类。";
@@ -18,6 +18,8 @@ const IGNORE_DESC =
   "被忽略的目录或单本书都不进索引：左侧书库看不到，检索也不会命中。目录可多个，书也可以一本一本单独忽略。";
 const TYPO_DESC =
   "阅读器里的「阅读设置」面板与这里改的是同一套设置，行末的 ↺ 分别恢复各项默认值。";
+const MARK_DESC =
+  "标记列表（侧栏「标记」页、阅读器目录里的「标记」页签）默认只认高亮与下划线。加粗、删除线要不要一起列出来，在这里单独打开。";
 
 type TypographyRow = "fontSize" | "lineHeight" | "paragraphGap";
 
@@ -34,6 +36,8 @@ type RowId =
   | "tocVisible"
   | "historyLimit"
   | "railDots"
+  | "noteBold"
+  | "noteStrike"
   | "autoCheck"
   | "checkNow"
   | "currentChangelog"
@@ -94,6 +98,14 @@ const ROWS: Record<RowId, { name: string; desc: string | ((version: string) => s
   railDots: {
     name: "显示滑轨圆点",
     desc: "在正文右侧的滚动滑轨上，为每个纲目标题标一个圆点；与目录面板是否展开无关。",
+  },
+  noteBold: {
+    name: "标记里也列出加粗",
+    desc: "默认只列高亮与下划线（侧栏「标记」页、阅读器目录里的「标记」页签都是）。加粗在长文里太常见，打开后列表会长很多。",
+  },
+  noteStrike: {
+    name: "标记里也列出删除线",
+    desc: "同上。删除线多半是改稿留下的痕迹，默认不列；需要清理时打开就能看到并批量删掉。",
   },
   autoCheck: {
     name: "自动检查更新",
@@ -192,6 +204,12 @@ export class LibrarySettingTab extends PluginSettingTab {
     this.row(containerEl, "historyLimit");
     this.row(containerEl, "railDots");
 
+    // ---------------------------------------------------------------- 标记
+    new Setting(containerEl).setName("标记").setHeading();
+    this.desc(containerEl, MARK_DESC);
+    this.row(containerEl, "noteBold");
+    this.row(containerEl, "noteStrike");
+
     // ---------------------------------------------------------------- 更新
     new Setting(containerEl).setName("更新").setHeading();
 
@@ -267,6 +285,11 @@ export class LibrarySettingTab extends PluginSettingTab {
         type: "group",
         heading: "阅读",
         items: [row("tocVisible"), row("historyLimit"), row("railDots")],
+      },
+      {
+        type: "group",
+        heading: "标记",
+        items: [{ name: "标记列表", desc: MARK_DESC }, row("noteBold"), row("noteStrike")],
       },
       {
         type: "group",
@@ -369,6 +392,8 @@ export class LibrarySettingTab extends PluginSettingTab {
       case "lineNumbers":
       case "tocVisible":
       case "railDots":
+      case "noteBold":
+      case "noteStrike":
       case "autoCheck":
         this.wireBool(setting, id);
         return;
@@ -448,11 +473,23 @@ export class LibrarySettingTab extends PluginSettingTab {
   /** 开关：默认值不同（railDots / autoCheckUpdate 默认是开），副作用也各自不同 */
   private wireBool(
     setting: Setting,
-    id: "fullWidth" | "indent" | "lineNumbers" | "tocVisible" | "railDots" | "autoCheck"
+    id:
+      | "fullWidth"
+      | "indent"
+      | "lineNumbers"
+      | "tocVisible"
+      | "railDots"
+      | "noteBold"
+      | "noteStrike"
+      | "autoCheck"
   ) {
     const s = this.plugin.settings;
     const value =
-      id === "railDots" ? s.railDots !== false : id === "autoCheck" ? s.autoCheckUpdate !== false : !!s[id];
+      id === "railDots"
+        ? s.railDots !== false
+        : id === "autoCheck"
+          ? s.autoCheckUpdate !== false
+          : !!s[id];
     setting.addToggle((t) =>
       t.setValue(value).onChange(async (v) => {
         if (id === "railDots") s.railDots = v;
@@ -464,8 +501,25 @@ export class LibrarySettingTab extends PluginSettingTab {
         if (id === "tocVisible" || id === "autoCheck") await this.plugin.saveSettings();
         else await this.save();
         if (id === "railDots") this.rail();
+        // 标记列表要跟着改：侧栏重画一版，开着的阅读器也重排目录面板
+        if (id === "noteBold" || id === "noteStrike") this.markKinds();
       })
     );
+  }
+
+  /**
+   * 改了「标记也认加粗 / 删除线」：重画侧栏与阅读器目录。
+   * 勾上新的一种时磁盘缓存里没有这一层（默认不存加粗），得让索引重扫一轮，
+   * 否则标记页会显示成「一处都没有」。
+   */
+  private markKinds() {
+    const rescanning = this.plugin.marksIndex?.kindsChanged() === true;
+    this.plugin.refreshViews();
+    for (const leaf of this.app.workspace.getLeavesOfType("living-stone-reader")) {
+      const v = leaf.view as unknown as { applyMarkKinds?: () => void };
+      v.applyMarkKinds?.();
+    }
+    if (rescanning) new Notice("标记范围变了，正在后台重新扫描书库");
   }
 
   /** vault 里所有出现过的目录（库内相对路径）及文件数，给书库路径输入做补全 */

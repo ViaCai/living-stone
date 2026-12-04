@@ -8,19 +8,42 @@
  * 选中文字在 plain 里找到之后，就能拿到原文里的起止位置。
  */
 
-export type FormatKind = "bold" | "strike" | "highlight";
+export type FormatKind = "bold" | "strike" | "highlight" | "underline";
 
-export const FORMAT_MARKER: Record<FormatKind, string> = {
-  bold: "**",
-  strike: "~~",
-  highlight: "==",
+/** 行内标记：加粗 / 删除线 / 高亮是同型成对标记，下划线在 Obsidian 里只能写成 `<u>…</u>` */
+export interface FormatMark {
+  open: string;
+  close: string;
+}
+
+export const FORMAT_MARK: Record<FormatKind, FormatMark> = {
+  bold: { open: "**", close: "**" },
+  strike: { open: "~~", close: "~~" },
+  highlight: { open: "==", close: "==" },
+  underline: { open: "<u>", close: "</u>" },
 };
 
 export const FORMAT_LABEL: Record<FormatKind, string> = {
   bold: "加粗",
   strike: "删除线",
   highlight: "高亮",
+  underline: "下划线",
 };
+
+/**
+ * 标记列表里默认认的格式。
+ * 高亮、下划线是「特意标出来的」，量少而有用；加粗和删除线在长文里太常见
+ * （书名、强调、引文都会用），默认列出来只会把列表淹掉，所以在设置里单独开关。
+ */
+export const NOTE_KINDS_DEFAULT: FormatKind[] = ["highlight", "underline"];
+
+/** 设置里的两个开关 → 标记列表要收哪几种格式 */
+export function noteKinds(bold: boolean, strike: boolean): ReadonlySet<FormatKind> {
+  const set = new Set<FormatKind>(NOTE_KINDS_DEFAULT);
+  if (bold) set.add("bold");
+  if (strike) set.add("strike");
+  return set;
+}
 
 export interface WrapResult {
   ok: boolean;
@@ -178,44 +201,44 @@ const BLOCK_PREFIX_RE =
   /^([ \t\u3000]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+))/;
 
 /** 包一段纯文字：首尾空白留在标记外面 */
-function wrapCore(text: string, marker: string): string {
+function wrapCore(text: string, mark: FormatMark): string {
   const leading = /^\s*/.exec(text)?.[0] ?? "";
   const rest = text.slice(leading.length);
   const trailing = /\s*$/.exec(rest)?.[0] ?? "";
   const core = rest.slice(0, rest.length - trailing.length);
   if (!core) return text;
-  return leading + marker + core + marker + trailing;
+  return leading + mark.open + core + mark.close + trailing;
 }
 
 /** 一段（不含空行的）原文包标记；里面若起了列表/标题，逐行包，别把 `- ` 圈进标记 */
-function wrapPiece(piece: string, marker: string): string {
+function wrapPiece(piece: string, mark: FormatMark): string {
   const lines = piece.split("\n");
   if (lines.length > 1 && lines.slice(1).some((line) => BLOCK_PREFIX_RE.test(line))) {
     return lines
       .map((line) => {
         const prefix = BLOCK_PREFIX_RE.exec(line)?.[1] ?? "";
-        return prefix + wrapCore(line.slice(prefix.length), marker);
+        return prefix + wrapCore(line.slice(prefix.length), mark);
       })
       .join("\n");
   }
-  return wrapCore(piece, marker);
+  return wrapCore(piece, mark);
 }
 
 /**
  * 跨段选择时逐段包标记：Markdown 的强调 / 高亮不能跨空行，
  * 一条 `**甲\n\n乙**` 渲染出来只有一半生效，所以按空行切开分别加。
  */
-function wrapSlice(slice: string, marker: string): string {
+function wrapSlice(slice: string, mark: FormatMark): string {
   const parts: string[] = [];
   let last = 0;
   const re = /\n[ \t\u3000]*\n/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(slice))) {
-    parts.push(wrapPiece(slice.slice(last, m.index), marker));
+    parts.push(wrapPiece(slice.slice(last, m.index), mark));
     parts.push(m[0]);
     last = m.index + m[0].length;
   }
-  parts.push(wrapPiece(slice.slice(last), marker));
+  parts.push(wrapPiece(slice.slice(last), mark));
   return parts.join("");
 }
 
@@ -239,13 +262,207 @@ function balanceRange(raw: string, start: number, end: number): { start: number;
 }
 
 /** 去掉范围内同类的行内标记：选中的原文里已经有 `**甲**乙` 时，再套一层会渲染成断开的 */
-function stripMarker(slice: string, marker: string): string {
-  return slice.split(marker).join("");
+function stripMarker(slice: string, mark: FormatMark): string {
+  let out = slice.split(mark.open).join("");
+  if (mark.close !== mark.open) out = out.split(mark.close).join("");
+  return out;
+}
+
+/** 标记配对表：由内向外一层层剥时按「哪一种格式」识别 */
+const PAIRS: Array<{ kind: FormatKind; open: string; close: string }> = (
+  Object.keys(FORMAT_MARK) as FormatKind[]
+).map((kind) => ({ kind, open: FORMAT_MARK[kind].open, close: FORMAT_MARK[kind].close }));
+
+/** 紧贴文字左侧的开标记（`**`、`~~`、`==`、`<u>`） */
+function openAt(tail: string): { kind: FormatKind; len: number } | null {
+  for (const p of PAIRS) if (tail.endsWith(p.open)) return { kind: p.kind, len: p.open.length };
+  return null;
+}
+
+/** 紧贴文字右侧的闭标记（`**`、`~~`、`==`、`</u>`） */
+function closeAt(head: string): { kind: FormatKind; len: number } | null {
+  for (const p of PAIRS) if (head.startsWith(p.close)) return { kind: p.kind, len: p.close.length };
+  return null;
+}
+
+export interface RemoveResult {
+  /** 只删掉那一对标记后的整篇原文（里面的字、内层标记都留着） */
+  text: string;
+  /** 被删掉的片段位置：左开标记一处、右闭标记一处 */
+  cuts: Array<{ start: number; end: number }>;
+}
+
+/**
+ * 从「渲染出来的那一段文字」反查原文，去掉它外围指定类型的那一对标记。
+ *
+ * 与 wrapSelection 的区别：那边是按选区加 / 减，这边是「标记管理」里点名要求删掉某一层。
+ * 难点是嵌套：`**==甲==**` 里要取消加粗，得先跨过高亮那一对再往外看，
+ * 所以按「由内向外逐层剥」的方式走，遇到同类型的那层才动手。
+ * 注意只能删标记本身：外层标记把内层整段包在里面，整段砍掉会把内层的格式一起带走。
+ *
+ * @param raw 文件原文
+ * @param kind 要取消的格式
+ * @param text 阅读视图里那一截渲染后的文字
+ * @param anchorRatio 它在正文里的相对位置，同一段文字出现多次时用来挑最近的一处
+ */
+export function removeFormatAt(
+  raw: string,
+  kind: FormatKind,
+  text: string,
+  anchorRatio = 0
+): RemoveResult | null {
+  const target = normalize(text);
+  if (!target) return null;
+
+  const index = buildPlainIndex(raw);
+  const positions: number[] = [];
+  for (let at = index.plain.indexOf(target); at >= 0; at = index.plain.indexOf(target, at + 1)) {
+    positions.push(at);
+  }
+  if (!positions.length) return null;
+
+  // 同一段文字可能有好几处，只有其中一处带着这个标记：按离阅读位置由近到远逐个试
+  const want = Math.min(1, Math.max(0, anchorRatio)) * index.plain.length;
+  positions.sort((a, b) => Math.abs(a - want) - Math.abs(b - want));
+
+  for (const pos of positions) {
+    const start = index.map[pos];
+    const end = index.map[pos + target.length - 1] + 1;
+    if (start === undefined || end === undefined) continue;
+    let s = start;
+    let e = end;
+    // 最多剥 6 层，防止病态文档把循环拖长
+    for (let depth = 0; depth < 6; depth++) {
+      const left = openAt(raw.slice(Math.max(0, s - 4), s));
+      const right = closeAt(raw.slice(e, e + 5));
+      if (!left || !right || left.kind !== right.kind) break;
+      const cutL = { start: s - left.len, end: s };
+      const cutR = { start: e, end: e + right.len };
+      if (left.kind === kind) {
+        return {
+          text: raw.slice(0, cutL.start) + raw.slice(cutL.end, cutR.start) + raw.slice(cutR.end),
+          cuts: [cutL, cutR],
+        };
+      }
+      s = cutL.start;
+      e = cutR.end;
+    }
+  }
+  return null;
+}
+
+/** 侧栏「标记」页要用的一处标记：位置是精确的，删除时直接按它切 */export interface FormatSpan {
+  kind: FormatKind;
+  /** 标记里的可见文字（内层标记已去掉） */
+  text: string;
+  /** 开标记在原文里的范围 */
+  open: [number, number];
+  /** 闭标记在原文里的范围 */
+  close: [number, number];
+  /** 所在行号（0 基） */
+  line: number;
+}
+
+/** 扫的时候只认这四种，顺序无所谓（各自的开标记互不为前缀） */
+const SCAN_TOKENS: Array<{ open: string; close: string; kind: FormatKind }> = [
+  { open: "==", close: "==", kind: "highlight" },
+  { open: "~~", close: "~~", kind: "strike" },
+  { open: "**", close: "**", kind: "bold" },
+  { open: "<u>", close: "</u>", kind: "underline" },
+];
+
+/** 显示用的纯文字：把内层标记一并去掉 */
+function stripInlineMarks(text: string): string {
+  return text
+    .replace(/\*\*|~~|==|<\/?u>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 在一行（或一段内层内容）里找标记，允许嵌套：`**==甲==**` 两条都收 */
+function scanRange(
+  raw: string,
+  from: number,
+  to: number,
+  line: number,
+  out: FormatSpan[]
+): void {
+  let i = from;
+  while (i < to) {
+    // 行内代码里的符号是字面量，不算标记
+    if (raw[i] === "`") {
+      const end = raw.indexOf("`", i + 1);
+      i = end < 0 || end >= to ? i + 1 : end + 1;
+      continue;
+    }
+    let hit: (typeof SCAN_TOKENS)[number] | null = null;
+    for (const t of SCAN_TOKENS) {
+      if (raw.startsWith(t.open, i)) {
+        hit = t;
+        break;
+      }
+    }
+    if (!hit) {
+      i++;
+      continue;
+    }
+    const closeAt = raw.indexOf(hit.close, i + hit.open.length);
+    if (closeAt < 0 || closeAt + hit.close.length > to) {
+      i += hit.open.length;
+      continue;
+    }
+    const innerFrom = i + hit.open.length;
+    if (!raw.slice(innerFrom, closeAt).trim()) {
+      // `****` 之类空标记直接跳过，别在列表里占一行
+      i = closeAt + hit.close.length;
+      continue;
+    }
+    out.push({
+      kind: hit.kind,
+      text: stripInlineMarks(raw.slice(innerFrom, closeAt)),
+      open: [i, innerFrom],
+      close: [closeAt, closeAt + hit.close.length],
+      line,
+    });
+    scanRange(raw, innerFrom, closeAt, line, out);
+    i = closeAt + hit.close.length;
+  }
+}
+
+/**
+ * 扫一篇原文里的全部标记（高亮 / 加粗 / 删除线 / 下划线）。
+ * 只做行内匹配，不追求解析器完备：代码块整段跳过，行内代码也跳过。
+ */
+export function scanFormats(raw: string): FormatSpan[] {
+  const out: FormatSpan[] = [];
+  if (!raw) return out;
+  // 不折 CRLF：位置要能直接拿去切原文，折过就写回不了原来的换行
+  const lines = raw.split("\n");
+  let off = 0;
+  let fence = "";
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n];
+    const trimmed = line.trim();
+    const mark = /^(```|~~~)/.exec(trimmed)?.[1] ?? "";
+    if (fence) {
+      // 只有同种围栏才算收尾
+      if (mark === fence) fence = "";
+      off += line.length + 1;
+      continue;
+    }
+    if (mark) {
+      fence = mark;
+      off += line.length + 1;
+      continue;
+    }
+    scanRange(raw, off, off + line.length, n, out);
+    off += line.length + 1;
+  }
+  return out;
 }
 
 /**
  * 在原文里找到选中文字，加 / 去行内标记。
- *
  * @param raw 文件原文
  * @param selected 阅读视图里选中的文字（`selection.toString()`）
  * @param kind 要加的格式
@@ -257,7 +474,7 @@ export function wrapSelection(
   kind: FormatKind,
   anchorRatio = 0
 ): WrapResult {
-  const marker = FORMAT_MARKER[kind];
+  const mark = FORMAT_MARK[kind];
   const target = normalize(selected);
   if (!target) return { ok: false, reason: "没有选中文字" };
 
@@ -281,11 +498,12 @@ export function wrapSelection(
   // 已经带着同样的标记：这次当成取消（只处理单段，跨段的标记是逐段加的，不好一次拆）
   if (
     single &&
-    start >= marker.length &&
-    raw.slice(start - marker.length, start) === marker &&
-    raw.slice(end, end + marker.length) === marker
+    start >= mark.open.length &&
+    raw.slice(start - mark.open.length, start) === mark.open &&
+    raw.slice(end, end + mark.close.length) === mark.close
   ) {
-    const text = raw.slice(0, start - marker.length) + raw.slice(start, end) + raw.slice(end + marker.length);
+    const text =
+      raw.slice(0, start - mark.open.length) + raw.slice(start, end) + raw.slice(end + mark.close.length);
     return { ok: true, text, removed: true, start, end, matches: positions.length };
   }
 
@@ -295,10 +513,35 @@ export function wrapSelection(
     ok: true,
     text:
       raw.slice(0, balanced.start) +
-      wrapSlice(stripMarker(raw.slice(balanced.start, balanced.end), marker), marker) +
+      wrapSlice(stripMarker(raw.slice(balanced.start, balanced.end), mark), mark) +
       raw.slice(balanced.end),
     start: balanced.start,
     end: balanced.end,
     matches: positions.length,
   };
+}
+
+/**
+ * 「跳到某一处标记」的目标，要在视图 state 里传，所以压成一个字符串。
+ * nth 是同一种格式、同一段文字在这篇里第几次出现（0 基）：
+ * 同一句出现多次时，光靠文字会跳到第一处。
+ */
+export interface MarkTarget {
+  kind: FormatKind;
+  text: string;
+  nth?: number;
+}
+
+/** state 里用不可见字符分隔，正文里不会出现，不会被误拆 */
+const MARK_SEP = "\u0001";
+
+export function encodeMarkTarget(target: MarkTarget): string {
+  return [target.kind, target.text, String(target.nth ?? 0)].join(MARK_SEP);
+}
+
+export function decodeMarkTarget(raw: string): MarkTarget | null {
+  if (!raw) return null;
+  const [kind, text, nth] = raw.split(MARK_SEP);
+  if (!kind || !text || !(kind in FORMAT_MARK)) return null;
+  return { kind: kind as FormatKind, text, nth: Number(nth) || 0 };
 }

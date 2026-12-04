@@ -1,4 +1,4 @@
-import { ItemView, Notice, WorkspaceLeaf, debounce } from "obsidian";
+import { ItemView, Notice, TFile, WorkspaceLeaf, debounce } from "obsidian";
 import { setPluginIcon } from "../icons";
 import { BookMeta, CoverSize, TreeNode } from "../types";
 import { Library, naturalCompare, normalizeRoot, rootDisplayName } from "../library";
@@ -10,6 +10,14 @@ import { openFloat, FloatPanel } from "../float";
 import { coverLink, plainPreview } from "../cover";
 import { ConfirmModal, PromptModal } from "../confirm";
 import { formatIndexInfo, type SearchIndexStatus } from "../search-index";
+import {
+  FORMAT_LABEL,
+  FORMAT_MARK,
+  encodeMarkTarget,
+  removeFormatAt,
+  scanFormats,
+  type FormatSpan,
+} from "../annotate";
 import type LivingStonePlugin from "../main";
 
 export const VIEW_TYPE_LIBRARY = "living-stone-library";
@@ -24,8 +32,8 @@ const OVERSCAN = 8;
 /** 每个分类默认画多少本；组末「继续显示」只加载本类，不影响别的组 */
 const FLAT_CAT_PAGE = 20;
 
-/** 左侧栏的两个子页 */
-type Tab = "library" | "search";
+/** 左侧栏的三个子页 */
+type Tab = "library" | "search" | "marks";
 
 interface RootGroup {
   key: string;
@@ -50,9 +58,22 @@ interface NowEntry {
   folder?: VaultFileLike;
 }
 
-const TAB_META: Record<Tab, { label: string; icon: string }> = {
-  library: { label: "书库", icon: "library" },
-  search: { label: "搜索", icon: "search" },
+/** 标记子页里的一行：一篇书里的一处标记 */
+interface MarkRow {
+  /** `${path}#${span.open[0]}`：重扫后下标会变，但它只在一次绘制内使用 */
+  key: string;
+  path: string;
+  title: string;
+  span: FormatSpan;
+}
+
+/** 全库标记先画多少行，滚到底再续一页：几千处一次全画出来侧栏会卡 */
+const MARKS_PAGE = 200;
+
+const TAB_META: Record<Tab, { label: string; icon: string; tip: string }> = {
+  library: { label: "书库", icon: "library", tip: "按目录浏览书库" },
+  search: { label: "搜索", icon: "search", tip: "全文检索正文" },
+  marks: { label: "标记", icon: "highlighter", tip: "管理全库的高亮 / 加粗等标记" },
 };
 
 /** 文件列表 / 回收站这些接口没有稳定公开类型，只声明本插件用得到的几个方法 */
@@ -172,6 +193,28 @@ export class LibrarySidebarView extends ItemView {
   /** 书库树里当前贴着高亮的那一行（换行元素时用它撤掉旧标记） */
   private revealFlashEl: HTMLElement | null = null;
 
+  // ---- 标记子页
+  /** 标记子页的筛选词（筛标记文字或书名），和另外两页各记各的 */
+  private marksFilter = "";
+  /** 勾选中的标记，键是「路径#开标记位置」：重画后下标会变，用它才稳 */
+  private marksPicked = new Set<string>();
+  /** 这一次画出来的行，删除时按 key 找回具体的标记 */
+  private marksRows: MarkRow[] = [];
+  /** 画出来的勾选框，全选时同步它们的勾选状态 */
+  private marksBoxes: HTMLInputElement[] = [];
+  private marksListEl: HTMLElement | null = null;
+  private marksFootEl: HTMLElement | null = null;
+  private marksStatusEl: HTMLElement | null = null;
+  /** 全库索引的订阅：离开标记页要退订，否则重画整页会白跑 */
+  private marksUnsub: (() => void) | null = null;
+  private marksRaf = 0;
+  /** 上一次整体重画列表的时间：扫描途中用它限流 */
+  private marksPaintAt = 0;
+  /** 现在画到第几页：滚到底就往后加一页，不用筛选也能看全 */
+  private marksLimit = MARKS_PAGE;
+  /** 还有没画出来的行 */
+  private marksMore = 0;
+
   /** 书库分组在展开清单里的键，和目录 rel 分开存，避免撞名 */
   private rootKey(i: number): string {
     return "@root:" + i;
@@ -278,6 +321,7 @@ export class LibrarySidebarView extends ItemView {
     this.libIndexUnsub = null;
     this.libFloat?.close();
     this.pane?.unmount();
+    this.unmountMarks();
     this.contentEl.empty();
   }
 
@@ -515,14 +559,14 @@ export class LibrarySidebarView extends ItemView {
     // 面板是挂 body 上的浮窗：重绘换了新按钮，就按新按钮的位置重新开一次
     if (this.libPanelOpen) this.openLibPanel();
 
-    // 子分页：书库（目录树）/ 搜索（全文检索）。两个子页共用一个输入框，
-    // 但各自保留自己的内容与结果，来回切不会丢。
+    // 子分页：书库（目录树）/ 搜索（全文检索）/ 标记（全库高亮等）。
+    // 三页共用一个输入框，但各自保留自己的内容与结果，来回切不会丢。
     this.tabsEl = root.createDiv({ cls: "lsb-tabs", attr: { role: "tablist" } });
-    for (const key of ["library", "search"] as Tab[]) {
+    for (const key of ["library", "search", "marks"] as Tab[]) {
       const meta = TAB_META[key];
       const b = this.tabsEl.createEl("button", {
         cls: "lsb-tab",
-        attr: { role: "tab", title: key === "library" ? "按目录浏览书库" : "全文检索正文" },
+        attr: { role: "tab", title: meta.tip },
       });
       b.setAttr("data-tab", key);
       const ic = b.createSpan({ cls: "lsb-tab-ic" });
@@ -543,6 +587,12 @@ export class LibrarySidebarView extends ItemView {
       if (this.tab === "search") {
         this.searchQuery = input.value;
         this.pane?.onQueryChange(this.searchQuery);
+      } else if (this.tab === "marks") {
+        this.marksFilter = input.value;
+        this.marksPicked.clear();
+        // 换了筛选词就从头一页开始，否则可能停在上一次的第三页上
+        this.marksLimit = MARKS_PAGE;
+        this.renderMarksList();
       } else {
         this.libFilter = input.value;
         // 输入词时只重绘树，正文书架会留在原地挡在结果上面；就地收掉，清空再放回来
@@ -931,25 +981,40 @@ export class LibrarySidebarView extends ItemView {
     }
     if (this.inputEl) {
       const search = this.tab === "search";
-      this.inputEl.value = search ? this.searchQuery : this.libFilter;
+      const marks = this.tab === "marks";
+      this.inputEl.value = search ? this.searchQuery : marks ? this.marksFilter : this.libFilter;
       this.inputEl.placeholder = search
         ? "检索正文，空格分隔多个关键词…"
-        : "筛选书名…";
+        : marks
+          ? "筛选标记文字或书名…"
+          : "筛选书名…";
       // 换页时词是代码塞进去的，不会触发 input，清空按钮得手动同步
       this.syncClear?.();
     }
     this.collapseBtn?.toggleClass("lsr-hidden", this.tab !== "library");
-    // 范围只对全文检索有意义，书库页不显示这个按钮
+    // 范围只对全文检索有意义，书库页 / 标记页不显示这个按钮
     this.scopeBtn?.toggleClass("lsr-hidden", this.tab !== "search");
     if (this.subEl) {
       const groups = this.rootGroups();
       this.subEl.setText(
         this.tab === "search"
           ? "全文检索"
-          : `${this.library.books.length} 篇 · ${this.library.buildTree().children.length} 类` +
-            (groups.length > 1 ? ` · ${groups.length} 库` : "")
+          : this.tab === "marks"
+            ? this.marksSummary()
+            : `${this.library.books.length} 篇 · ${this.library.buildTree().children.length} 类` +
+              (groups.length > 1 ? ` · ${groups.length} 库` : "")
       );
     }
+  }
+
+  /** 标记页的副标题：扫描进度 / 总处数 */
+  private marksSummary(): string {
+    const idx = this.plugin.marksIndex;
+    if (!idx) return "全库标记";
+    const st = idx.status();
+    if (!st.total) return "全库标记";
+    if (!st.done) return `扫描中 ${st.scanned}/${st.total} 篇`;
+    return `${st.marks} 处 · ${idx.entries().length} 篇`;
   }
 
   private renderBody() {
@@ -957,6 +1022,8 @@ export class LibrarySidebarView extends ItemView {
     if (!body) return;
     this.rememberScroll();
     body.empty();
+    // 除了标记页，别的页都不该留着全库扫描的订阅
+    if (this.tab !== "marks") this.unmountMarks();
 
     if (this.tab === "search") {
       if (!this.pane) this.pane = new SearchPane(this.plugin);
@@ -969,6 +1036,12 @@ export class LibrarySidebarView extends ItemView {
     }
 
     this.pane?.unmount();
+
+    if (this.tab === "marks") {
+      this.renderMarks(body);
+      return;
+    }
+
     // 筛选书名时让列表占满：正在阅读先收起来，免得结果被挤到下面
     if (!this.libFilter) this.renderReadingNow(body);
     this.treeEl = body.createDiv({ cls: "lsb-tree" });
@@ -1004,6 +1077,354 @@ export class LibrarySidebarView extends ItemView {
     }
     const rail = this.bodyEl?.querySelector<HTMLElement>(".lsb-now-rail");
     if (rail && this.scrollMemo.rail) rail.scrollLeft = this.scrollMemo.rail;
+  }
+
+  // ------------------------------------------------------------------ 标记子页
+
+  private renderMarks(body: HTMLElement) {
+    const idx = this.plugin.marksIndex;
+    if (!idx) {
+      body.createDiv({ cls: "lsb-marks-empty", text: "标记索引还没准备好，稍后再打开这个页签试试。" });
+      return;
+    }
+    const wrap = body.createDiv({ cls: "lsb-marks" });
+    this.marksStatusEl = wrap.createDiv({ cls: "lsb-marks-status" });
+    this.renderMarksKindHint(wrap);
+    this.marksListEl = wrap.createDiv({ cls: "lsb-marks-list" });
+    this.marksFootEl = wrap.createDiv({ cls: "lsb-marks-foot" });
+    // 滚到底自动续一页：几千处也能一条不漏地看，但 DOM 始终只有几页大小
+    this.marksListEl.addEventListener(
+      "scroll",
+      () => {
+        const list = this.marksListEl;
+        if (!list || !this.marksMore) return;
+        if (list.scrollTop + list.clientHeight < list.scrollHeight - 240) return;
+        this.marksLimit += MARKS_PAGE;
+        this.renderMarksList(true);
+      },
+      { passive: true }
+    );
+    // 扫描是异步的，边扫边出结果：订阅后每推一次进度就重画一版
+    if (!this.marksUnsub) this.marksUnsub = idx.subscribe(() => this.onMarksChanged());
+    if (!idx.started) idx.start();
+    this.marksLimit = MARKS_PAGE;
+    this.renderMarksList();
+  }
+
+  /** 一句小声明：加粗 / 删除线默认不列，想看得去设置里打开 */
+  private renderMarksKindHint(parent: HTMLElement) {
+    const off: string[] = [];
+    if (this.plugin.settings.noteBold !== true) off.push("加粗");
+    if (this.plugin.settings.noteStrike !== true) off.push("删除线");
+    if (!off.length) return;
+    parent.createDiv({
+      cls: "lsb-marks-hint",
+      text: `默认只列高亮与下划线；${off.join("、")}可在设置里打开。`,
+    });
+  }
+
+  /** 离开标记页：退订、停掉待重画，别让后台扫描一直刷别的页 */
+  private unmountMarks() {
+    this.marksUnsub?.();
+    this.marksUnsub = null;
+    if (this.marksRaf) {
+      window.cancelAnimationFrame(this.marksRaf);
+      this.marksRaf = 0;
+    }
+    this.marksStatusEl = null;
+    this.marksListEl = null;
+    this.marksFootEl = null;
+    this.marksRows = [];
+    this.marksBoxes = [];
+  }
+
+  /** 扫描途中会推很多次：合并到一帧里重画，别把侧栏刷抖 */
+  private onMarksChanged() {
+    if (this.marksRaf) return;
+    const st = this.plugin.marksIndex.status();
+    // 扫描期间每推一次都重画整个列表太贵（几百行）：只改那行进度，列表隔一会儿再整体换
+    if (!st.done && Date.now() - this.marksPaintAt < 500) {
+      this.updateMarksStatus(st);
+      if (this.subEl) this.subEl.setText(this.marksSummary());
+      return;
+    }
+    this.marksRaf = window.requestAnimationFrame(() => {
+      this.marksRaf = 0;
+      if (this.tab !== "marks") return;
+      this.marksPaintAt = Date.now();
+      // 保住滚动位置：否则边扫边跳回顶部，很像是「没更新」
+      this.renderMarksList(true);
+      if (this.subEl) this.subEl.setText(this.marksSummary());
+    });
+  }
+
+  /** 顶部那行进度 / 总数 */
+  private updateMarksStatus(st: {
+    scanned: number;
+    total: number;
+    done: boolean;
+    marks: number;
+    reused?: number;
+  }) {
+    const status = this.marksStatusEl;
+    if (!status) return;
+    status.empty();
+    if (!st.done && st.total) {
+      const cached = st.reused ? `（缓存 ${st.reused} 篇）` : "";
+      status.createSpan({ text: `正在扫描全库… ${st.scanned} / ${st.total} 篇${cached}` });
+      return;
+    }
+    status.createSpan({ text: `全库 ${st.marks} 处 · ${this.plugin.marksIndex.entries().length} 篇` });
+    const again = status.createEl("button", {
+      cls: "lsb-marks-rescan",
+      text: "重新扫描",
+      attr: { type: "button", title: "重新读一遍全库正文，找出所有标记" },
+    });
+    again.addEventListener("click", () => this.plugin.marksIndex.start());
+  }
+
+  private renderMarksList(keepScroll = false) {
+    const list = this.marksListEl;
+    if (!list) return;
+    const idx = this.plugin.marksIndex;
+    const st = idx.status();
+    this.updateMarksStatus(st);
+
+    const top = keepScroll ? list.scrollTop : 0;
+    list.empty();
+    const q = this.marksFilter.trim().toLowerCase();
+    const rows: MarkRow[] = [];
+    for (const entry of idx.entries()) {
+      for (const span of entry.spans) {
+        if (q && !(span.text + " " + entry.title).toLowerCase().includes(q)) continue;
+        rows.push({ key: `${entry.path}#${span.open[0]}`, path: entry.path, title: entry.title, span });
+      }
+    }
+    // 勾选的行可能已经被筛掉 / 删掉了，顺手清掉
+    const live = new Set(rows.map((r) => r.key));
+    for (const k of Array.from(this.marksPicked)) if (!live.has(k)) this.marksPicked.delete(k);
+
+    if (!rows.length) {
+      this.marksRows = [];
+      this.marksMore = 0;
+      const empty = list.createDiv({ cls: "lsb-marks-empty" });
+      empty.setText(
+        !st.done && st.total
+          ? "正在扫描…"
+          : q
+            ? "没有匹配的标记。"
+            : "还没有任何标记。在阅读器里选中文字，用划词工具条就能加上。"
+      );
+      this.syncMarksFoot();
+      return;
+    }
+
+    // 每组有几条，先数好，省得每画一行都过一遍
+    const counts = new Map<string, number>();
+    for (const row of rows) counts.set(row.path, (counts.get(row.path) ?? 0) + 1);
+
+    const drawn: MarkRow[] = [];
+    this.marksBoxes = [];
+    let lastPath = "";
+    for (const row of rows) {
+      if (drawn.length >= this.marksLimit) break;
+      if (row.path !== lastPath) {
+        lastPath = row.path;
+        const head = list.createDiv({ cls: "lsb-mark-book", attr: { title: row.path } });
+        head.createSpan({ cls: "lsb-mark-book-name", text: row.title });
+        head.createSpan({ cls: "lsb-mark-book-n", text: String(counts.get(row.path) ?? 1) });
+        head.addEventListener("click", () => void this.openBookAt(row.path));
+      }
+
+      const line = list.createDiv({ cls: "lsb-mark-row" });
+      line.dataset.kind = row.span.kind;
+      const box = line.createEl("input", {
+        cls: "lsb-mark-pick",
+        attr: { type: "checkbox", "aria-label": "选中这处标记" },
+      });
+      box.checked = this.marksPicked.has(row.key);
+      // 勾选框自己不该跳走
+      for (const evt of ["click", "pointerdown"]) {
+        box.addEventListener(evt, (e: Event) => e.stopPropagation());
+      }
+      box.addEventListener("change", () => {
+        if (box.checked) this.marksPicked.add(row.key);
+        else this.marksPicked.delete(row.key);
+        this.syncMarksFoot();
+      });
+
+      const main = line.createDiv({ cls: "lsb-mark-main" });
+      main.createSpan({ cls: "lsb-mark-kind", text: FORMAT_LABEL[row.span.kind] });
+      main.createSpan({ cls: "lsb-mark-text", text: row.span.text });
+      line.setAttr(
+        "title",
+        `${FORMAT_LABEL[row.span.kind]}：${row.span.text}\n单击打开这篇并跳到这一处`
+      );
+      line.addEventListener("click", () => void this.openMark(row));
+      this.marksBoxes.push(box);
+      drawn.push(row);
+    }
+
+    this.marksRows = drawn;
+    this.marksMore = rows.length - drawn.length;
+    if (this.marksMore > 0) {
+      const more = list.createDiv({
+        cls: "lsb-marks-more",
+        text: `已显示 ${drawn.length} / ${rows.length} 处 · 继续向下滚动加载`,
+      });
+      more.addEventListener("click", () => {
+        this.marksLimit += MARKS_PAGE;
+        this.renderMarksList(true);
+      });
+    }
+    this.syncMarksFoot();
+    if (keepScroll) list.scrollTop = top;
+  }
+
+  private syncMarksFoot() {
+    const foot = this.marksFootEl;
+    if (!foot) return;
+    foot.empty();
+    const total = this.marksRows.length;
+    const n = this.marksPicked.size;
+    if (!total) return;
+
+    const all = foot.createEl("button", {
+      cls: "lsb-mark-btn",
+      text: n >= total && n > 0 ? "取消全选" : "全选",
+      attr: { type: "button" },
+    });
+    all.addEventListener("click", () => {
+      const clear = this.marksPicked.size >= total;
+      this.marksPicked.clear();
+      if (!clear) for (const r of this.marksRows) this.marksPicked.add(r.key);
+      for (const box of this.marksBoxes) box.checked = this.marksPicked.size > 0;
+      this.syncMarksFoot();
+    });
+
+    const del = foot.createEl("button", {
+      cls: "lsb-mark-btn lsb-mark-del",
+      text: n ? `取消标记 ${n}` : "取消标记",
+      attr: {
+        type: "button",
+        title: "只去掉 ==、~~、<u> 这些标记符号，正文文字一个字都不动",
+      },
+    });
+    del.disabled = n === 0;
+    del.addEventListener("click", () => void this.removePickedMarks());
+  }
+
+  /** 打开某一篇并跳到这一处标记 */
+  private async openMark(row: MarkRow) {
+    const book = this.library.byPath.get(row.path);
+    if (!book) {
+      new Notice(`找不到这篇：${row.path}`);
+      return;
+    }
+    // 同一段文字在一篇里可能出现多次：数一下这是第几处，阅读器按序对号入座
+    const entry = this.plugin.marksIndex.entries().find((e) => e.path === row.path);
+    const nth = (entry?.spans ?? [])
+      .filter((s) => s.kind === row.span.kind && s.text === row.span.text)
+      .findIndex((s) => s.open[0] === row.span.open[0]);
+    await this.plugin.activateReader(book, {
+      mark: encodeMarkTarget({ kind: row.span.kind, text: row.span.text, nth: Math.max(0, nth) }),
+    });
+  }
+
+  private async openBookAt(path: string) {
+    const book = this.library.byPath.get(path);
+    if (!book) {
+      new Notice(`找不到这篇：${path}`);
+      return;
+    }
+    await this.plugin.activateReader(book);
+  }
+
+  /** 把勾选的标记从各自的原文里去掉（每篇一次写盘） */
+  private async removePickedMarks() {
+    const picked = this.marksRows.filter((r) => this.marksPicked.has(r.key));
+    if (!picked.length) return;
+    const byPath = new Map<string, MarkRow[]>();
+    for (const row of picked) {
+      const list = byPath.get(row.path) ?? [];
+      list.push(row);
+      byPath.set(row.path, list);
+    }
+
+    let removed = 0;
+    let missed = 0;
+    const touched: string[] = [];
+    for (const [path, rows] of byPath) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) {
+        missed += rows.length;
+        continue;
+      }
+      let raw = "";
+      try {
+        raw = await this.app.vault.read(file);
+      } catch {
+        missed += rows.length;
+        continue;
+      }
+      const drop = new Uint8Array(raw.length);
+      let hit = 0;
+      for (const row of rows) {
+        const cuts = this.cutsFor(raw, row.span);
+        if (!cuts) {
+          missed++;
+          continue;
+        }
+        for (const [s, e] of cuts) {
+          for (let i = Math.max(0, s); i < Math.min(raw.length, e); i++) drop[i] = 1;
+        }
+        hit++;
+      }
+      if (!hit) {
+        missed += rows.length;
+        continue;
+      }
+      let next = "";
+      for (let i = 0; i < raw.length; i++) if (!drop[i]) next += raw[i];
+      try {
+        await this.app.vault.modify(file, next);
+      } catch (e) {
+        console.warn("[Living Stone] 写入失败", path, e);
+        missed += rows.length;
+        continue;
+      }
+      removed += hit;
+      touched.push(path);
+      // 剩下的标记就是重新扫一遍的结果，省一次读盘
+      this.plugin.marksIndex.set(path, scanFormats(next));
+    }
+
+    this.marksPicked.clear();
+    if (removed) {
+      this.plugin.noteBookEdited();
+      this.plugin.refreshReaderFor(touched);
+    }
+    new Notice(
+      removed
+        ? `已取消 ${removed} 处标记，正文文字保留${missed ? `；${missed} 处对不上已跳过` : ""}`
+        : "这些标记在原文里对不上，没有改动"
+    );
+    this.renderMarksList();
+  }
+
+  /** 标记在原文里的两段切口；文件被改过、位置对不上时按内容再找一次 */
+  private cutsFor(raw: string, span: FormatSpan): Array<[number, number]> | null {
+    const pair = FORMAT_MARK[span.kind];
+    const [os, oe] = span.open;
+    const [cs, ce] = span.close;
+    if (raw.slice(os, oe) === pair.open && raw.slice(cs, ce) === pair.close) {
+      return [
+        [os, oe],
+        [cs, ce],
+      ];
+    }
+    const res = removeFormatAt(raw, span.kind, span.text, os / Math.max(1, raw.length));
+    return res ? res.cuts.map((c) => [c.start, c.end] as [number, number]) : null;
   }
 
   // ------------------------------------------------------------ 正在阅读

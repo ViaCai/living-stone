@@ -92,6 +92,13 @@ export interface LibrarySettings {
   tocVisible: boolean;
   /** 右侧滑轨上是否显示纲目圆点（与目录面板展开状态无关） */
   railDots: boolean;
+  /**
+   * 标记列表（侧栏「标记」页、阅读器目录里的「标记」页签）是否也列加粗。
+   * 默认只列高亮与下划线：加粗在长文里太常见，列出来会把列表淹掉。
+   */
+  noteBold: boolean;
+  /** 标记列表是否也列删除线（同上，默认关） */
+  noteStrike: boolean;
   /** 底部状态栏：总字数 */
   statusChars: boolean;
   /** 底部状态栏：全文进度 */
@@ -157,6 +164,8 @@ export const DEFAULT_SETTINGS: LibrarySettings = {
   indent: true,
   tocVisible: true,
   railDots: true,
+  noteBold: false,
+  noteStrike: false,
   statusChars: true,
   statusOverall: true,
   statusChapter: true,
