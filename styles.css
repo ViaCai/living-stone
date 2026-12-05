@@ -1580,6 +1580,8 @@
   color: var(--text-normal);
   user-select: text;
   -webkit-user-select: text;
+  /* 尽量减少 iOS 长按 callout；选区本身保持原生，三端拖选行为一致 */
+  -webkit-touch-callout: none;
   cursor: text;
 }
 
@@ -5795,6 +5797,12 @@
   display: none;
 }
 
+/* 触屏：工具条钉在屏幕底部中央，和系统选区菜单各占一边，也不随选区变化上下跳 */
+.lsr-sel-bar.lsr-sel-bar-fixed.lsr-sel-bar-fixed {
+  top: auto;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+}
+
 .lsr-sel-bar .lsr-sel-btn.lsr-sel-btn {
   display: inline-flex;
   align-items: center;
@@ -5846,15 +5854,19 @@
   }
 }
 
-/* 窄屏（手机竖屏）五个按钮会顶出屏幕：只留图标，名称仍可从 aria-label / title 看到。
-   「取消…」小条只有一个按钮，保留文字，否则只剩一个看不懂的图标。 */
-@media (max-width: 400px) {
-  .lsr-sel-bar:not(.lsr-fmt-bar) .lsr-sel-label {
-    display: none;
+/* 窄屏（安卓常见 360~400px）五个按钮带文字会顶出屏幕：收紧间距、允许折行，
+   文字要保留——隐藏后和 iPhone 上的工具条长得不一样，用户看不出哪个按钮是什么。 */
+@media (max-width: 440px) {
+  .lsr-sel-bar:not(.lsr-fmt-bar) .lsr-sel-btn.lsr-sel-btn {
+    height: 30px;
+    padding: 0 5px;
+    gap: 2px;
+    font-size: 11px;
   }
 
-  .lsr-sel-bar:not(.lsr-fmt-bar) .lsr-sel-btn.lsr-sel-btn {
-    padding: 0 9px;
+  .lsr-sel-icon .svg-icon {
+    width: 14px;
+    height: 14px;
   }
 }
 

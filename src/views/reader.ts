@@ -1,4 +1,4 @@
-import { ItemView, WorkspaceLeaf, MarkdownRenderer, ViewStateResult, TFile, Notice } from "obsidian";
+import { ItemView, WorkspaceLeaf, MarkdownRenderer, ViewStateResult, TFile, Notice, Platform } from "obsidian";
 import { setPluginIcon } from "../icons";
 import { BookMeta, DEFAULT_SETTINGS, TYPO_DEFAULTS, TocEntry, TypographyField } from "../types";
 import { prepare, Prepared, VERSE_RE } from "../markdown";
@@ -22,6 +22,11 @@ export const VIEW_TYPE_READER = "living-stone-reader";
 
 /** 单篇内最多高亮多少处，防止常见字把 DOM 撑爆 */
 const MAX_MARKS = 500;
+
+/** 工具条与选区之间留的缝，免得盖住刚选中的字 */
+const SEL_BAR_GAP = 10;
+/** 选区停止变化多久才浮出工具条：拖选过程中不定位，避免弹窗上下闪 */
+const SEL_BAR_SETTLE_MS = 220;
 
 /** 目录面板里的第一篇文档标记（高亮 / 加粗 / 删除线 / 下划线） */
 interface DocNote {
@@ -107,6 +112,8 @@ export class ReaderView extends ItemView {
   private selBarEl: HTMLElement | null = null;
   private selTimer = 0;
   private selBound = false;
+  /** 选区停稳时的快照：工具条按钮用它取文字，位置只在首次浮出时算一次 */
+  private selSnapshot: { range: Range; text: string } | null = null;
   /** 点到已有格式时弹出的「取消…」小条（与划词工具条分开，两者不会同时出现） */
   private fmtBarEl: HTMLElement | null = null;
   private fmtHit: { kind: FormatKind; text: string; ratio: number } | null = null;
@@ -515,6 +522,10 @@ export class ReaderView extends ItemView {
     this.bodyEl = body;
     // 点已有格式的文字弹「取消…」：委托在正文上，正文重画后自然失效、不用手动解绑
     body.addEventListener("click", (evt) => this.onBodyClick(evt));
+    // 触屏上不弹系统的长按 / 选区菜单，只用我们自己的工具条
+    body.addEventListener("contextmenu", (evt) => {
+      if (this.isTouchLayout()) evt.preventDefault();
+    });
     const prepared = this.prepared;
     const token = this.loadToken;
 
@@ -1285,8 +1296,8 @@ export class ReaderView extends ItemView {
   private onScroll = () => {
     const el = this.readerEl;
     if (!el) return;
-    // 正文滚走了，工具条还钉在原处就会挡住字，直接收起（选区也会随之消失）
-    this.hideSelBar();
+    // 底部工具条滚动不影响它；贴选区的工具条滚完就脱离了，收掉
+    if (!this.isBottomBar()) this.hideSelBar();
     this.hideFmtBar();
     if (this.currentBook) this.scrollMemo.set(this.currentBook.path, el.scrollTop);
     const now = Date.now();
@@ -1925,17 +1936,22 @@ export class ReaderView extends ItemView {
 
   // ------------------------------------------------------------ 划词工具条
 
-  /** 拖选时选区每帧都变，延后一拍再定位，工具条才不会抖 */
+  /**
+   * 全平台统一：只读浏览器原生选区，绝不改写它。
+   * 之前在 selectionchange 里 removeAllRanges() 去抢系统菜单，结果安卓只能选一个字、
+   * iOS 拖选时工具条上下闪；系统选区交给系统，选区本身才稳。
+   */
   private scheduleSelectionBar() {
-    if (this.selTimer) return;
+    // 每次变化都重开计时：拖选过程中一次都不定位，停手 220ms 后才浮出
+    window.clearTimeout(this.selTimer);
     this.selTimer = window.setTimeout(() => {
       this.selTimer = 0;
       this.syncSelectionBar();
-    }, 140);
+    }, SEL_BAR_SETTLE_MS);
   }
 
-  /** 当前选区：只认落在正文里、非空、且不是工具条自己的选区 */
-  private currentSelection(): { range: Range; text: string } | null {
+  /** 从浏览器现读选区：只认落在正文里、非空、且不是工具条自己的选区 */
+  private liveSelection(): { range: Range; text: string } | null {
     const body = this.bodyEl;
     if (!body) return null;
     const sel = activeDocument.getSelection?.();
@@ -1949,13 +1965,31 @@ export class ReaderView extends ItemView {
     return text ? { range, text } : null;
   }
 
+  /** 工具条动作取文字：优先现读，原生选区刚被系统清掉时用停稳时的快照兜底 */
+  private currentSelection(): { range: Range; text: string } | null {
+    const live = this.liveSelection();
+    if (live) return live;
+    const snap = this.selSnapshot;
+    const body = this.bodyEl;
+    if (!snap || !body) return null;
+    try {
+      return body.contains(snap.range.commonAncestorContainer) ? snap : null;
+    } catch {
+      return null;
+    }
+  }
+
   private syncSelectionBar() {
-    const hit = this.currentSelection();
-    if (!hit) {
+    const live = this.liveSelection();
+    if (!live) {
       this.hideSelBar();
       return;
     }
-    this.showSelBar(hit.range);
+    // 位置只在工具条从隐藏到显示时算一次；之后拖手柄扩展选区也不重定位，杜绝闪动
+    if (!this.selBarEl || this.selBarEl.classList.contains("lsr-hidden")) {
+      this.showSelBar(live.range);
+    }
+    this.selSnapshot = { range: live.range, text: live.text };
   }
 
   /** 工具条只建一次，挂在 body 上：正文容器是滚动区，放里面会被裁掉 */
@@ -1993,34 +2027,80 @@ export class ReaderView extends ItemView {
     return bar;
   }
 
+  /**
+   * 只有 iOS 的系统选区菜单禁不掉，工具条钉在屏幕底部和它错开；
+   * 安卓没有这个菜单（用户实测），和桌面一样贴着选区更好点。
+   * 这里只决定工具条位置，选区本身全平台交给系统处理。
+   */
+  private isBottomBar(): boolean {
+    return this.isTouchLayout() && !Platform.isAndroidApp;
+  }
+
+  /** 触屏设备：只决定工具条放在哪里，不参与选区处理（选区全平台交给系统） */
+  private isTouchLayout(): boolean {
+    try {
+      // 手机 / 平板是「无 hover + 粗指针」；触屏笔记本鼠标为主，不能误判成手机
+      if (window.matchMedia?.("(hover: none) and (pointer: coarse)")?.matches) return true;
+    } catch {
+      /* 老 WebView 没有 matchMedia，继续看触摸能力 */
+    }
+    const nav = typeof navigator !== "undefined" ? navigator : null;
+    const touchWindow = window as Window & { ontouchstart?: unknown };
+    // maxTouchPoints>0 的触屏笔记本仍以鼠标为主，必须同时真有 touchstart 处理器才算
+    return (
+      !!nav &&
+      (nav.maxTouchPoints ?? 0) > 0 &&
+      typeof touchWindow.ontouchstart === "function"
+    );
+  }
+
   private showSelBar(range: Range) {
     const bar = this.ensureSelBar();
     // 先显示再量尺寸：隐藏时 offsetWidth 是 0，算出来会贴边
     bar.removeClass("lsr-hidden");
+    const vw = window.innerWidth || 800;
+    const w = bar.offsetWidth || 220;
+
+    if (this.isBottomBar()) {
+      // iOS：钉在屏幕底部中央。系统菜单在选区附近弹，两边不重叠；
+      // 位置固定，拖选、滚动时弹窗都不会上下闪。
+      bar.style.removeProperty("top");
+      bar.style.removeProperty("bottom");
+      bar.addClass("lsr-sel-bar-fixed");
+      bar.style.left = `${Math.round(Math.max(8, (vw - w) / 2))}px`;
+      return;
+    }
+
+    // 桌面：贴选区上方，上面没地方就翻到下方
+    bar.removeClass("lsr-sel-bar-fixed");
     let rects: DOMRect[] = [];
     try {
-      rects = Array.from(range.getClientRects());
+      rects = Array.from(range.getClientRects?.() ?? []);
     } catch {
       rects = [];
     }
-    const hits = rects.filter((r) => r.width > 0 || r.height > 0);
-    if (!hits.length) hits.push(range.getBoundingClientRect());
+    const hits = rects.filter((r) => r && (r.width > 0 || r.height > 0));
+    if (!hits.length) {
+      try {
+        const fallback = range.getBoundingClientRect?.();
+        if (fallback) hits.push(fallback);
+      } catch {
+        /* 量不到就不乱贴一个角 */
+      }
+    }
+    if (!hits.length) return;
     const rect = hits[hits.length - 1];
-    const vw = window.innerWidth || 800;
-    const vh = window.innerHeight || 600;
-    const w = bar.offsetWidth || 220;
     const h = bar.offsetHeight || 34;
-    let left = rect.left + rect.width / 2 - w / 2;
-    left = Math.max(8, Math.min(left, Math.max(8, vw - w - 8)));
-    // 默认贴在选区上方；上面没地方就翻到下方
-    let top = rect.top - h - 10;
-    if (top < 8) top = rect.bottom + 10;
-    top = Math.max(8, Math.min(top, Math.max(8, vh - h - 8)));
-    bar.style.left = `${Math.round(left)}px`;
-    bar.style.top = `${Math.round(top)}px`;
+    const vh = window.innerHeight || 600;
+    const left = rect.left + rect.width / 2 - w / 2;
+    let top = rect.top - h - SEL_BAR_GAP;
+    if (top < 8) top = rect.bottom + SEL_BAR_GAP;
+    bar.style.left = `${Math.round(Math.max(8, Math.min(left, Math.max(8, vw - w - 8))))}px`;
+    bar.style.top = `${Math.round(Math.max(8, Math.min(top, Math.max(8, vh - h - 8))))}px`;
   }
 
   private hideSelBar(detach = false) {
+    this.selSnapshot = null;
     const bar = this.selBarEl;
     if (!bar) return;
     bar.addClass("lsr-hidden");
@@ -2246,6 +2326,17 @@ export class ReaderView extends ItemView {
     const top = reader.scrollTop;
     const token = this.loadToken;
 
+    // iOS 上若原生选区还挂在旧正文节点里，replaceWith 会把视口带回顶部并闪一下。
+    // 走到这里用户已经点了工具条按钮，选区不再有用，先把系统选区收掉再换 DOM。
+    const sel = activeDocument.getSelection?.();
+    if (sel && !sel.isCollapsed) {
+      try {
+        sel.removeAllRanges();
+      } catch {
+        /* 收不掉也不影响重绘 */
+      }
+    }
+
     // 离屏容器：挂进 body 才能正常渲染内嵌内容，但不上屏、不参与布局
     const sink = activeDocument.createElement("div");
     sink.className = bodyClass + " lsr-render-sink";
@@ -2270,11 +2361,26 @@ export class ReaderView extends ItemView {
     target.replaceWith(sink);
     this.bodyEl = sink;
     sink.addEventListener("click", (evt) => this.onBodyClick(evt));
+    sink.addEventListener("contextmenu", (evt) => {
+      if (this.isTouchLayout()) evt.preventDefault();
+    });
 
     this.prepared = prepared;
     this.decorateBody(sink);
     if (this.tocEl) this.renderToc(this.tocEl);
-    (this.readerEl ?? reader).scrollTop = top;
+    // .lsr-reader 默认 scroll-behavior:smooth：替换正文后浏览器若把 scrollTop 归零，
+    // 直接赋值会从顶部一路滚回来，看着就是「跳回首页再闪回」。临时关掉平滑并补几帧。
+    const putScroll = () => {
+      const r = this.readerEl ?? reader;
+      // 没有布局信息时（无头测试 / 还没排版）别用 0 当上限，原样放回去
+      const max = r.scrollHeight > r.clientHeight ? r.scrollHeight - r.clientHeight : Infinity;
+      r.addClass("lsr-instant");
+      r.scrollTop = Math.min(top, max);
+      r.removeClass("lsr-instant");
+    };
+    putScroll();
+    window.requestAnimationFrame(putScroll);
+    window.setTimeout(putScroll, 80);
     this.updateStatus();
     // 书目 mtime 与检索索引跟着更新，否则搜到的还是旧正文；
     // 带上路径，侧栏「标记」页只重扫这一篇

@@ -5404,6 +5404,147 @@ async function testSelectionTools() {
   check("写回后通知插件更新索引", edits === 1, String(edits));
   check("写完把工具条收起来", bar.classList.contains("lsr-hidden"));
 
+  // ---- iOS 回归：重画正文时不能带着旧选区，也不能被平滑滚动带回顶部
+  const readerEl = (view as any).readerEl as any;
+  const editsBefore = edits;
+  const shOwn = Object.getOwnPropertyDescriptor(readerEl, "scrollHeight");
+  const chOwn = Object.getOwnPropertyDescriptor(readerEl, "clientHeight");
+  Object.defineProperty(readerEl, "scrollHeight", { configurable: true, value: 3000 });
+  Object.defineProperty(readerEl, "clientHeight", { configurable: true, value: 1000 });
+  readerEl.scrollTop = 1200;
+  const rerenderNode = (view.contentEl.querySelector(".lsr-body") as any);
+  const rw = document.createTreeWalker(rerenderNode, NodeFilter.SHOW_TEXT);
+  let rr: any = null;
+  for (let n = rw.nextNode(); n; n = rw.nextNode()) {
+    if ((n.textContent as string).includes(needle)) { rr = n; break; }
+  }
+  const rrAt = (rr.textContent as string).indexOf(needle);
+  const rrRange = document.createRange();
+  rrRange.setStart(rr, rrAt);
+  rrRange.setEnd(rr, rrAt + needle.length);
+  sel.removeAllRanges();
+  sel.addRange(rrRange);
+  await (view as any).repaintBody(disk);
+  check("重画前收掉旧选区（iOS 不会跳回顶部）", sel.isCollapsed);
+  check("重画后滚动位置保持", readerEl.scrollTop === 1200, String(readerEl.scrollTop));
+  if (shOwn) Object.defineProperty(readerEl, "scrollHeight", shOwn);
+  else delete readerEl.scrollHeight;
+  if (chOwn) Object.defineProperty(readerEl, "clientHeight", chOwn);
+  else delete readerEl.clientHeight;
+  edits = editsBefore; // 这次额外重画只为断言，别污染后面的计数用例
+
+  // ---- 全平台统一：原生选区全程不动，工具条等选区停稳才浮出
+  const mmOwn = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  const currentBody = view.contentEl.querySelector(".lsr-body") as any;
+  const walker2 = document.createTreeWalker(currentBody, NodeFilter.SHOW_TEXT);
+  let touchNode: any = null;
+  let touchAt = -1;
+  for (let n = walker2.nextNode(); n; n = walker2.nextNode()) {
+    const at = (n.textContent as string).indexOf(needle);
+    if (at >= 0) {
+      touchNode = n;
+      touchAt = at;
+      break;
+    }
+  }
+  check("定位前提：找到写完后的文本节点", !!touchNode);
+  const settle = () => new Promise((r) => window.setTimeout(r, 300));
+  const clearSel = async () => {
+    sel.removeAllRanges();
+    document.dispatchEvent(new window.Event("selectionchange"));
+    await settle();
+  };
+  const selectText = (text: string, top: number, bottom: number) => {
+    const at = (touchNode.textContent as string).indexOf(text);
+    const r = document.createRange();
+    r.setStart(touchNode, at);
+    r.setEnd(touchNode, at + text.length);
+    (r as any).getClientRects = () => [
+      { top, bottom, left: 100, right: 160, width: 60, height: bottom - top },
+    ];
+    sel.removeAllRanges();
+    sel.addRange(r);
+    return r;
+  };
+  const setTouch = (touch: boolean) =>
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: () => ({ matches: touch }),
+    });
+
+  // 桌面：贴选区上方，且全程不碰原生选区
+  setTouch(false);
+  await clearSel();
+  selectText(needle, 400, 430);
+  document.dispatchEvent(new window.Event("selectionchange"));
+  check("桌面拖选期间工具条不浮出（不闪）", bar.classList.contains("lsr-hidden"));
+  await settle();
+  check("桌面选区停稳后浮出工具条", !bar.classList.contains("lsr-hidden"));
+  check("桌面工具条贴在选区上方", parseFloat(bar.style.top) < 400, bar.style.top);
+  check("桌面全程保留原生选区", !sel.isCollapsed);
+
+  // 触屏：钉在屏幕底部，系统菜单在选区附近弹，两边不抢位置
+  setTouch(true);
+  await clearSel();
+  selectText(needle, 400, 430);
+  document.dispatchEvent(new window.Event("selectionchange"));
+  check("触屏拖选期间工具条不浮出（不闪）", bar.classList.contains("lsr-hidden"));
+  await settle();
+  check("触屏选区停稳后浮出工具条", !bar.classList.contains("lsr-hidden"));
+  check("触屏工具条固定在底部（top 不再跳）", bar.classList.contains("lsr-sel-bar-fixed") && !bar.style.top, bar.style.top);
+  check("触屏工具条用底部安全区定位", !bar.style.bottom, bar.style.bottom);
+  check("触屏全程保留原生选区（能拖选多个字）", !sel.isCollapsed);
+  check("触屏工具条拿着完整文字", (view as any).currentSelection()?.text === needle);
+
+  // 拖手柄扩展选区：文字更新，但位置不动，杜绝上下闪
+  const leftBefore = bar.style.left;
+  const bottomBefore = bar.style.bottom;
+  const tail = (touchNode.textContent as string).slice(touchAt + needle.length, touchAt + needle.length + 2);
+  const longer = needle + tail;
+  selectText(longer, 30, 60);
+  document.dispatchEvent(new window.Event("selectionchange"));
+  await settle();
+  check("扩展选区后工具条位置不跳动", bar.style.left === leftBefore && bar.style.bottom === bottomBefore, `${leftBefore} / ${bar.style.left}`);
+  check("扩展选区后文字跟着更新", (view as any).currentSelection()?.text === longer);
+
+  // ---- 滚动与复制：触屏工具条钉在底部，滚动不收、复制拿完整文字
+  ((view as any).readerEl ?? currentBody).dispatchEvent(new window.Event("scroll"));
+  check("滚动时触屏工具条不消失", !bar.classList.contains("lsr-hidden") && bar.classList.contains("lsr-sel-bar-fixed"));
+  copied = "";
+  btn("复制").click();
+  await waitUntil(() => !!copied);
+  check("复制拿到扩展后的完整文字", copied === longer, copied);
+
+  // ---- 安卓与 iPhone 走同一条路径：不再有平台特判，也不再收原生选区
+  (Platform as any).isAndroidApp = true;
+  await clearSel();
+  selectText(needle, 320, 350);
+  document.dispatchEvent(new window.Event("selectionchange"));
+  await settle();
+  check("安卓同样保留原生选区", !sel.isCollapsed);
+  check("安卓工具条贴着选区（不钉底部）", !bar.classList.contains("lsr-sel-bar-fixed") && parseFloat(bar.style.top) < 320, bar.style.top);
+  copied = "";
+  btn("复制").click();
+  await waitUntil(() => !!copied);
+  check("安卓复制拿完整文字", copied === needle, copied);
+  (Platform as any).isAndroidApp = false;
+
+  // 触屏笔记本 maxTouchPoints>0 但鼠标为主，不能当手机处理
+  const navOwn = Object.getOwnPropertyDescriptor(window.navigator, "maxTouchPoints");
+  Object.defineProperty(window.navigator, "maxTouchPoints", { configurable: true, value: 5 });
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: () => ({ matches: false }),
+  });
+  check("触屏笔记本不被误判为手机", !(view as any).isTouchLayout());
+  if (navOwn) Object.defineProperty(window.navigator, "maxTouchPoints", navOwn);
+  else delete (window.navigator as any).maxTouchPoints;
+
+  if (mmOwn) Object.defineProperty(window, "matchMedia", mmOwn);
+  else delete (window as any).matchMedia;
+  sel.removeAllRanges();
+  bar.style.top = "";
+
   // ---- 点已有格式的文字：直接弹「取消…」，不用先选中
   sel.removeAllRanges();
   const bodyNow = view.contentEl.querySelector(".lsr-body") as any;

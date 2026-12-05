@@ -5746,6 +5746,8 @@ function describeEl(el) {
 // src/views/reader.ts
 var VIEW_TYPE_READER = "living-stone-reader";
 var MAX_MARKS = 500;
+var SEL_BAR_GAP = 10;
+var SEL_BAR_SETTLE_MS = 220;
 function readViewState(raw) {
   if (!raw || typeof raw !== "object") return {};
   const s = raw;
@@ -5806,6 +5808,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.selBarEl = null;
     this.selTimer = 0;
     this.selBound = false;
+    /** 选区停稳时的快照：工具条按钮用它取文字，位置只在首次浮出时算一次 */
+    this.selSnapshot = null;
     /** 点到已有格式时弹出的「取消…」小条（与划词工具条分开，两者不会同时出现） */
     this.fmtBarEl = null;
     this.fmtHit = null;
@@ -5822,7 +5826,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.onScroll = () => {
       const el = this.readerEl;
       if (!el) return;
-      this.hideSelBar();
+      if (!this.isBottomBar()) this.hideSelBar();
       this.hideFmtBar();
       if (this.currentBook) this.scrollMemo.set(this.currentBook.path, el.scrollTop);
       const now = Date.now();
@@ -6176,6 +6180,9 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const body = article.createDiv({ cls: "lsr-body markdown-rendered" });
     this.bodyEl = body;
     body.addEventListener("click", (evt) => this.onBodyClick(evt));
+    body.addEventListener("contextmenu", (evt) => {
+      if (this.isTouchLayout()) evt.preventDefault();
+    });
     const prepared = this.prepared;
     const token = this.loadToken;
     import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, body, this.currentBook.path, this).then(() => {
@@ -7423,16 +7430,20 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     else this.finderCounter.setText(`${this.markIndex + 1}/${this.marks.length}`);
   }
   // ------------------------------------------------------------ 划词工具条
-  /** 拖选时选区每帧都变，延后一拍再定位，工具条才不会抖 */
+  /**
+   * 全平台统一：只读浏览器原生选区，绝不改写它。
+   * 之前在 selectionchange 里 removeAllRanges() 去抢系统菜单，结果安卓只能选一个字、
+   * iOS 拖选时工具条上下闪；系统选区交给系统，选区本身才稳。
+   */
   scheduleSelectionBar() {
-    if (this.selTimer) return;
+    window.clearTimeout(this.selTimer);
     this.selTimer = window.setTimeout(() => {
       this.selTimer = 0;
       this.syncSelectionBar();
-    }, 140);
+    }, SEL_BAR_SETTLE_MS);
   }
-  /** 当前选区：只认落在正文里、非空、且不是工具条自己的选区 */
-  currentSelection() {
+  /** 从浏览器现读选区：只认落在正文里、非空、且不是工具条自己的选区 */
+  liveSelection() {
     var _a, _b, _c;
     const body = this.bodyEl;
     if (!body) return null;
@@ -7446,13 +7457,29 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const text = sel.toString().trim();
     return text ? { range, text } : null;
   }
+  /** 工具条动作取文字：优先现读，原生选区刚被系统清掉时用停稳时的快照兜底 */
+  currentSelection() {
+    const live = this.liveSelection();
+    if (live) return live;
+    const snap = this.selSnapshot;
+    const body = this.bodyEl;
+    if (!snap || !body) return null;
+    try {
+      return body.contains(snap.range.commonAncestorContainer) ? snap : null;
+    } catch (e) {
+      return null;
+    }
+  }
   syncSelectionBar() {
-    const hit = this.currentSelection();
-    if (!hit) {
+    const live = this.liveSelection();
+    if (!live) {
       this.hideSelBar();
       return;
     }
-    this.showSelBar(hit.range);
+    if (!this.selBarEl || this.selBarEl.classList.contains("lsr-hidden")) {
+      this.showSelBar(live.range);
+    }
+    this.selSnapshot = { range: live.range, text: live.text };
   }
   /** 工具条只建一次，挂在 body 上：正文容器是滚动区，放里面会被裁掉 */
   ensureSelBar() {
@@ -7487,31 +7514,65 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.selBarEl = bar;
     return bar;
   }
+  /**
+   * 只有 iOS 的系统选区菜单禁不掉，工具条钉在屏幕底部和它错开；
+   * 安卓没有这个菜单（用户实测），和桌面一样贴着选区更好点。
+   * 这里只决定工具条位置，选区本身全平台交给系统处理。
+   */
+  isBottomBar() {
+    return this.isTouchLayout() && !import_obsidian6.Platform.isAndroidApp;
+  }
+  /** 触屏设备：只决定工具条放在哪里，不参与选区处理（选区全平台交给系统） */
+  isTouchLayout() {
+    var _a, _b, _c;
+    try {
+      if ((_b = (_a = window.matchMedia) == null ? void 0 : _a.call(window, "(hover: none) and (pointer: coarse)")) == null ? void 0 : _b.matches) return true;
+    } catch (e) {
+    }
+    const nav = typeof navigator !== "undefined" ? navigator : null;
+    const touchWindow = window;
+    return !!nav && ((_c = nav.maxTouchPoints) != null ? _c : 0) > 0 && typeof touchWindow.ontouchstart === "function";
+  }
   showSelBar(range) {
+    var _a, _b, _c;
     const bar = this.ensureSelBar();
     bar.removeClass("lsr-hidden");
+    const vw = window.innerWidth || 800;
+    const w = bar.offsetWidth || 220;
+    if (this.isBottomBar()) {
+      bar.style.removeProperty("top");
+      bar.style.removeProperty("bottom");
+      bar.addClass("lsr-sel-bar-fixed");
+      bar.style.left = `${Math.round(Math.max(8, (vw - w) / 2))}px`;
+      return;
+    }
+    bar.removeClass("lsr-sel-bar-fixed");
     let rects = [];
     try {
-      rects = Array.from(range.getClientRects());
+      rects = Array.from((_b = (_a = range.getClientRects) == null ? void 0 : _a.call(range)) != null ? _b : []);
     } catch (e) {
       rects = [];
     }
-    const hits = rects.filter((r) => r.width > 0 || r.height > 0);
-    if (!hits.length) hits.push(range.getBoundingClientRect());
+    const hits = rects.filter((r) => r && (r.width > 0 || r.height > 0));
+    if (!hits.length) {
+      try {
+        const fallback = (_c = range.getBoundingClientRect) == null ? void 0 : _c.call(range);
+        if (fallback) hits.push(fallback);
+      } catch (e) {
+      }
+    }
+    if (!hits.length) return;
     const rect = hits[hits.length - 1];
-    const vw = window.innerWidth || 800;
-    const vh = window.innerHeight || 600;
-    const w = bar.offsetWidth || 220;
     const h = bar.offsetHeight || 34;
-    let left = rect.left + rect.width / 2 - w / 2;
-    left = Math.max(8, Math.min(left, Math.max(8, vw - w - 8)));
-    let top = rect.top - h - 10;
-    if (top < 8) top = rect.bottom + 10;
-    top = Math.max(8, Math.min(top, Math.max(8, vh - h - 8)));
-    bar.style.left = `${Math.round(left)}px`;
-    bar.style.top = `${Math.round(top)}px`;
+    const vh = window.innerHeight || 600;
+    const left = rect.left + rect.width / 2 - w / 2;
+    let top = rect.top - h - SEL_BAR_GAP;
+    if (top < 8) top = rect.bottom + SEL_BAR_GAP;
+    bar.style.left = `${Math.round(Math.max(8, Math.min(left, Math.max(8, vw - w - 8))))}px`;
+    bar.style.top = `${Math.round(Math.max(8, Math.min(top, Math.max(8, vh - h - 8))))}px`;
   }
   hideSelBar(detach = false) {
+    this.selSnapshot = null;
     const bar = this.selBarEl;
     if (!bar) return;
     bar.addClass("lsr-hidden");
@@ -7707,6 +7768,13 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const bodyClass = body.className;
     const top = reader.scrollTop;
     const token = this.loadToken;
+    const sel = (_a = activeDocument.getSelection) == null ? void 0 : _a.call(activeDocument);
+    if (sel && !sel.isCollapsed) {
+      try {
+        sel.removeAllRanges();
+      } catch (e) {
+      }
+    }
     const sink = activeDocument.createElement("div");
     sink.className = bodyClass + " lsr-render-sink";
     sink.style.width = `${body.clientWidth || 720}px`;
@@ -7728,10 +7796,23 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     target.replaceWith(sink);
     this.bodyEl = sink;
     sink.addEventListener("click", (evt) => this.onBodyClick(evt));
+    sink.addEventListener("contextmenu", (evt) => {
+      if (this.isTouchLayout()) evt.preventDefault();
+    });
     this.prepared = prepared;
     this.decorateBody(sink);
     if (this.tocEl) this.renderToc(this.tocEl);
-    ((_a = this.readerEl) != null ? _a : reader).scrollTop = top;
+    const putScroll = () => {
+      var _a2;
+      const r = (_a2 = this.readerEl) != null ? _a2 : reader;
+      const max = r.scrollHeight > r.clientHeight ? r.scrollHeight - r.clientHeight : Infinity;
+      r.addClass("lsr-instant");
+      r.scrollTop = Math.min(top, max);
+      r.removeClass("lsr-instant");
+    };
+    putScroll();
+    window.requestAnimationFrame(putScroll);
+    window.setTimeout(putScroll, 80);
     this.updateStatus();
     (_c = (_b = this.plugin).noteBookEdited) == null ? void 0 : _c.call(_b, book.path);
   }
