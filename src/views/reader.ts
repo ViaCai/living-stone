@@ -10,6 +10,7 @@ import {
   wrapSelection,
   type FormatKind,
   type MarkTarget,
+  type WrapAnchor,
 } from "../annotate";
 import { dlog, describeEl } from "../debug";
 import { parseTerms } from "../search";
@@ -22,6 +23,20 @@ export const VIEW_TYPE_READER = "living-stone-reader";
 
 /** 单篇内最多高亮多少处，防止常见字把 DOM 撑爆 */
 const MAX_MARKS = 500;
+
+/** 和 annotate.ts 的 normalize 同口径：空白折成单空格并去掉首尾 */
+function normSelected(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function textOccurrences(haystack: string, needle: string): number[] {
+  const out: number[] = [];
+  if (!needle) return out;
+  for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
+    out.push(at);
+  }
+  return out;
+}
 
 /** 工具条与选区之间留的缝，免得盖住刚选中的字 */
 const SEL_BAR_GAP = 10;
@@ -116,7 +131,7 @@ export class ReaderView extends ItemView {
   private selSnapshot: { range: Range; text: string } | null = null;
   /** 点到已有格式时弹出的「取消…」小条（与划词工具条分开，两者不会同时出现） */
   private fmtBarEl: HTMLElement | null = null;
-  private fmtHit: { kind: FormatKind; text: string; ratio: number } | null = null;
+  private fmtHit: { kind: FormatKind; text: string; anchor: WrapAnchor } | null = null;
   /** 改完正文要恢复的滚动位置：重渲染会换掉整个正文，位置得自己放回去 */
   private pendingScrollTop: number | null = null;
 
@@ -2160,7 +2175,7 @@ export class ReaderView extends ItemView {
 
   private showFmtBar(hit: { kind: FormatKind; text: string; el: HTMLElement }, evt: MouseEvent) {
     const label = `取消${FORMAT_LABEL[hit.kind]}`;
-    this.fmtHit = { kind: hit.kind, text: hit.text, ratio: this.elementRatio(hit.el) };
+    this.fmtHit = { kind: hit.kind, text: hit.text, anchor: this.elementAnchor(hit.el, hit.text) };
     let bar = this.fmtBarEl;
     if (!bar || !bar.isConnected) {
       bar = activeDocument.createElement("div");
@@ -2222,7 +2237,7 @@ export class ReaderView extends ItemView {
     const hit = this.fmtHit;
     this.hideFmtBar();
     if (!hit) return;
-    await this.applyFormat(hit.kind, hit.text, hit.ratio);
+    await this.applyFormat(hit.kind, hit.text, hit.anchor);
   }
 
   /** 工具条动作：复制走剪贴板，其余几种改写原文 */
@@ -2239,7 +2254,7 @@ export class ReaderView extends ItemView {
       new Notice(ok ? "已复制选中的文字" : "复制失败，请用系统菜单复制");
       return;
     }
-    await this.applyFormat(kind, hit.text, this.selectionRatio(hit.range));
+    await this.applyFormat(kind, hit.text, this.selectionAnchor(hit.range, hit.text));
   }
 
   /** 选中位置在正文里的相对高度，同一段文字出现多次时用来取最近的一处 */
@@ -2254,8 +2269,49 @@ export class ReaderView extends ItemView {
     return Math.min(1, Math.max(0, top / total));
   }
 
+  /**
+   * 用渲染后的 DOM 顺序标出「这是正文里第几处相同的文字」。
+   * 原先只按相对高度猜，长文里同一句出现十几次时经常标到别处去。
+   */
+  private selectionAnchor(range: Range, selected: string): WrapAnchor {
+    const ratio = this.selectionRatio(range);
+    const body = this.bodyEl;
+    const target = normSelected(selected);
+    if (!body || !target) return { ratio };
+    try {
+      const doc = body.ownerDocument ?? activeDocument;
+      const before = doc.createRange();
+      before.setStart(body, 0);
+      before.setEnd(range.startContainer, range.startOffset);
+      // 前缀 + 选区一起数：选中文字正好跨边界时也算得上
+      const joined = normSelected(before.toString() + range.toString());
+      const upto = textOccurrences(joined, target);
+      if (!upto.length) return { ratio };
+      const whole = doc.createRange();
+      whole.selectNodeContents(body);
+      const renderedMatches = textOccurrences(normSelected(whole.toString()), target).length;
+      return { ratio, ordinal: upto.length - 1, renderedMatches };
+    } catch {
+      return { ratio };
+    }
+  }
+
+  /** 点已有格式文字时，用整个元素的 Range 反推它是正文里第几处 */
+  private elementAnchor(el: HTMLElement, text: string): WrapAnchor {
+    const ratio = this.elementRatio(el);
+    try {
+      const doc = el.ownerDocument ?? activeDocument;
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      const anchor = this.selectionAnchor(range, text);
+      return { ...anchor, ratio };
+    } catch {
+      return { ratio };
+    }
+  }
+
   /** 把格式写回原文件，然后按新内容重画（仍然停在原来读到的位置） */
-  private async applyFormat(kind: FormatKind, selected: string, ratio: number) {
+  private async applyFormat(kind: FormatKind, selected: string, anchor: number | WrapAnchor) {
     const book = this.currentBook;
     if (!book) return;
     const vault = this.app.vault;
@@ -2272,7 +2328,7 @@ export class ReaderView extends ItemView {
       new Notice("读取原文失败，格式没有写入");
       return;
     }
-    const res = wrapSelection(raw, selected, kind, ratio);
+    const res = wrapSelection(raw, selected, kind, anchor);
     if (!res.ok || res.text === undefined) {
       new Notice(res.reason ?? "这段文字没法直接改");
       return;

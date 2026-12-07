@@ -5231,6 +5231,30 @@ async function testSelectionTools() {
     `${twice.matches}|${twice.text ?? twice.reason}`
   );
 
+  // 同一词在长文里出现十几次：按相对高度猜会标错，必须按 DOM 里的第几处定位
+  const repeatedRaw = "晨星在第一处。\n\n晨星在第二处。\n\n晨星在第三处。\n";
+  const byOrdinal = wrapSelection(repeatedRaw, "晨星", "highlight", {
+    ratio: 0.95,
+    ordinal: 1,
+    renderedMatches: 3,
+  });
+  check(
+    "重复文字按正文里第几处精确标记，不被相对高度带偏",
+    byOrdinal.ok &&
+      byOrdinal.text === "晨星在第一处。\n\n==晨星==在第二处。\n\n晨星在第三处。\n",
+    byOrdinal.text ?? byOrdinal.reason
+  );
+  const byRatioFallback = wrapSelection(repeatedRaw, "晨星", "highlight", {
+    ratio: 0.95,
+    ordinal: 0,
+    renderedMatches: 2,
+  });
+  check(
+    "DOM 次数和原文对不上时退回按位置取，不硬套序号",
+    byRatioFallback.ok && !!byRatioFallback.text?.endsWith("==晨星==在第三处。\n"),
+    byRatioFallback.text ?? byRatioFallback.reason
+  );
+
   const undo = wrapSelection("前文 ==高亮文字== 后文", "高亮文字", "highlight");
   check(
     "再执行一次同样的格式等于取消",
@@ -5403,6 +5427,25 @@ async function testSelectionTools() {
   }));
   check("写回后通知插件更新索引", edits === 1, String(edits));
   check("写完把工具条收起来", bar.classList.contains("lsr-hidden"));
+
+  // ---- 阅读区按 DOM 顺序数出「第几处相同文字」，长文里重复词才不会标错
+  const anchorBody = view.contentEl.querySelector(".lsr-body") as any;
+  const anchorP = document.createElement("p");
+  anchorP.textContent = "晨星甲 晨星乙 晨星丙";
+  anchorBody.appendChild(anchorP);
+  const anchorNode = anchorP.firstChild as any;
+  const anchorText = anchorNode.textContent as string;
+  const at2 = anchorText.indexOf("晨星", anchorText.indexOf("晨星") + 1);
+  const r2 = document.createRange();
+  r2.setStart(anchorNode, at2);
+  r2.setEnd(anchorNode, at2 + 2);
+  const anchor = (view as any).selectionAnchor(r2, "晨星");
+  check(
+    "选中第二处晨星时锚点记成第 2 次出现",
+    anchor.ordinal === 1 && anchor.renderedMatches === 3,
+    JSON.stringify(anchor)
+  );
+  anchorP.remove();
 
   // ---- iOS 回归：重画正文时不能带着旧选区，也不能被平滑滚动带回顶部
   const readerEl = (view as any).readerEl as any;

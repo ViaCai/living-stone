@@ -3401,7 +3401,8 @@ function scanFormats(raw) {
   }
   return out;
 }
-function wrapSelection(raw, selected, kind, anchorRatio = 0) {
+function wrapSelection(raw, selected, kind, anchor = 0) {
+  var _a;
   const mark = FORMAT_MARK[kind];
   const target = normalize(selected);
   if (!target) return { ok: false, reason: "\u6CA1\u6709\u9009\u4E2D\u6587\u5B57" };
@@ -3416,7 +3417,9 @@ function wrapSelection(raw, selected, kind, anchorRatio = 0) {
       reason: "\u8FD9\u6BB5\u6587\u5B57\u5728\u539F\u6587\u91CC\u5BF9\u4E0D\u4E0A\uFF08\u53EF\u80FD\u8DE8\u4E86\u683C\u5F0F\u6216\u56FE\u7247\uFF09\uFF0C\u6682\u65F6\u6CA1\u6CD5\u76F4\u63A5\u6539"
     };
   }
-  const pos = pickNearest(positions, anchorRatio, index.plain.length);
+  const a = typeof anchor === "number" ? { ratio: anchor } : anchor != null ? anchor : {};
+  const useOrdinal = typeof a.ordinal === "number" && Number.isFinite(a.ordinal) && a.ordinal >= 0 && (typeof a.renderedMatches !== "number" || a.renderedMatches === positions.length);
+  const pos = useOrdinal ? positions[Math.min(a.ordinal, positions.length - 1)] : pickNearest(positions, (_a = a.ratio) != null ? _a : 0, index.plain.length);
   const start = index.map[pos];
   const end = index.map[pos + target.length - 1] + 1;
   const single = !/\n[ \t\u3000]*\n/.test(raw.slice(start, end));
@@ -5746,6 +5749,17 @@ function describeEl(el) {
 // src/views/reader.ts
 var VIEW_TYPE_READER = "living-stone-reader";
 var MAX_MARKS = 500;
+function normSelected(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+function textOccurrences(haystack, needle) {
+  const out = [];
+  if (!needle) return out;
+  for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
+    out.push(at);
+  }
+  return out;
+}
 var SEL_BAR_GAP = 10;
 var SEL_BAR_SETTLE_MS = 220;
 function readViewState(raw) {
@@ -7615,7 +7629,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
   }
   showFmtBar(hit, evt) {
     const label = `\u53D6\u6D88${FORMAT_LABEL[hit.kind]}`;
-    this.fmtHit = { kind: hit.kind, text: hit.text, ratio: this.elementRatio(hit.el) };
+    this.fmtHit = { kind: hit.kind, text: hit.text, anchor: this.elementAnchor(hit.el, hit.text) };
     let bar = this.fmtBarEl;
     if (!bar || !bar.isConnected) {
       bar = activeDocument.createElement("div");
@@ -7673,7 +7687,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const hit = this.fmtHit;
     this.hideFmtBar();
     if (!hit) return;
-    await this.applyFormat(hit.kind, hit.text, hit.ratio);
+    await this.applyFormat(hit.kind, hit.text, hit.anchor);
   }
   /** 工具条动作：复制走剪贴板，其余几种改写原文 */
   async runSelectionAction(kind) {
@@ -7688,7 +7702,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       new import_obsidian6.Notice(ok ? "\u5DF2\u590D\u5236\u9009\u4E2D\u7684\u6587\u5B57" : "\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u7528\u7CFB\u7EDF\u83DC\u5355\u590D\u5236");
       return;
     }
-    await this.applyFormat(kind, hit.text, this.selectionRatio(hit.range));
+    await this.applyFormat(kind, hit.text, this.selectionAnchor(hit.range, hit.text));
   }
   /** 选中位置在正文里的相对高度，同一段文字出现多次时用来取最近的一处 */
   selectionRatio(range) {
@@ -7701,8 +7715,48 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const total = body.scrollHeight || 1;
     return Math.min(1, Math.max(0, top / total));
   }
+  /**
+   * 用渲染后的 DOM 顺序标出「这是正文里第几处相同的文字」。
+   * 原先只按相对高度猜，长文里同一句出现十几次时经常标到别处去。
+   */
+  selectionAnchor(range, selected) {
+    var _a;
+    const ratio = this.selectionRatio(range);
+    const body = this.bodyEl;
+    const target = normSelected(selected);
+    if (!body || !target) return { ratio };
+    try {
+      const doc = (_a = body.ownerDocument) != null ? _a : activeDocument;
+      const before = doc.createRange();
+      before.setStart(body, 0);
+      before.setEnd(range.startContainer, range.startOffset);
+      const joined = normSelected(before.toString() + range.toString());
+      const upto = textOccurrences(joined, target);
+      if (!upto.length) return { ratio };
+      const whole = doc.createRange();
+      whole.selectNodeContents(body);
+      const renderedMatches = textOccurrences(normSelected(whole.toString()), target).length;
+      return { ratio, ordinal: upto.length - 1, renderedMatches };
+    } catch (e) {
+      return { ratio };
+    }
+  }
+  /** 点已有格式文字时，用整个元素的 Range 反推它是正文里第几处 */
+  elementAnchor(el, text) {
+    var _a;
+    const ratio = this.elementRatio(el);
+    try {
+      const doc = (_a = el.ownerDocument) != null ? _a : activeDocument;
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      const anchor = this.selectionAnchor(range, text);
+      return { ...anchor, ratio };
+    } catch (e) {
+      return { ratio };
+    }
+  }
   /** 把格式写回原文件，然后按新内容重画（仍然停在原来读到的位置） */
-  async applyFormat(kind, selected, ratio) {
+  async applyFormat(kind, selected, anchor) {
     var _a;
     const book = this.currentBook;
     if (!book) return;
@@ -7720,7 +7774,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       new import_obsidian6.Notice("\u8BFB\u53D6\u539F\u6587\u5931\u8D25\uFF0C\u683C\u5F0F\u6CA1\u6709\u5199\u5165");
       return;
     }
-    const res = wrapSelection(raw, selected, kind, ratio);
+    const res = wrapSelection(raw, selected, kind, anchor);
     if (!res.ok || res.text === void 0) {
       new import_obsidian6.Notice((_a = res.reason) != null ? _a : "\u8FD9\u6BB5\u6587\u5B57\u6CA1\u6CD5\u76F4\u63A5\u6539");
       return;

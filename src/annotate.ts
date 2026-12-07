@@ -67,6 +67,17 @@ interface PlainIndex {
   map: number[];
 }
 
+/**
+ * 选区锚点：同一段文字在原文里出现多次时，光靠「相对高度」猜会猜错。
+ * 优先用阅读区 DOM 里这段文字是第几次出现（ordinal），
+ * renderedMatches 是 DOM 里总共几次；和 plain 里的次数一致才敢用 ordinal。
+ */
+export interface WrapAnchor {
+  ratio?: number;
+  ordinal?: number;
+  renderedMatches?: number;
+}
+
 /** 行首块标记：标题井号、引用、列表符号、有序序号、任务列表 */
 const LINE_PREFIX_RE = /^(?:[ \t\u3000]+|#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/;
 /** 行内成对标记与代码反引号：出现在哪都跳过（只用于对齐，不追求解析器的完备） */
@@ -526,13 +537,13 @@ export function scanFormats(raw: string): FormatSpan[] {
  * @param raw 文件原文
  * @param selected 阅读视图里选中的文字（`selection.toString()`）
  * @param kind 要加的格式
- * @param anchorRatio 选中位置在正文里的相对位置（0~1），同一段文字出现多次时用来取最近的一处
+ * @param anchor 选中位置锚点：传数字=相对高度（兼容旧调用）；传对象优先按 DOM 里第几次出现定位
  */
 export function wrapSelection(
   raw: string,
   selected: string,
   kind: FormatKind,
-  anchorRatio = 0
+  anchor: number | WrapAnchor = 0
 ): WrapResult {
   const mark = FORMAT_MARK[kind];
   const target = normalize(selected);
@@ -550,7 +561,15 @@ export function wrapSelection(
     };
   }
 
-  const pos = pickNearest(positions, anchorRatio, index.plain.length);
+  const a: WrapAnchor = typeof anchor === "number" ? { ratio: anchor } : anchor ?? {};
+  const useOrdinal =
+    typeof a.ordinal === "number" &&
+    Number.isFinite(a.ordinal) &&
+    a.ordinal >= 0 &&
+    (typeof a.renderedMatches !== "number" || a.renderedMatches === positions.length);
+  const pos = useOrdinal
+    ? positions[Math.min(a.ordinal as number, positions.length - 1)]
+    : pickNearest(positions, a.ratio ?? 0, index.plain.length);
   const start = index.map[pos];
   const end = index.map[pos + target.length - 1] + 1;
   const single = !/\n[ \t\u3000]*\n/.test(raw.slice(start, end));
