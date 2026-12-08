@@ -63,6 +63,8 @@ export interface SearchHit {
   /** = ranges[0].start，兼容旧代码 */
   matchStart: number;
   matchLength: number;
+  /** 命中处在 prepare 清洗后正文中的行号，供阅读器直接定位（不传则退回关键词匹配） */
+  line?: number;
 }
 
 /** 「正在阅读」书架上封面的尺寸档位 */

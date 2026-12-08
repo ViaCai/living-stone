@@ -842,6 +842,37 @@ function prepare(raw, opts = {}) {
   return { text, toc, chars, verseStyle: verseLines > 20 };
 }
 
+// src/prepared-cache.ts
+var MAX_ENTRIES = 6;
+var cache = /* @__PURE__ */ new Map();
+var HEAD = 200;
+function sameFile(entry, mtime, size, raw) {
+  return entry.mtime === mtime && entry.size === size && entry.rawLength === raw.length && entry.rawHead === raw.slice(0, HEAD) && entry.rawTail === raw.slice(Math.max(0, raw.length - HEAD));
+}
+function getPrepared(path, mtime, size, raw) {
+  const hit = cache.get(path);
+  if (!hit || !sameFile(hit, mtime, size, raw)) return null;
+  cache.delete(path);
+  cache.set(path, hit);
+  return hit.prepared;
+}
+function putPrepared(path, mtime, size, raw, prepared) {
+  cache.delete(path);
+  cache.set(path, {
+    mtime,
+    size,
+    rawLength: raw.length,
+    rawHead: raw.slice(0, HEAD),
+    rawTail: raw.slice(Math.max(0, raw.length - HEAD)),
+    prepared
+  });
+  while (cache.size > MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === void 0) break;
+    cache.delete(oldest);
+  }
+}
+
 // src/search.ts
 var sleep = (ms = 0) => new Promise((r) => window.setTimeout(r, ms));
 var TERM_SPLIT = /[\s\u3000]+/;
@@ -941,11 +972,6 @@ function headingForLine(toc, line) {
   }
   return label;
 }
-function lineOfTerm(text, term) {
-  if (!term) return 0;
-  const i = text.toLowerCase().indexOf(term);
-  return i < 0 ? 0 : lineOfOffset(text, i);
-}
 function flatten(raw) {
   return raw.replace(/\r\n?/g, "\n").replace(/\n+/g, " ");
 }
@@ -984,16 +1010,26 @@ async function fullTextSearch(query, books, read, hooks = {}) {
         if (needles.every((n) => low.includes(n))) {
           const info = buildSnippet(plain, terms);
           if (info) {
-            const prepared = prepare(raw);
+            const cached = getPrepared(book.path, book.mtime, book.size, raw);
+            const prepared = cached != null ? cached : prepare(raw);
+            if (!cached) putPrepared(book.path, book.mtime, book.size, raw, prepared);
+            const lowPrepared = prepared.text.toLowerCase();
+            let at = -1;
+            for (const t of needles) {
+              const j = lowPrepared.indexOf(t);
+              if (j >= 0 && (at < 0 || j < at)) at = j;
+            }
+            const line = at < 0 ? 0 : lineOfOffset(prepared.text, at);
             hits.push({
               book,
-              heading: headingForLine(prepared.toc, lineOfTerm(prepared.text, info.term)),
+              heading: headingForLine(prepared.toc, line),
               snippet: info.snippet,
               ranges: info.ranges,
               count: info.count,
               offset: info.offset,
               matchStart: (_d2 = (_c2 = info.ranges[0]) == null ? void 0 : _c2.start) != null ? _d2 : 0,
-              matchLength: (_f = (_e = info.ranges[0]) == null ? void 0 : _e.length) != null ? _f : 0
+              matchLength: (_f = (_e = info.ranges[0]) == null ? void 0 : _e.length) != null ? _f : 0,
+              line
             });
             fresh = true;
             if (hits.length >= limit) stopped = true;
@@ -2250,9 +2286,10 @@ var SearchPane = class {
       }
       row.setAttr("title", "\u5355\u51FB\u5207\u6362\u4E66\u7C4D \xB7 \u957F\u6309\u5728\u65B0\u6807\u7B7E\u9875\u6253\u5F00");
       const opts = () => {
+        var _a2;
         const first = h.ranges[0];
         const before = first ? h.snippet.slice(0, first.start).replace(/^…/, "") : "";
-        return { query: q, context: before };
+        return { query: q, context: before, line: (_a2 = h.line) != null ? _a2 : -1 };
       };
       const flash = () => {
         row.addClass("is-open");
@@ -5711,6 +5748,71 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
 // src/views/reader.ts
 var import_obsidian6 = require("obsidian");
 
+// src/plain-render.ts
+var INLINE_TOKENS = [
+  { open: "<u>", close: "</u>", tag: "u" },
+  { open: "==", close: "==", tag: "mark" },
+  { open: "**", close: "**", tag: "strong" },
+  { open: "~~", close: "~~", tag: "del" }
+];
+var UNSUPPORTED_RE = /\[\[|\]\(|\[\^|`|__/;
+var EMBED_LINE_RE = /^\s*!\[\[[^\]]+\]\]\s*$|^\s*!\[[^\]]*\]\([^)]*\)\s*$/;
+function canRenderPlain(text) {
+  const withoutEmbeds = text.split("\n").filter((line) => !EMBED_LINE_RE.test(line)).join("\n");
+  return !UNSUPPORTED_RE.test(withoutEmbeds);
+}
+function appendInline(text, parent) {
+  var _a;
+  const doc = (_a = parent.ownerDocument) != null ? _a : activeDocument;
+  let i = 0;
+  let plainStart = 0;
+  while (i < text.length) {
+    let best = null;
+    for (const token of INLINE_TOKENS) {
+      if (!text.startsWith(token.open, i)) continue;
+      const closeAt2 = text.indexOf(token.close, i + token.open.length);
+      if (closeAt2 < 0) continue;
+      if (!best || i < best.at) best = { token, at: i, closeAt: closeAt2 };
+    }
+    if (!best) {
+      i++;
+      continue;
+    }
+    if (best.at > plainStart) {
+      parent.appendChild(doc.createTextNode(text.slice(plainStart, best.at)));
+    }
+    const el = createEl(best.token.tag);
+    appendInline(text.slice(best.at + best.token.open.length, best.closeAt), el);
+    parent.appendChild(el);
+    i = best.closeAt + best.token.close.length;
+    plainStart = i;
+  }
+  if (plainStart < text.length) {
+    parent.appendChild(doc.createTextNode(text.slice(plainStart)));
+  }
+}
+function renderPlain(text, host) {
+  var _a;
+  const lines = text.split("\n");
+  const frag = createFragment();
+  let count = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || EMBED_LINE_RE.test(line)) continue;
+    const trimmed = line.trim();
+    const h = HEADING_RE.exec(trimmed);
+    const level = Math.min(6, Math.max(1, (_a = h == null ? void 0 : h[1].length) != null ? _a : 1));
+    const el = h ? createEl(`h${level}`) : createEl("p");
+    appendInline(h ? h[2].trim() : line, el);
+    el.dataset.lsrLine = String(i);
+    frag.appendChild(el);
+    count++;
+  }
+  host.empty();
+  host.appendChild(frag);
+  return count;
+}
+
 // src/debug.ts
 var DEBUG_FLAG = "living-stone-debug";
 var enabled = readFlag();
@@ -5749,6 +5851,8 @@ function describeEl(el) {
 // src/views/reader.ts
 var VIEW_TYPE_READER = "living-stone-reader";
 var MAX_MARKS = 500;
+var MAX_MARKS_LARGE = 5e3;
+var LARGE_DOC_CHARS = 3e5;
 function normSelected(text) {
   return text.replace(/\s+/g, " ").trim();
 }
@@ -5769,7 +5873,8 @@ function readViewState(raw) {
     path: typeof s.path === "string" ? s.path : void 0,
     query: typeof s.query === "string" ? s.query : void 0,
     context: typeof s.context === "string" ? s.context : void 0,
-    mark: typeof s.mark === "string" ? s.mark : void 0
+    mark: typeof s.mark === "string" ? s.mark : void 0,
+    line: typeof s.line === "number" && Number.isFinite(s.line) ? s.line : void 0
   };
 }
 var DEBUG_BADGE = false;
@@ -5783,6 +5888,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.prepared = null;
     this.loading = false;
     this.loadToken = 0;
+    /** 正文足够大且无行内语法：走轻量渲染，跳过 Obsidian 的整篇 Markdown 解析 */
+    this.largeDoc = false;
     this.activeTocId = "";
     /** 目录面板当前显示哪一页：标题纲目 / 本篇标记管理 */
     this.tocTab = "toc";
@@ -5818,6 +5925,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.jumpContext = "";
     /** 从侧栏「标记」页点过来时要落到的那一处标记 */
     this.jumpMark = null;
+    /** 检索命中在清洗后正文中的行号：-1 表示没有，退回关键词匹配 */
+    this.jumpLine = -1;
     // 划词工具条（复制 / 高亮 / 删除线 / 下划线 / 加粗）
     this.selBarEl = null;
     this.selTimer = 0;
@@ -5982,7 +6091,13 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const s = readViewState(state);
     if (s.path) {
       const book = this.resolveBook(s.path);
-      if (book) await this.openBook(book, { query: s.query, context: s.context, mark: s.mark });
+      if (book)
+        await this.openBook(book, {
+          query: s.query,
+          context: s.context,
+          mark: s.mark,
+          line: s.line
+        });
       else {
         this.pendingState = s;
         window.setTimeout(() => {
@@ -6008,7 +6123,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     if (!s.path) return;
     const book = this.resolveBook(s.path);
     if (!book) return;
-    await this.openBook(book, { query: s.query, context: s.context, mark: s.mark });
+    await this.openBook(book, { query: s.query, context: s.context, mark: s.mark, line: s.line });
   }
   // ---------------------------------------------------------------- 打开
   /**
@@ -6020,21 +6135,31 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
    * 标签页标题有了、内容一片空白。
    */
   async openBook(book, opts = {}) {
-    var _a, _b, _c, _d, _e, _f, _g, _h;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
     if (!book || !book.path) {
       dlog(`openBook \u6536\u5230\u65E0\u6548\u4E66\u7C4D ${String(book == null ? void 0 : book.path)}`);
       return;
     }
-    if (((_a = this.currentBook) == null ? void 0 : _a.path) === book.path && this.prepared && !opts.query && !this.loading && !opts.mark) {
-      dlog(`openBook \u8DF3\u8FC7\u91CD\u590D\u6253\u5F00 ${book.path}`);
-      return;
-    }
-    if (((_b = this.currentBook) == null ? void 0 : _b.path) === book.path && this.prepared && opts.mark && !this.loading) {
-      this.jumpMark = decodeMarkTarget(opts.mark);
-      if (this.jumpToMarkTarget()) return;
+    if (((_a = this.currentBook) == null ? void 0 : _a.path) === book.path && this.prepared && !this.loading) {
+      if (opts.mark) {
+        this.jumpMark = decodeMarkTarget(opts.mark);
+        if (this.jumpToMarkTarget()) return;
+      }
+      if (opts.query) {
+        this.jumpQuery = opts.query;
+        this.jumpContext = (_b = opts.context) != null ? _b : "";
+        this.jumpLine = (_c = opts.line) != null ? _c : -1;
+        this.skipRestore = true;
+        this.locateQuery(opts.query, (_d = opts.context) != null ? _d : "", this.jumpLine);
+        return;
+      }
+      if (!opts.heading) {
+        dlog(`openBook \u8DF3\u8FC7\u91CD\u590D\u6253\u5F00 ${book.path}`);
+        return;
+      }
     }
     dlog(
-      `openBook \u5F00\u59CB path=${book.path} contentEl=${describeEl(this.contentEl)} connected=${(_c = this.contentEl) == null ? void 0 : _c.isConnected}`
+      `openBook \u5F00\u59CB path=${book.path} contentEl=${describeEl(this.contentEl)} connected=${(_e = this.contentEl) == null ? void 0 : _e.isConnected}`
     );
     if (this.currentBook && this.readerEl) {
       this.scrollMemo.set(this.currentBook.path, this.readerEl.scrollTop);
@@ -6047,8 +6172,9 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.inQuery = "";
     this.marks = [];
     this.markIndex = -1;
-    this.jumpQuery = (_d = opts.query) != null ? _d : "";
-    this.jumpContext = (_e = opts.context) != null ? _e : "";
+    this.jumpQuery = (_f = opts.query) != null ? _f : "";
+    this.jumpContext = (_g = opts.context) != null ? _g : "";
+    this.jumpLine = (_h = opts.line) != null ? _h : -1;
     this.jumpMark = opts.mark ? decodeMarkTarget(opts.mark) : null;
     this.skipRestore = !!(opts.query || opts.heading || this.jumpMark);
     this.activeTocId = "";
@@ -6073,7 +6199,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     try {
       raw = await this.plugin.library.read(book);
     } catch (e) {
-      dlog(`\u8BFB\u53D6\u5931\u8D25 ${(_f = e == null ? void 0 : e.message) != null ? _f : e}`);
+      dlog(`\u8BFB\u53D6\u5931\u8D25 ${(_i = e == null ? void 0 : e.message) != null ? _i : e}`);
       console.error("[Living Stone] \u8BFB\u53D6\u5931\u8D25", e);
       if (token !== this.loadToken) return;
       this.loading = false;
@@ -6084,16 +6210,21 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.loading = false;
     dlog(`\u8BFB\u53D6\u5230 ${raw.length} \u5B57\u7B26`);
     try {
-      this.prepared = prepare(raw, {
+      const cached = getPrepared(book.path, book.mtime, book.size, raw);
+      this.prepared = cached != null ? cached : prepare(raw, {
         exists: (target) => !!this.app.metadataCache.getFirstLinkpathDest(target, book.path)
       });
+      if (!cached) putPrepared(book.path, book.mtime, book.size, raw, this.prepared);
     } catch (e) {
       dlog(`prepare \u5931\u8D25 ${e instanceof Error ? e.stack : String(e)}`);
       throw e;
     }
-    dlog(`prepare \u5B8C\u6210 \u6B63\u6587 ${this.prepared.text.length} \u5B57 / \u76EE\u5F55 ${this.prepared.toc.length} \u8282`);
+    this.largeDoc = this.prepared.text.length >= LARGE_DOC_CHARS && canRenderPlain(this.prepared.text);
+    dlog(
+      `prepare \u5B8C\u6210 \u6B63\u6587 ${this.prepared.text.length} \u5B57 / \u76EE\u5F55 ${this.prepared.toc.length} \u8282 / \u8F7B\u91CF\u6E32\u67D3=${this.largeDoc}`
+    );
     this.plugin.rememberRecent(book.path);
-    (_h = (_g = this.plugin).markCurrentBook) == null ? void 0 : _h.call(_g);
+    (_k = (_j = this.plugin).markCurrentBook) == null ? void 0 : _k.call(_j);
     this.render();
     dlog(`openBook \u5B8C\u6210\u6E32\u67D3 ${describeEl(this.contentEl)}`);
   }
@@ -6199,7 +6330,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     });
     const prepared = this.prepared;
     const token = this.loadToken;
-    import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, body, this.currentBook.path, this).then(() => {
+    const finish = () => {
       if (token !== this.loadToken) return;
       this.decorateBody(body);
       this.renderToc(toc);
@@ -6207,18 +6338,36 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       this.applyPendingScroll();
       this.updateStatus();
       if (this.jumpQuery) {
-        this.doSearch(this.jumpQuery, this.jumpContext);
+        const q = this.jumpQuery;
+        const ctx = this.jumpContext;
+        const line = this.jumpLine;
         this.jumpQuery = "";
         this.jumpContext = "";
+        this.jumpLine = -1;
+        this.locateQuery(q, ctx, line);
       }
       if (this.jumpMark) window.requestAnimationFrame(() => this.jumpToMarkTarget());
-    }).catch((e) => {
+    };
+    const failed = (e) => {
       if (token !== this.loadToken) return;
       console.error("[Living Stone] \u6E32\u67D3\u5931\u8D25", e);
       body.createEl("pre", { cls: "lsr-fallback", text: prepared.text });
       this.renderToc(toc);
       this.updateStatus();
-    });
+    };
+    if (this.largeDoc) {
+      window.setTimeout(() => {
+        if (token !== this.loadToken) return;
+        try {
+          renderPlain(prepared.text, body);
+          finish();
+        } catch (e) {
+          failed(e);
+        }
+      }, 0);
+    } else {
+      import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, body, this.currentBook.path, this).then(finish).catch(failed);
+    }
   }
   renderTopBar(root) {
     var _a, _b;
@@ -7350,9 +7499,43 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.markIndex = -1;
     this.updateCounter();
   }
-  /** 在正文里查找并高亮；空格分隔的多个关键词都会标出来。context 用于挑出全局检索指向的那一处 */
-  doSearch(rawQuery, context) {
-    var _a, _b;
+  /**
+   * 从检索结果跳进来：有行号就先滚到那一段，再把全文所有命中标出来。
+   * 高亮是结果而不是到达手段——不能再像以前那样「先全文标完、再挑一处滚过去」。
+   */
+  locateQuery(query, context, line) {
+    if (!query || !this.bodyEl) return;
+    this.inQuery = query;
+    this.doSearch(query, context, line);
+  }
+  /** 清洗后正文的第 n 行落在哪个渲染块上（轻量渲染的块带 data-lsr-line） */
+  elementAtLine(line) {
+    var _a;
+    if (line < 0 || !this.bodyEl) return null;
+    let best = null;
+    let bestLine = -1;
+    for (const el of Array.from(this.bodyEl.querySelectorAll("[data-lsr-line]"))) {
+      const ln = Number((_a = el.dataset.lsrLine) != null ? _a : -1);
+      if (ln <= line && ln > bestLine) {
+        best = el;
+        bestLine = ln;
+      }
+    }
+    return best;
+  }
+  /** 直接把某一段顶到视口上方四分之一处，不等高亮结果 */
+  scrollToLine(el) {
+    const reader = this.readerEl;
+    if (!reader) return;
+    const y = el.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop - reader.clientHeight / 4;
+    reader.addClass("lsr-instant");
+    reader.scrollTo({ top: Math.max(0, y), behavior: "auto" });
+    reader.removeClass("lsr-instant");
+    this.updateStatus();
+  }
+  /** 在正文里查找并高亮；空格分隔的多个关键词全部标出。targetLine 是检索命中的行号 */
+  doSearch(rawQuery, context, targetLine = -1) {
+    var _a, _b, _c;
     const terms = parseTerms(rawQuery);
     this.inQuery = rawQuery;
     this.clearMarks();
@@ -7362,6 +7545,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     }
     const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const re = new RegExp(terms.map(esc).join("|"), "gi");
+    const limit = this.largeDoc ? MAX_MARKS_LARGE : MAX_MARKS;
     const walker = activeDocument.createTreeWalker(this.bodyEl, NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => {
         const p = node.parentElement;
@@ -7377,14 +7561,14 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       n = walker.nextNode();
     }
     for (const node of nodes) {
-      if (this.marks.length >= MAX_MARKS) break;
+      if (this.marks.length >= limit) break;
       const text = (_a = node.nodeValue) != null ? _a : "";
       if (!text) continue;
       re.lastIndex = 0;
       const frag = createFragment();
       let last = 0;
       let m;
-      while ((m = re.exec(text)) && this.marks.length < MAX_MARKS) {
+      while ((m = re.exec(text)) && this.marks.length < limit) {
         const len = m[0].length;
         if (!len) {
           re.lastIndex++;
@@ -7393,7 +7577,6 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
         const idx = m.index;
         if (idx > last) frag.appendChild(activeDocument.createTextNode(text.slice(last, idx)));
         const mark = createEl("mark", { cls: "lsr-mark", text: m[0] });
-        frag.appendChild(mark);
         frag.appendChild(mark);
         this.marks.push(mark);
         last = idx + len;
@@ -7407,19 +7590,31 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       return;
     }
     let start = 0;
-    const ctx = context.trim();
-    if (ctx) {
-      const probe = ctx.slice(-12);
-      const hit = this.marks.findIndex((m) => {
-        var _a2;
-        const p = m.closest("p, li, blockquote, td");
-        return !!p && ((_a2 = p.textContent) != null ? _a2 : "").includes(probe);
-      });
-      if (hit >= 0) start = hit;
+    const target = targetLine >= 0 ? this.elementAtLine(targetLine) : null;
+    if (target) {
+      this.scrollToLine(target);
+      const idx = this.marks.findIndex((m) => target.contains(m));
+      if (idx >= 0) start = idx;
+    } else {
+      const ctx = context.trim();
+      if (ctx) {
+        const probe = ctx.slice(-12);
+        const hit = this.marks.findIndex((m) => {
+          var _a2;
+          const p = m.closest("p, li, blockquote, td");
+          return !!p && ((_a2 = p.textContent) != null ? _a2 : "").includes(probe);
+        });
+        if (hit >= 0) start = hit;
+      }
     }
     this.markIndex = start;
     this.updateCounter();
-    this.scrollToMark(start, true);
+    if (target) {
+      for (const el of this.marks) el.removeClass("is-current");
+      (_c = this.marks[start]) == null ? void 0 : _c.addClass("is-current");
+    } else {
+      this.scrollToMark(start, true);
+    }
   }
   stepMark(delta) {
     if (!this.marks.length) return;
@@ -7819,6 +8014,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       console.warn("[Living Stone] \u4FEE\u6539\u540E\u91CD\u65B0\u89E3\u6790\u5931\u8D25", e);
       return;
     }
+    this.largeDoc = prepared.text.length >= LARGE_DOC_CHARS && canRenderPlain(prepared.text);
     const bodyClass = body.className;
     const top = reader.scrollTop;
     const token = this.loadToken;
@@ -7834,7 +8030,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     sink.style.width = `${body.clientWidth || 720}px`;
     activeDocument.body.appendChild(sink);
     try {
-      await import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, sink, book.path, this);
+      if (this.largeDoc) renderPlain(prepared.text, sink);
+      else await import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, sink, book.path, this);
     } catch (e) {
       console.error("[Living Stone] \u91CD\u753B\u6B63\u6587\u5931\u8D25", e);
       sink.remove();
@@ -10069,11 +10266,11 @@ var MarksIndex = class {
    *   改设置时不用重扫几千篇，重画一次列表就够。
    * @param cache 上次扫出来的结果（按 mtime / size 认领），可选
    */
-  constructor(books, read, kinds = () => new Set(NOTE_KINDS_DEFAULT), cache = null) {
+  constructor(books, read, kinds = () => new Set(NOTE_KINDS_DEFAULT), cache2 = null) {
     this.books = books;
     this.read = read;
     this.kinds = kinds;
-    this.cache = cache;
+    this.cache = cache2;
     this.byPath = /* @__PURE__ */ new Map();
     this.listeners = /* @__PURE__ */ new Set();
     this.scanned = 0;
@@ -10786,19 +10983,20 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
    * 这比「建好视图再调用 view.openBook()」可靠 —— 后者在延迟视图下拿不到实例。
    */
   async mountReader(leaf, book, opts = {}) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s;
     const state = book ? {
       path: book.path,
       query: (_a = opts.query) != null ? _a : "",
       context: (_b = opts.context) != null ? _b : "",
-      mark: (_c = opts.mark) != null ? _c : ""
+      line: (_c = opts.line) != null ? _c : -1,
+      mark: (_d = opts.mark) != null ? _d : ""
     } : void 0;
-    dlog(`mountReader \u5F00\u59CB path=${(_d = book == null ? void 0 : book.path) != null ? _d : "(\u65E0)"} leaf.view=${(_g = (_f = (_e = leaf.view) == null ? void 0 : _e.getViewType) == null ? void 0 : _f.call(_e)) != null ? _g : "?"}`);
+    dlog(`mountReader \u5F00\u59CB path=${(_e = book == null ? void 0 : book.path) != null ? _e : "(\u65E0)"} leaf.view=${(_h = (_g = (_f = leaf.view) == null ? void 0 : _f.getViewType) == null ? void 0 : _g.call(_f)) != null ? _h : "?"}`);
     try {
       await leaf.setViewState({ type: VIEW_TYPE_READER, active: true, state });
       const probe = leaf.view;
       dlog(
-        `setViewState \u8FD4\u56DE leaf.view=${(_i = (_h = probe == null ? void 0 : probe.getViewType) == null ? void 0 : _h.call(probe)) != null ? _i : "?"} contentEl=${describeEl(probe == null ? void 0 : probe.contentEl)}`
+        `setViewState \u8FD4\u56DE leaf.view=${(_j = (_i = probe == null ? void 0 : probe.getViewType) == null ? void 0 : _i.call(probe)) != null ? _j : "?"} contentEl=${describeEl(probe == null ? void 0 : probe.contentEl)}`
       );
     } catch (e) {
       dlog(`setViewState \u5931\u8D25 ${e instanceof Error ? e.stack : String(e)}`);
@@ -10811,9 +11009,9 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
     if (!book) return leaf;
     const view = this.asReader(leaf.view);
     if (view) {
-      const cur = (_l = (_k = (_j = view.getState) == null ? void 0 : _j.call(view)) == null ? void 0 : _k.path) != null ? _l : "";
+      const cur = (_m = (_l = (_k = view.getState) == null ? void 0 : _k.call(view)) == null ? void 0 : _l.path) != null ? _m : "";
       dlog(`\u515C\u5E951 \u547D\u4E2D reader \u5B9E\u4F8B cur=${cur || "(\u7A7A)"} \u76EE\u6807=${book.path}`);
-      if (cur !== book.path || opts.mark) await view.openBook(book, opts);
+      if (cur !== book.path || opts.mark || opts.query) await view.openBook(book, opts);
       this.dumpReaderLeaves("\u515C\u5E951 \u5B8C\u6210\u540E");
       return leaf;
     }
@@ -10822,13 +11020,13 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
       await this.wakeLeaf(leaf);
       const later = this.asReader(leaf.view);
       if (later) {
-        const cur = (_o = (_n = (_m = later.getState) == null ? void 0 : _m.call(later)) == null ? void 0 : _n.path) != null ? _o : "";
+        const cur = (_p = (_o = (_n = later.getState) == null ? void 0 : _n.call(later)) == null ? void 0 : _o.path) != null ? _p : "";
         dlog(`\u515C\u5E952 \u7B2C ${i} \u5E27\u62FF\u5230 reader \u5B9E\u4F8B cur=${cur || "(\u7A7A)"}`);
         if (cur !== book.path) await later.openBook(book, opts);
         return leaf;
       }
     }
-    dlog(`\u515C\u5E952 \u5931\u8D25\uFF1A20 \u5E27\u540E\u4ECD\u65E0 reader \u5B9E\u4F8B\uFF0Cleaf.view=${(_r = (_q = (_p = leaf.view) == null ? void 0 : _p.getViewType) == null ? void 0 : _q.call(_p)) != null ? _r : "?"}`);
+    dlog(`\u515C\u5E952 \u5931\u8D25\uFF1A20 \u5E27\u540E\u4ECD\u65E0 reader \u5B9E\u4F8B\uFF0Cleaf.view=${(_s = (_r = (_q = leaf.view) == null ? void 0 : _q.getViewType) == null ? void 0 : _r.call(_q)) != null ? _s : "?"}`);
     console.warn("[Living Stone] \u9605\u8BFB\u5668\u89C6\u56FE\u672A\u5C31\u7EEA", book.path);
     new import_obsidian12.Notice("\u300CLiving Stone\u300D\u9605\u8BFB\u5668\u6CA1\u52A0\u8F7D\u51FA\u6765\uFF0C\u8BF7\u6309 Ctrl+R \u91CD\u8F7D Obsidian \u518D\u8BD5\u3002");
     return leaf;

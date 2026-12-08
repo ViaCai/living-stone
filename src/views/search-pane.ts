@@ -1172,7 +1172,8 @@ export class SearchPane {
       const opts = () => {
         const first = h.ranges[0];
         const before = first ? h.snippet.slice(0, first.start).replace(/^…/, "") : "";
-        return { query: q, context: before };
+        // 带上清洗后正文的行号：阅读器可直接跳过去，不必等整篇渲染完再全文找一遍
+        return { query: q, context: before, line: h.line ?? -1 };
       };
       const flash = () => {
         row.addClass("is-open");

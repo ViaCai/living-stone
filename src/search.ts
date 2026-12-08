@@ -1,5 +1,6 @@
 import { BookMeta, MarkRange, SearchHit, TocEntry } from "./types";
 import { prepare } from "./markdown";
+import { getPrepared, putPrepared } from "./prepared-cache";
 
 const sleep = (ms = 0) => new Promise<void>((r) => window.setTimeout(r, ms));
 
@@ -174,13 +175,6 @@ function headingForLine(toc: TocEntry[], line: number): string | undefined {
   return label;
 }
 
-/** 在清洗后的正文里定位主关键词所在行；找不到就按第 0 行算 */
-function lineOfTerm(text: string, term: string): number {
-  if (!term) return 0;
-  const i = text.toLowerCase().indexOf(term);
-  return i < 0 ? 0 : lineOfOffset(text, i);
-}
-
 export interface FullSearchHooks {
   onProgress?: (done: number, total: number) => void;
   /**
@@ -246,17 +240,30 @@ export async function fullTextSearch(
         if (needles.every((n) => low.includes(n))) {
           const info = buildSnippet(plain, terms);
           if (info) {
-            // 命中才做完整清洗，用于定位所属小节
-            const prepared = prepare(raw);
+            // 命中才做完整清洗：用于定位所属小节，并缓存下来给打开时复用。
+            // 大文档清洗一遍很贵，检索和打开不该各做一次。
+            const cached = getPrepared(book.path, book.mtime, book.size, raw);
+            const prepared = cached ?? prepare(raw);
+            if (!cached) putPrepared(book.path, book.mtime, book.size, raw, prepared);
+            // 在清洗后的正文上按同一组词定位主命中：口径与阅读器渲染的文本一致，
+            // 行号可以直接拿去跳，不必等整篇渲染完再全文重扫一遍。
+            const lowPrepared = prepared.text.toLowerCase();
+            let at = -1;
+            for (const t of needles) {
+              const j = lowPrepared.indexOf(t);
+              if (j >= 0 && (at < 0 || j < at)) at = j;
+            }
+            const line = at < 0 ? 0 : lineOfOffset(prepared.text, at);
             hits.push({
               book,
-              heading: headingForLine(prepared.toc, lineOfTerm(prepared.text, info.term)),
+              heading: headingForLine(prepared.toc, line),
               snippet: info.snippet,
               ranges: info.ranges,
               count: info.count,
               offset: info.offset,
               matchStart: info.ranges[0]?.start ?? 0,
               matchLength: info.ranges[0]?.length ?? 0,
+              line,
             });
             fresh = true;
             if (hits.length >= limit) stopped = true;

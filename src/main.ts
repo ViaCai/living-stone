@@ -76,10 +76,12 @@ function readVersion(text: string): string | null {
 }
 
 export interface OpenOptions {
-  /** 需要定位并高亮的关键词 */
+  /** 需要定位并高亮的关键词（会全文高亮所有命中） */
   query?: string;
-  /** 关键词前的上下文，用于在多次命中中挑对那一处 */
+  /** 关键词前的上下文，没有行号时用于在多次命中中挑对那一处 */
   context?: string;
+  /** 命中处在清洗后正文中的行号，直接定位；-1 表示没给 */
+  line?: number;
   /** 直接跳到某个标题 */
   heading?: string;
   /** 跳到某一处标记（`encodeMarkTarget` 压成的字符串，侧栏「标记」页用） */
@@ -536,6 +538,7 @@ export default class LivingStonePlugin extends Plugin {
           path: book.path,
           query: opts.query ?? "",
           context: opts.context ?? "",
+          line: opts.line ?? -1,
           mark: opts.mark ?? "",
         }
       : undefined;
@@ -564,8 +567,9 @@ export default class LivingStonePlugin extends Plugin {
     if (view) {
       const cur = (view.getState?.() as { path?: string } | undefined)?.path ?? "";
       dlog(`兜底1 命中 reader 实例 cur=${cur || "(空)"} 目标=${book.path}`);
-      // 同一篇也要走一次：opts.mark 是「跳到某处标记」，不重载正文，只滚过去
-      if (cur !== book.path || opts.mark) await view.openBook(book, opts);
+      // 同一篇也要走一次：mark 是「跳到某处标记」，query 是检索结果换了一处命中，
+      // 两者都只定位不重载（openBook 里有同书快速路径）
+      if (cur !== book.path || opts.mark || opts.query) await view.openBook(book, opts);
       this.dumpReaderLeaves("兜底1 完成后");
       return leaf;
     }

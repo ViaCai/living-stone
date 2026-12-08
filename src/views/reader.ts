@@ -2,6 +2,8 @@ import { ItemView, WorkspaceLeaf, MarkdownRenderer, ViewStateResult, TFile, Noti
 import { setPluginIcon } from "../icons";
 import { BookMeta, DEFAULT_SETTINGS, TYPO_DEFAULTS, TocEntry, TypographyField } from "../types";
 import { prepare, Prepared, VERSE_RE } from "../markdown";
+import { getPrepared, putPrepared } from "../prepared-cache";
+import { canRenderPlain, renderPlain } from "../plain-render";
 import {
   FORMAT_LABEL,
   decodeMarkTarget,
@@ -21,8 +23,11 @@ import type { OpenOptions } from "../main";
 
 export const VIEW_TYPE_READER = "living-stone-reader";
 
-/** 单篇内最多高亮多少处，防止常见字把 DOM 撑爆 */
+/** 单篇内最多高亮多少处：普通文档 500，大文档放宽，避免「搜到的词只标一半」 */
 const MAX_MARKS = 500;
+const MAX_MARKS_LARGE = 5000;
+/** 超过这个规模的正文走轻量渲染：Obsidian 原生解析几 MB 要几秒 */
+const LARGE_DOC_CHARS = 300_000;
 
 /** 和 annotate.ts 的 normalize 同口径：空白折成单空格并去掉首尾 */
 function normSelected(text: string): string {
@@ -58,14 +63,16 @@ function readViewState(raw: unknown): {
   query?: string;
   context?: string;
   mark?: string;
+  line?: number;
 } {
   if (!raw || typeof raw !== "object") return {};
-  const s = raw as { path?: unknown; query?: unknown; context?: unknown; mark?: unknown };
+  const s = raw as { path?: unknown; query?: unknown; context?: unknown; mark?: unknown; line?: unknown };
   return {
     path: typeof s.path === "string" ? s.path : undefined,
     query: typeof s.query === "string" ? s.query : undefined,
     context: typeof s.context === "string" ? s.context : undefined,
     mark: typeof s.mark === "string" ? s.mark : undefined,
+    line: typeof s.line === "number" && Number.isFinite(s.line) ? s.line : undefined,
   };
 }
 
@@ -83,6 +90,8 @@ export class ReaderView extends ItemView {
   private prepared: Prepared | null = null;
   private loading = false;
   private loadToken = 0;
+  /** 正文足够大且无行内语法：走轻量渲染，跳过 Obsidian 的整篇 Markdown 解析 */
+  private largeDoc = false;
 
   private tocVisible: boolean;
   private activeTocId = "";
@@ -122,6 +131,8 @@ export class ReaderView extends ItemView {
   private jumpContext = "";
   /** 从侧栏「标记」页点过来时要落到的那一处标记 */
   private jumpMark: MarkTarget | null = null;
+  /** 检索命中在清洗后正文中的行号：-1 表示没有，退回关键词匹配 */
+  private jumpLine = -1;
 
   // 划词工具条（复制 / 高亮 / 删除线 / 下划线 / 加粗）
   private selBarEl: HTMLElement | null = null;
@@ -138,7 +149,13 @@ export class ReaderView extends ItemView {
   // 注意：不能靠 onOpen 的 Promise 来等视图就绪。Obsidian 可能把新标签页的视图
   // 延迟加载（deferred view），onOpen 迟迟不触发，await 在这里就会变成永远挂起，
   // 表现就是「点开一篇，标签页一片空白」。contentEl 在构造时就已存在，直接渲染即可。
-  private pendingState: { path?: string; query?: string; context?: string } | null = null;
+  private pendingState: {
+    path?: string;
+    query?: string;
+    context?: string;
+    mark?: string;
+    line?: number;
+  } | null = null;
 
   constructor(leaf: WorkspaceLeaf, plugin: LivingStonePlugin) {
     super(leaf);
@@ -285,7 +302,13 @@ export class ReaderView extends ItemView {
     if (s.path) {
       // 视图还没 onOpen 也照样能渲染，所以这里不再等待任何信号
       const book = this.resolveBook(s.path);
-      if (book) await this.openBook(book, { query: s.query, context: s.context, mark: s.mark });
+      if (book)
+        await this.openBook(book, {
+          query: s.query,
+          context: s.context,
+          mark: s.mark,
+          line: s.line,
+        });
       else {
         // 索引还没建好（插件刚启动）时先记下来，onOpen / 索引就绪后再补
         this.pendingState = s;
@@ -309,11 +332,17 @@ export class ReaderView extends ItemView {
     return null;
   }
 
-  private async applyState(s: { path?: string; query?: string; context?: string; mark?: string }) {
+  private async applyState(s: {
+    path?: string;
+    query?: string;
+    context?: string;
+    mark?: string;
+    line?: number;
+  }) {
     if (!s.path) return;
     const book = this.resolveBook(s.path);
     if (!book) return;
-    await this.openBook(book, { query: s.query, context: s.context, mark: s.mark });
+    await this.openBook(book, { query: s.query, context: s.context, mark: s.mark, line: s.line });
   }
 
   // ---------------------------------------------------------------- 打开
@@ -331,20 +360,25 @@ export class ReaderView extends ItemView {
       dlog(`openBook 收到无效书籍 ${String((book as BookMeta | undefined)?.path)}`);
       return;
     }
-    // 同一篇已经开着、只是要跳到某处标记：不重载，直接滚过去
-    if (
-      this.currentBook?.path === book.path &&
-      this.prepared &&
-      !opts.query &&
-      !this.loading &&
-      !opts.mark
-    ) {
-      dlog(`openBook 跳过重复打开 ${book.path}`);
-      return;
-    }
-    if (this.currentBook?.path === book.path && this.prepared && opts.mark && !this.loading) {
-      this.jumpMark = decodeMarkTarget(opts.mark);
-      if (this.jumpToMarkTarget()) return;
+    // 同一篇已经开着：不重读、不重渲染。搜索结果连续点同一本的不同命中处时，
+    // 原来每次都走完整重载（几 MB 的文档要等很久），这里只换定位与高亮。
+    if (this.currentBook?.path === book.path && this.prepared && !this.loading) {
+      if (opts.mark) {
+        this.jumpMark = decodeMarkTarget(opts.mark);
+        if (this.jumpToMarkTarget()) return;
+      }
+      if (opts.query) {
+        this.jumpQuery = opts.query;
+        this.jumpContext = opts.context ?? "";
+        this.jumpLine = opts.line ?? -1;
+        this.skipRestore = true;
+        this.locateQuery(opts.query, opts.context ?? "", this.jumpLine);
+        return;
+      }
+      if (!opts.heading) {
+        dlog(`openBook 跳过重复打开 ${book.path}`);
+        return;
+      }
     }
     dlog(
       `openBook 开始 path=${book.path} contentEl=${describeEl(this.contentEl)} connected=${this.contentEl?.isConnected}`
@@ -362,6 +396,7 @@ export class ReaderView extends ItemView {
     this.markIndex = -1;
     this.jumpQuery = opts.query ?? "";
     this.jumpContext = opts.context ?? "";
+    this.jumpLine = opts.line ?? -1;
     this.jumpMark = opts.mark ? decodeMarkTarget(opts.mark) : null;
     this.skipRestore = !!(opts.query || opts.heading || this.jumpMark);
     this.activeTocId = "";
@@ -401,14 +436,24 @@ export class ReaderView extends ItemView {
     this.loading = false;
     dlog(`读取到 ${raw.length} 字符`);
     try {
-      this.prepared = prepare(raw, {
-        exists: (target) => !!this.app.metadataCache.getFirstLinkpathDest(target, book.path),
-      });
+      // 检索命中时已经清洗过一次，这里按文件指纹复用，省掉大文档的第二遍逐行正则
+      const cached = getPrepared(book.path, book.mtime, book.size, raw);
+      this.prepared =
+        cached ??
+        prepare(raw, {
+          exists: (target) => !!this.app.metadataCache.getFirstLinkpathDest(target, book.path),
+        });
+      if (!cached) putPrepared(book.path, book.mtime, book.size, raw, this.prepared);
     } catch (e) {
       dlog(`prepare 失败 ${e instanceof Error ? e.stack : String(e)}`);
       throw e;
     }
-    dlog(`prepare 完成 正文 ${this.prepared.text.length} 字 / 目录 ${this.prepared.toc.length} 节`);
+    // 只有「体量大且没有行内语法」的纯文本书才走轻量渲染；其余保持 Obsidian 原生渲染
+    this.largeDoc =
+      this.prepared.text.length >= LARGE_DOC_CHARS && canRenderPlain(this.prepared.text);
+    dlog(
+      `prepare 完成 正文 ${this.prepared.text.length} 字 / 目录 ${this.prepared.toc.length} 节 / 轻量渲染=${this.largeDoc}`
+    );
     this.plugin.rememberRecent(book.path);
     // 书库侧栏的「当前这本」高亮跟着切（切书不一定触发 active-leaf-change）
     this.plugin.markCurrentBook?.();
@@ -543,31 +588,50 @@ export class ReaderView extends ItemView {
     });
     const prepared = this.prepared;
     const token = this.loadToken;
+    const finish = () => {
+      // 期间用户可能已经切到别的书，旧渲染结果不能再去动当前 DOM
+      if (token !== this.loadToken) return;
+      this.decorateBody(body);
+      this.renderToc(toc);
+      this.restoreProgress();
+      this.applyPendingScroll();
+      this.updateStatus();
+      if (this.jumpQuery) {
+        const q = this.jumpQuery;
+        const ctx = this.jumpContext;
+        const line = this.jumpLine;
+        this.jumpQuery = "";
+        this.jumpContext = "";
+        this.jumpLine = -1;
+        this.locateQuery(q, ctx, line);
+      }
+      // 从侧栏「标记」页点进来：等排版落定再滚到那一处
+      if (this.jumpMark) window.requestAnimationFrame(() => this.jumpToMarkTarget());
+    };
+    const failed = (e: unknown) => {
+      if (token !== this.loadToken) return;
+      console.error("[Living Stone] 渲染失败", e);
+      body.createEl("pre", { cls: "lsr-fallback", text: prepared.text });
+      this.renderToc(toc);
+      this.updateStatus();
+    };
 
-    MarkdownRenderer.render(this.app, prepared.text, body, this.currentBook.path, this)
-      .then(() => {
-        // 期间用户可能已经切到别的书，旧渲染结果不能再去动当前 DOM
+    if (this.largeDoc) {
+      // 轻量渲染是同步的；先让骨架上屏，点击后不至于有一段完全没反应的时间
+      window.setTimeout(() => {
         if (token !== this.loadToken) return;
-        this.decorateBody(body);
-        this.renderToc(toc);
-        this.restoreProgress();
-        this.applyPendingScroll();
-        this.updateStatus();
-        if (this.jumpQuery) {
-          this.doSearch(this.jumpQuery, this.jumpContext);
-          this.jumpQuery = "";
-          this.jumpContext = "";
+        try {
+          renderPlain(prepared.text, body);
+          finish();
+        } catch (e) {
+          failed(e);
         }
-        // 从侧栏「标记」页点进来：等排版落定再滚到那一处
-        if (this.jumpMark) window.requestAnimationFrame(() => this.jumpToMarkTarget());
-      })
-      .catch((e) => {
-        if (token !== this.loadToken) return;
-        console.error("[Living Stone] 渲染失败", e);
-        body.createEl("pre", { cls: "lsr-fallback", text: prepared.text });
-        this.renderToc(toc);
-        this.updateStatus();
-      });
+      }, 0);
+    } else {
+      MarkdownRenderer.render(this.app, prepared.text, body, this.currentBook.path, this)
+        .then(finish)
+        .catch(failed);
+    }
   }
 
   private renderTopBar(root: HTMLElement) {
@@ -1847,8 +1911,48 @@ export class ReaderView extends ItemView {
     this.updateCounter();
   }
 
-  /** 在正文里查找并高亮；空格分隔的多个关键词都会标出来。context 用于挑出全局检索指向的那一处 */
-  private doSearch(rawQuery: string, context: string) {
+  /**
+   * 从检索结果跳进来：有行号就先滚到那一段，再把全文所有命中标出来。
+   * 高亮是结果而不是到达手段——不能再像以前那样「先全文标完、再挑一处滚过去」。
+   */
+  private locateQuery(query: string, context: string, line: number) {
+    if (!query || !this.bodyEl) return;
+    this.inQuery = query;
+    this.doSearch(query, context, line);
+  }
+
+  /** 清洗后正文的第 n 行落在哪个渲染块上（轻量渲染的块带 data-lsr-line） */
+  private elementAtLine(line: number): HTMLElement | null {
+    if (line < 0 || !this.bodyEl) return null;
+    let best: HTMLElement | null = null;
+    let bestLine = -1;
+    for (const el of Array.from(this.bodyEl.querySelectorAll<HTMLElement>("[data-lsr-line]"))) {
+      const ln = Number(el.dataset.lsrLine ?? -1);
+      if (ln <= line && ln > bestLine) {
+        best = el;
+        bestLine = ln;
+      }
+    }
+    return best;
+  }
+
+  /** 直接把某一段顶到视口上方四分之一处，不等高亮结果 */
+  private scrollToLine(el: HTMLElement) {
+    const reader = this.readerEl;
+    if (!reader) return;
+    const y =
+      el.getBoundingClientRect().top -
+      reader.getBoundingClientRect().top +
+      reader.scrollTop -
+      reader.clientHeight / 4;
+    reader.addClass("lsr-instant");
+    reader.scrollTo({ top: Math.max(0, y), behavior: "auto" });
+    reader.removeClass("lsr-instant");
+    this.updateStatus();
+  }
+
+  /** 在正文里查找并高亮；空格分隔的多个关键词全部标出。targetLine 是检索命中的行号 */
+  private doSearch(rawQuery: string, context: string, targetLine = -1) {
     const terms = parseTerms(rawQuery);
     this.inQuery = rawQuery;
     this.clearMarks();
@@ -1859,6 +1963,7 @@ export class ReaderView extends ItemView {
 
     const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const re = new RegExp(terms.map(esc).join("|"), "gi");
+    const limit = this.largeDoc ? MAX_MARKS_LARGE : MAX_MARKS;
     const walker = activeDocument.createTreeWalker(this.bodyEl, NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => {
         const p = node.parentElement;
@@ -1876,14 +1981,14 @@ export class ReaderView extends ItemView {
     }
 
     for (const node of nodes) {
-      if (this.marks.length >= MAX_MARKS) break;
+      if (this.marks.length >= limit) break;
       const text = node.nodeValue ?? "";
       if (!text) continue;
       re.lastIndex = 0;
       const frag = createFragment();
       let last = 0;
       let m: RegExpExecArray | null;
-      while ((m = re.exec(text)) && this.marks.length < MAX_MARKS) {
+      while ((m = re.exec(text)) && this.marks.length < limit) {
         const len = m[0].length;
         if (!len) {
           re.lastIndex++;
@@ -1892,7 +1997,6 @@ export class ReaderView extends ItemView {
         const idx = m.index;
         if (idx > last) frag.appendChild(activeDocument.createTextNode(text.slice(last, idx)));
         const mark = createEl("mark", { cls: "lsr-mark", text: m[0] });
-        frag.appendChild(mark);
         frag.appendChild(mark);
         this.marks.push(mark);
         last = idx + len;
@@ -1907,21 +2011,34 @@ export class ReaderView extends ItemView {
       return;
     }
 
-    // 挑起点：优先落在「上下文 + 关键词」所在的那一段
+    // 挑起点：有行号直接落到那一段；没有才退回「上下文 + 关键词」匹配
     let start = 0;
-    const ctx = context.trim();
-    if (ctx) {
-      const probe = ctx.slice(-12);
-      const hit = this.marks.findIndex((m) => {
-        const p = m.closest("p, li, blockquote, td");
-        return !!p && (p.textContent ?? "").includes(probe);
-      });
-      if (hit >= 0) start = hit;
+    const target = targetLine >= 0 ? this.elementAtLine(targetLine) : null;
+    if (target) {
+      this.scrollToLine(target);
+      const idx = this.marks.findIndex((m) => target.contains(m));
+      if (idx >= 0) start = idx;
+    } else {
+      const ctx = context.trim();
+      if (ctx) {
+        const probe = ctx.slice(-12);
+        const hit = this.marks.findIndex((m) => {
+          const p = m.closest("p, li, blockquote, td");
+          return !!p && (p.textContent ?? "").includes(probe);
+        });
+        if (hit >= 0) start = hit;
+      }
     }
 
     this.markIndex = start;
     this.updateCounter();
-    this.scrollToMark(start, true);
+    if (target) {
+      // 已经按行号滚到位了：标出当前这一处即可，别再滚第二次
+      for (const el of this.marks) el.removeClass("is-current");
+      this.marks[start]?.addClass("is-current");
+    } else {
+      this.scrollToMark(start, true);
+    }
   }
 
   private stepMark(delta: number) {
@@ -2377,6 +2494,8 @@ export class ReaderView extends ItemView {
       console.warn("[Living Stone] 修改后重新解析失败", e);
       return;
     }
+    // 加标记后仍可能是大文档；路径要跟初次渲染保持一致，否则一划词就退回整篇原生解析
+    this.largeDoc = prepared.text.length >= LARGE_DOC_CHARS && canRenderPlain(prepared.text);
 
     const bodyClass = body.className;
     const top = reader.scrollTop;
@@ -2399,7 +2518,8 @@ export class ReaderView extends ItemView {
     sink.style.width = `${body.clientWidth || 720}px`;
     activeDocument.body.appendChild(sink);
     try {
-      await MarkdownRenderer.render(this.app, prepared.text, sink, book.path, this);
+      if (this.largeDoc) renderPlain(prepared.text, sink);
+      else await MarkdownRenderer.render(this.app, prepared.text, sink, book.path, this);
     } catch (e) {
       console.error("[Living Stone] 重画正文失败", e);
       sink.remove();
