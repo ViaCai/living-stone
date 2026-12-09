@@ -3,6 +3,7 @@ import { setPluginIcon } from "../icons";
 import { BookMeta, DEFAULT_SETTINGS, TYPO_DEFAULTS, TocEntry, TypographyField } from "../types";
 import { prepare, Prepared, VERSE_RE } from "../markdown";
 import { getPrepared, putPrepared } from "../prepared-cache";
+import { fingerprintOf } from "../render-cache";
 import { canRenderPlain, renderPlain } from "../plain-render";
 import {
   FORMAT_LABEL,
@@ -94,6 +95,8 @@ export class ReaderView extends ItemView {
   private loadToken = 0;
   /** 正文足够大且无行内语法：走轻量渲染，跳过 Obsidian 的整篇 Markdown 解析 */
   private largeDoc = false;
+  /** 当前书的文件指纹，用于查渲染缓存；文件改了自然变 */
+  private renderFingerprint = "";
 
   private tocVisible: boolean;
   private activeTocId = "";
@@ -436,6 +439,7 @@ export class ReaderView extends ItemView {
     }
     if (token !== this.loadToken) return;
     this.loading = false;
+    this.renderFingerprint = fingerprintOf(book.mtime, book.size, raw);
     dlog(`读取到 ${raw.length} 字符`);
     try {
       // 检索命中时已经清洗过一次，这里按文件指纹复用，省掉大文档的第二遍逐行正则
@@ -459,6 +463,8 @@ export class ReaderView extends ItemView {
     this.plugin.rememberRecent(book.path);
     // 书库侧栏的「当前这本」高亮跟着切（切书不一定触发 active-leaf-change）
     this.plugin.markCurrentBook?.();
+    // 用户切书了：取消上一轮预热，改暖「正在阅读」里的下一本
+    this.plugin.warmNearby?.(book.path);
     this.render();
     dlog(`openBook 完成渲染 ${describeEl(this.contentEl)}`);
   }
@@ -629,10 +635,50 @@ export class ReaderView extends ItemView {
           failed(e);
         }
       }, 0);
+      return;
+    }
+
+    // 原生渲染：先查缓存。命中就把上次渲染好的 DOM 拼回去，跳过 Obsidian 的整篇解析。
+    // 缓存的是「渲染后、装饰前」的原生 HTML，所以命中后照常走 finish() 完成装饰与目录。
+    const path = this.currentBook.path;
+    const cache = this.plugin.renderCache;
+    const fingerprint = this.renderFingerprint;
+    const renderFresh = () =>
+      MarkdownRenderer.render(this.app, prepared.text, body, path, this).then(() => {
+        if (token !== this.loadToken) return;
+        // 装饰之前抓 HTML 存缓存：装饰（标题 id、行号）每次都要重算，
+        // 缓存原始渲染结果才能让命中后的 finish() 得到一模一样的最终 DOM
+        if (cache) void cache.put(path, fingerprint, body.innerHTML, prepared.text.length);
+        finish();
+      });
+
+    if (cache && fingerprint) {
+      void cache.get(path, fingerprint).then((html) => {
+        if (token !== this.loadToken) return;
+        if (html) {
+          try {
+            const doc = activeDocument.createDocumentFragment();
+            const parsed = new DOMParser().parseFromString(html, "text/html");
+            // 必须先快照 childNodes：importNode 不会从 parsed.body 摘掉原节点，
+            // 直接 while(firstChild) 会无限追加、把内存撑爆
+            for (const node of Array.from(parsed.body.childNodes)) {
+              doc.appendChild(activeDocument.importNode(node, true));
+            }
+            body.appendChild(doc);
+            dlog(`渲染缓存命中 ${path}`);
+            finish();
+          } catch (e) {
+            // 缓存内容坏了就当没命中，退回原生渲染
+            dlog(`渲染缓存回放失败 ${String(e)}`);
+            body.empty();
+            void renderFresh().catch(failed);
+          }
+        } else {
+          void renderFresh().catch(failed);
+        }
+      });
     } else {
-      MarkdownRenderer.render(this.app, prepared.text, body, this.currentBook.path, this)
-        .then(finish)
-        .catch(failed);
+      void renderFresh().catch(failed);
     }
   }
 
@@ -2560,6 +2606,8 @@ export class ReaderView extends ItemView {
     window.requestAnimationFrame(putScroll);
     window.setTimeout(putScroll, 80);
     this.updateStatus();
+    // 正文改过了：旧缓存里的 HTML 已经过期，显式丢掉，下次打开重新渲染
+    void this.plugin.renderCache?.drop(book.path);
     // 书目 mtime 与检索索引跟着更新，否则搜到的还是旧正文；
     // 带上路径，侧栏「标记」页只重扫这一篇
     this.plugin.noteBookEdited?.(book.path);

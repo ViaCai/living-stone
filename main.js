@@ -23,7 +23,7 @@ __export(main_exports, {
   default: () => LivingStonePlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian12 = require("obsidian");
+var import_obsidian13 = require("obsidian");
 
 // src/library.ts
 var import_obsidian = require("obsidian");
@@ -2854,16 +2854,16 @@ var IdbSearchIndexStore = class _IdbSearchIndexStore {
     if (this.db) return this.db;
     if (typeof indexedDB === "undefined") throw new Error("IndexedDB \u4E0D\u53EF\u7528");
     this.db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open(this.dbName, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
+      const req2 = indexedDB.open(this.dbName, 1);
+      req2.onupgradeneeded = () => {
+        const db = req2.result;
         if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
         if (!db.objectStoreNames.contains("docs")) db.createObjectStore("docs", { keyPath: "path" });
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => {
+      req2.onsuccess = () => resolve(req2.result);
+      req2.onerror = () => {
         var _a;
-        return reject(new Error(String((_a = req.error) != null ? _a : "IndexedDB \u6253\u5F00\u5931\u8D25")));
+        return reject(new Error(String((_a = req2.error) != null ? _a : "IndexedDB \u6253\u5F00\u5931\u8D25")));
       };
     });
     return this.db;
@@ -5753,6 +5753,136 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
 // src/views/reader.ts
 var import_obsidian6 = require("obsidian");
 
+// src/render-cache.ts
+var DB_NAME2 = "living-stone-render";
+var STORE = "html";
+var DB_VERSION = 1;
+var RENDER_CACHE_VERSION = 1;
+function fingerprintOf(mtime, size, raw) {
+  const head = raw.slice(0, 200);
+  const tail = raw.slice(Math.max(0, raw.length - 200));
+  let h = 5381;
+  const s = `${mtime}|${size}|${raw.length}|${head}|${tail}`;
+  for (let i = 0; i < s.length; i++) h = (h << 5) + h + s.charCodeAt(i) >>> 0;
+  return `${mtime}.${size}.${raw.length}.${h.toString(36)}`;
+}
+function req(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => {
+      var _a;
+      return reject((_a = request.error) != null ? _a : new Error("IndexedDB \u8BF7\u6C42\u5931\u8D25"));
+    };
+  });
+}
+var IdbRenderCache = class {
+  /** 库名带 vault 标识：多个库共用 WebView 同源时不能互相串缓存 */
+  constructor(dbName = DB_NAME2) {
+    this.dbName = dbName;
+    this.db = null;
+  }
+  async open() {
+    if (this.db) return this.db;
+    if (typeof indexedDB === "undefined") throw new Error("IndexedDB \u4E0D\u53EF\u7528");
+    this.db = await new Promise((resolve, reject) => {
+      const r = indexedDB.open(this.dbName, DB_VERSION);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "path" });
+      };
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => {
+        var _a;
+        return reject((_a = r.error) != null ? _a : new Error("IndexedDB \u6253\u5F00\u5931\u8D25"));
+      };
+    });
+    return this.db;
+  }
+  async get(path, fingerprint) {
+    try {
+      const db = await this.open();
+      const tx = db.transaction(STORE, "readonly");
+      const entry = await req(
+        tx.objectStore(STORE).get(path)
+      );
+      if (!entry || entry.version !== RENDER_CACHE_VERSION) return null;
+      if (entry.fingerprint !== fingerprint) return null;
+      return entry.html;
+    } catch (e) {
+      return null;
+    }
+  }
+  async put(path, fingerprint, html, chars) {
+    try {
+      const db = await this.open();
+      const tx = db.transaction(STORE, "readwrite");
+      const entry = {
+        path,
+        fingerprint,
+        version: RENDER_CACHE_VERSION,
+        html,
+        chars,
+        savedAt: Date.now()
+      };
+      tx.objectStore(STORE).put(entry);
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => {
+          var _a;
+          return reject((_a = tx.error) != null ? _a : new Error("IndexedDB \u5199\u5165\u5931\u8D25"));
+        };
+      });
+    } catch (e) {
+    }
+  }
+  async drop(path) {
+    try {
+      const db = await this.open();
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).delete(path);
+    } catch (e) {
+    }
+  }
+  async clear() {
+    try {
+      const db = await this.open();
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).clear();
+    } catch (e) {
+    }
+  }
+  async count() {
+    try {
+      const db = await this.open();
+      const tx = db.transaction(STORE, "readonly");
+      return await req(tx.objectStore(STORE).count());
+    } catch (e) {
+      return 0;
+    }
+  }
+  async trim(max) {
+    if (max <= 0) return;
+    try {
+      const db = await this.open();
+      const tx = db.transaction(STORE, "readonly");
+      const all = await req(
+        tx.objectStore(STORE).getAll()
+      );
+      if (all.length <= max) return;
+      all.sort((a, b) => a.savedAt - b.savedAt);
+      const w = db.transaction(STORE, "readwrite");
+      const store = w.objectStore(STORE);
+      for (const e of all.slice(0, all.length - max)) store.delete(e.path);
+    } catch (e) {
+    }
+  }
+  close() {
+    var _a;
+    (_a = this.db) == null ? void 0 : _a.close();
+    this.db = null;
+  }
+};
+
 // src/plain-render.ts
 var INLINE_TOKENS = [
   { open: "<u>", close: "</u>", tag: "u" },
@@ -5762,9 +5892,34 @@ var INLINE_TOKENS = [
 ];
 var UNSUPPORTED_RE = /\[\[|\]\(|\[\^|`|__/;
 var EMBED_LINE_RE = /^\s*!\[\[[^\]]+\]\]\s*$|^\s*!\[[^\]]*\]\([^)]*\)\s*$/;
+var ESCAPED_TICK_RE = /\\`/g;
+function stripLoneTicks(text) {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== "`") {
+      out += text[i];
+      i++;
+      continue;
+    }
+    const next = text.indexOf("`", i + 1);
+    if (next < 0 || text.slice(i + 1, next).includes("\n")) {
+      i++;
+      continue;
+    }
+    out += "``";
+    i = next + 1;
+  }
+  return out;
+}
+var FILL_BLANK_RE = /_{3,}/g;
+var BROKEN_ITALIC_RE = /_[A-Za-z](?:__[A-Za-z])+_/g;
 function canRenderPlain(text) {
   const withoutEmbeds = text.split("\n").filter((line) => !EMBED_LINE_RE.test(line)).join("\n");
-  return !UNSUPPORTED_RE.test(withoutEmbeds);
+  const cleaned = stripLoneTicks(
+    withoutEmbeds.replace(ESCAPED_TICK_RE, "").replace(FILL_BLANK_RE, "").replace(BROKEN_ITALIC_RE, "")
+  );
+  return !UNSUPPORTED_RE.test(cleaned);
 }
 function appendInline(text, parent) {
   var _a;
@@ -5808,7 +5963,7 @@ function renderPlain(text, host) {
     const h = HEADING_RE.exec(trimmed);
     const level = Math.min(6, Math.max(1, (_a = h == null ? void 0 : h[1].length) != null ? _a : 1));
     const el = h ? createEl(`h${level}`) : createEl("p");
-    appendInline(h ? h[2].trim() : line, el);
+    appendInline((h ? h[2].trim() : line).replace(ESCAPED_TICK_RE, "`"), el);
     el.dataset.lsrLine = String(i);
     frag.appendChild(el);
     count++;
@@ -5895,6 +6050,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.loadToken = 0;
     /** 正文足够大且无行内语法：走轻量渲染，跳过 Obsidian 的整篇 Markdown 解析 */
     this.largeDoc = false;
+    /** 当前书的文件指纹，用于查渲染缓存；文件改了自然变 */
+    this.renderFingerprint = "";
     this.activeTocId = "";
     /** 目录面板当前显示哪一页：标题纲目 / 本篇标记管理 */
     this.tocTab = "toc";
@@ -6140,7 +6297,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
    * 标签页标题有了、内容一片空白。
    */
   async openBook(book, opts = {}) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
     if (!book || !book.path) {
       dlog(`openBook \u6536\u5230\u65E0\u6548\u4E66\u7C4D ${String(book == null ? void 0 : book.path)}`);
       return;
@@ -6213,6 +6370,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     }
     if (token !== this.loadToken) return;
     this.loading = false;
+    this.renderFingerprint = fingerprintOf(book.mtime, book.size, raw);
     dlog(`\u8BFB\u53D6\u5230 ${raw.length} \u5B57\u7B26`);
     try {
       const cached = getPrepared(book.path, book.mtime, book.size, raw);
@@ -6230,6 +6388,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     );
     this.plugin.rememberRecent(book.path);
     (_k = (_j = this.plugin).markCurrentBook) == null ? void 0 : _k.call(_j);
+    (_m = (_l = this.plugin).warmNearby) == null ? void 0 : _m.call(_l, book.path);
     this.render();
     dlog(`openBook \u5B8C\u6210\u6E32\u67D3 ${describeEl(this.contentEl)}`);
   }
@@ -6370,8 +6529,40 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
           failed(e);
         }
       }, 0);
+      return;
+    }
+    const path = this.currentBook.path;
+    const cache2 = this.plugin.renderCache;
+    const fingerprint = this.renderFingerprint;
+    const renderFresh = () => import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, body, path, this).then(() => {
+      if (token !== this.loadToken) return;
+      if (cache2) void cache2.put(path, fingerprint, body.innerHTML, prepared.text.length);
+      finish();
+    });
+    if (cache2 && fingerprint) {
+      void cache2.get(path, fingerprint).then((html) => {
+        if (token !== this.loadToken) return;
+        if (html) {
+          try {
+            const doc = activeDocument.createDocumentFragment();
+            const parsed = new DOMParser().parseFromString(html, "text/html");
+            for (const node of Array.from(parsed.body.childNodes)) {
+              doc.appendChild(activeDocument.importNode(node, true));
+            }
+            body.appendChild(doc);
+            dlog(`\u6E32\u67D3\u7F13\u5B58\u547D\u4E2D ${path}`);
+            finish();
+          } catch (e) {
+            dlog(`\u6E32\u67D3\u7F13\u5B58\u56DE\u653E\u5931\u8D25 ${String(e)}`);
+            body.empty();
+            void renderFresh().catch(failed);
+          }
+        } else {
+          void renderFresh().catch(failed);
+        }
+      });
     } else {
-      import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, body, this.currentBook.path, this).then(finish).catch(failed);
+      void renderFresh().catch(failed);
     }
   }
   renderTopBar(root) {
@@ -8002,7 +8193,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
    * 老正文一直留在原位，滚动容器没被清空，滚动条也就不动。
    */
   async repaintBody(raw) {
-    var _a, _b, _c;
+    var _a, _b, _c, _d;
     const book = this.currentBook;
     const body = this.bodyEl;
     const reader = this.readerEl;
@@ -8070,7 +8261,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     window.requestAnimationFrame(putScroll);
     window.setTimeout(putScroll, 80);
     this.updateStatus();
-    (_c = (_b = this.plugin).noteBookEdited) == null ? void 0 : _c.call(_b, book.path);
+    void ((_b = this.plugin.renderCache) == null ? void 0 : _b.drop(book.path));
+    (_d = (_c = this.plugin).noteBookEdited) == null ? void 0 : _d.call(_c, book.path);
   }
   /** 侧栏删掉了这篇的标记（或文件被外部改过）：按磁盘上的正文重画那一段 */
   async reloadFromDisk() {
@@ -10598,6 +10790,98 @@ function fileMarksCache(adapter, path) {
   };
 }
 
+// src/warm-cache.ts
+var import_obsidian12 = require("obsidian");
+var CacheWarmer = class extends import_obsidian12.Component {
+  constructor(ctx) {
+    var _a, _b, _c, _d;
+    super();
+    this.ctx = ctx;
+    this.queue = [];
+    this.running = false;
+    this.token = 0;
+    this.idleId = null;
+    const w = window;
+    this.idleCallback = (_b = (_a = w.requestIdleCallback) == null ? void 0 : _a.bind(w)) != null ? _b : null;
+    this.cancelIdle = (_d = (_c = w.cancelIdleCallback) == null ? void 0 : _c.bind(w)) != null ? _d : null;
+  }
+  /** 排一批书等候预热；已在队列或已缓存的不重复排 */
+  enqueue(books, limit = 3) {
+    this.queue = books.filter((b) => !!(b == null ? void 0 : b.path) && !b.path.endsWith("/")).slice(0, limit).map((b) => b);
+    if (!this.queue.length) return;
+    this.schedule();
+  }
+  /** 用户开始读别的书：取消当前与排队中的预热 */
+  cancel() {
+    var _a;
+    this.token++;
+    this.queue = [];
+    this.running = false;
+    if (this.idleId !== null) {
+      (_a = this.cancelIdle) == null ? void 0 : _a.call(this, this.idleId);
+      this.idleId = null;
+    }
+  }
+  schedule() {
+    if (this.running || !this.queue.length) return;
+    this.running = true;
+    const run = () => {
+      this.idleId = null;
+      void this.drain();
+    };
+    this.idleId = this.idleCallback ? this.idleCallback(run, { timeout: 1500 }) : window.setTimeout(run, 600);
+  }
+  async drain() {
+    const myToken = this.token;
+    while (this.queue.length && myToken === this.token) {
+      const book = this.queue.shift();
+      if (book.path === this.ctx.activePath()) continue;
+      try {
+        await this.warmOne(book, myToken);
+      } catch (e) {
+      }
+      if (myToken !== this.token) break;
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    }
+    this.running = false;
+    if (this.queue.length && myToken === this.token) this.schedule();
+  }
+  async warmOne(book, myToken) {
+    var _a;
+    const { cache: cache2, read, app } = this.ctx;
+    let raw;
+    try {
+      raw = await read(book);
+    } catch (e) {
+      return;
+    }
+    if (myToken !== this.token || book.path === this.ctx.activePath()) return;
+    const fp = fingerprintOf(book.mtime, book.size, raw);
+    if (await cache2.get(book.path, fp)) return;
+    if (myToken !== this.token) return;
+    const cached = (_a = getPrepared(book.path, book.mtime, book.size, raw)) != null ? _a : prepare(raw, {
+      exists: (target) => !!app.metadataCache.getFirstLinkpathDest(target, book.path)
+    });
+    if (!getPrepared(book.path, book.mtime, book.size, raw)) {
+      putPrepared(book.path, book.mtime, book.size, raw, cached);
+    }
+    if (myToken !== this.token) return;
+    const sink = activeDocument.createElement("div");
+    sink.className = "lsr-render-sink";
+    activeDocument.body.appendChild(sink);
+    try {
+      if (cached.text.length >= 1e5 && canRenderPlain(cached.text)) {
+        return;
+      }
+      await import_obsidian12.MarkdownRenderer.render(app, cached.text, sink, book.path, this);
+      if (myToken !== this.token) return;
+      await cache2.put(book.path, fp, sink.innerHTML, cached.text.length);
+    } finally {
+      sink.remove();
+    }
+  }
+};
+
 // src/main.ts
 function readVersion(text) {
   try {
@@ -10609,12 +10893,16 @@ function readVersion(text) {
     return null;
   }
 }
-var LivingStonePlugin = class extends import_obsidian12.Plugin {
+var LivingStonePlugin = class extends import_obsidian13.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULT_SETTINGS };
     /** 正文签名索引：查询时先把候选从几千篇压到几十篇；不可用时自动退回全库扫描 */
     this.searchIndex = null;
+    /** 渲染结果缓存：Obsidian 渲染好的 HTML 按文件指纹存 IndexedDB，重复打开秒开 */
+    this.renderCache = null;
+    /** 渲染缓存预热：空闲时把「正在阅读」的下一本提前渲好 */
+    this.cacheWarmer = null;
     /** 兼容 v1 的 recent 路径清单；新数据统一放在 history 里 */
     this.recent = [];
     /** 按最近阅读时间倒序，最多 40 条；同一条同时保存该书的阅读位置 */
@@ -10712,6 +11000,16 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
       new IdbSearchIndexStore(`${this.app.vault.getName()}|${this.app.vault.configDir}`),
       (b) => this.library.read(b)
     );
+    this.renderCache = new IdbRenderCache(
+      `living-stone-render|${this.app.vault.getName()}|${this.app.vault.configDir}`
+    );
+    const renderCache = this.renderCache;
+    this.cacheWarmer = this.addChild(new CacheWarmer({
+      app: this.app,
+      cache: renderCache,
+      read: (b) => this.library.read(b),
+      activePath: () => this.activeReaderPath()
+    }));
     this.marksIndex = new MarksIndex(
       () => this.library.books,
       (b) => this.library.read(b),
@@ -10791,13 +11089,16 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
     this.addSettingTab(new LibrarySettingTab(this.app, this));
   }
   onunload() {
-    var _a;
+    var _a, _b;
     window.clearTimeout(this.indexTimer);
     window.clearTimeout(this.settleTimer);
     window.clearTimeout(this.searchIndexTimer);
     for (const t of this.markRescanTimers.values()) window.clearTimeout(t);
     this.markRescanTimers.clear();
     (_a = this.marksIndex) == null ? void 0 : _a.destroy();
+    (_b = this.cacheWarmer) == null ? void 0 : _b.cancel();
+    this.cacheWarmer = null;
+    this.renderCache = null;
     void this.saveData({
       settings: this.settings,
       recent: this.recent,
@@ -11033,7 +11334,7 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
     }
     dlog(`\u515C\u5E952 \u5931\u8D25\uFF1A20 \u5E27\u540E\u4ECD\u65E0 reader \u5B9E\u4F8B\uFF0Cleaf.view=${(_s = (_r = (_q = leaf.view) == null ? void 0 : _q.getViewType) == null ? void 0 : _r.call(_q)) != null ? _s : "?"}`);
     console.warn("[Living Stone] \u9605\u8BFB\u5668\u89C6\u56FE\u672A\u5C31\u7EEA", book.path);
-    new import_obsidian12.Notice("\u300CLiving Stone\u300D\u9605\u8BFB\u5668\u6CA1\u52A0\u8F7D\u51FA\u6765\uFF0C\u8BF7\u6309 Ctrl+R \u91CD\u8F7D Obsidian \u518D\u8BD5\u3002");
+    new import_obsidian13.Notice("\u300CLiving Stone\u300D\u9605\u8BFB\u5668\u6CA1\u52A0\u8F7D\u51FA\u6765\uFF0C\u8BF7\u6309 Ctrl+R \u91CD\u8F7D Obsidian \u518D\u8BD5\u3002");
     return leaf;
   }
   dumpReaderLeaves(tag) {
@@ -11262,7 +11563,7 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
     this.settings.readingNow = has ? list.filter((p) => p !== path) : [...list, path];
     await this.saveNow();
     this.refreshViews();
-    new import_obsidian12.Notice(has ? "\u5DF2\u79FB\u51FA\u300C\u6B63\u5728\u9605\u8BFB\u300D" : "\u5DF2\u52A0\u5165\u300C\u6B63\u5728\u9605\u8BFB\u300D");
+    new import_obsidian13.Notice(has ? "\u5DF2\u79FB\u51FA\u300C\u6B63\u5728\u9605\u8BFB\u300D" : "\u5DF2\u52A0\u5165\u300C\u6B63\u5728\u9605\u8BFB\u300D");
     return !has;
   }
   /**
@@ -11277,19 +11578,19 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
     const kept = folders.length ? list.filter((p) => !folders.some((f) => p === f || p.startsWith(f + "/"))) : list;
     const add = incoming.filter((p) => !kept.includes(p));
     if (!add.length && kept.length === list.length) {
-      new import_obsidian12.Notice("\u8FD9\u4E9B\u4E66\u5DF2\u7ECF\u5728\u300C\u6B63\u5728\u9605\u8BFB\u300D\u91CC\u4E86");
+      new import_obsidian13.Notice("\u8FD9\u4E9B\u4E66\u5DF2\u7ECF\u5728\u300C\u6B63\u5728\u9605\u8BFB\u300D\u91CC\u4E86");
       return;
     }
     this.settings.readingNow = [...kept, ...add];
     await this.saveNow();
     this.refreshViews();
-    new import_obsidian12.Notice(`\u5DF2\u628A ${add.length} \u672C\u52A0\u5165\u300C\u6B63\u5728\u9605\u8BFB\u300D`);
+    new import_obsidian13.Notice(`\u5DF2\u628A ${add.length} \u672C\u52A0\u5165\u300C\u6B63\u5728\u9605\u8BFB\u300D`);
   }
   /** 在书库里显示当前打开的书（供阅读器工具栏调用） */
   revealCurrentInLibrary() {
     const path = this.activeReaderPath();
     if (!path) {
-      new import_obsidian12.Notice("\u5F53\u524D\u6CA1\u6709\u6253\u5F00\u7684\u4E66");
+      new import_obsidian13.Notice("\u5F53\u524D\u6CA1\u6709\u6253\u5F00\u7684\u4E66");
       return;
     }
     void this.revealInLibrary(path);
@@ -11322,7 +11623,7 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
   async shareBooks(books, label) {
     const list = (books != null ? books : []).filter((b) => !!(b == null ? void 0 : b.path));
     if (!list.length) {
-      new import_obsidian12.Notice("\u8FD9\u91CC\u6CA1\u6709\u53EF\u5206\u4EAB\u7684 Markdown \u6587\u6863\u3002");
+      new import_obsidian13.Notice("\u8FD9\u91CC\u6CA1\u6709\u53EF\u5206\u4EAB\u7684 Markdown \u6587\u6863\u3002");
       return;
     }
     const used = /* @__PURE__ */ new Set();
@@ -11343,7 +11644,7 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
       files.push({ name, data: text, mime: "text/markdown" });
     }
     if (!files.length) {
-      new import_obsidian12.Notice("\u8BFB\u53D6\u6587\u6863\u5931\u8D25\uFF0C\u6CA1\u6CD5\u5206\u4EAB\u3002");
+      new import_obsidian13.Notice("\u8BFB\u53D6\u6587\u6863\u5931\u8D25\uFF0C\u6CA1\u6CD5\u5206\u4EAB\u3002");
       return;
     }
     if (files.length === 1) {
@@ -11452,18 +11753,18 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
       }
       const res = await fetchRemote("manifest.json");
       if (!res) {
-        if (manual) new import_obsidian12.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u65E0\u6CD5\u83B7\u53D6\u4E91\u7AEF\u7248\u672C\u4FE1\u606F\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5\u3002");
+        if (manual) new import_obsidian13.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u65E0\u6CD5\u83B7\u53D6\u4E91\u7AEF\u7248\u672C\u4FE1\u606F\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5\u3002");
         return;
       }
       const parsed = readVersion(res.text);
       if (parsed === null) {
-        if (manual) new import_obsidian12.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u4E91\u7AEF\u7248\u672C\u4FE1\u606F\u683C\u5F0F\u5F02\u5E38\u3002");
+        if (manual) new import_obsidian13.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u4E91\u7AEF\u7248\u672C\u4FE1\u606F\u683C\u5F0F\u5F02\u5E38\u3002");
         return;
       }
       const current = this.manifest.version;
       const latest = parsed;
       if (!latest) {
-        if (manual) new import_obsidian12.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u4E91\u7AEF\u6CA1\u6709\u7248\u672C\u53F7\u3002");
+        if (manual) new import_obsidian13.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u4E91\u7AEF\u6CA1\u6709\u7248\u672C\u53F7\u3002");
         return;
       }
       if (compareVersion(latest, current) > 0) {
@@ -11478,18 +11779,18 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
           this.showUpdateNotification(latest);
         }
       } else if (manual) {
-        new import_obsidian12.Notice(`\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C v${current}`);
+        new import_obsidian13.Notice(`\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C v${current}`);
       }
     } catch (e) {
       console.error("[Living Stone] \u68C0\u67E5\u66F4\u65B0\u5931\u8D25:", e);
-      if (manual) new import_obsidian12.Notice(`\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A${e.message}`);
+      if (manual) new import_obsidian13.Notice(`\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A${e.message}`);
     }
   }
   /** 更新通知：常驻右上角，提供「立即更新 / 查看详情 / 不再提醒」 */
   showUpdateNotification(latest) {
     if (this._updateNoticeShown === latest) return;
     this._updateNoticeShown = latest;
-    const notice = new import_obsidian12.Notice("", 0);
+    const notice = new import_obsidian13.Notice("", 0);
     const wrap = createDiv({ cls: "ls-upd-notice" });
     const title = wrap.createDiv({ cls: "ls-upd-notice-title", text: "\u{1F4E2} Living Stone \u6709\u65B0\u7248\u672C\u53EF\u66F4\u65B0" });
     const desc = wrap.createDiv({
@@ -11538,7 +11839,7 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
   }
   /** 下载并覆盖插件本体。备份只在替换过程中临时存在，成功后立即清除。 */
   async performUpdate(target) {
-    const tip = new import_obsidian12.Notice("\u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0\u2026", 0);
+    const tip = new import_obsidian13.Notice("\u6B63\u5728\u4E0B\u8F7D\u66F4\u65B0\u2026", 0);
     const dir = this.pluginDir();
     const adapter = this.app.vault.adapter;
     const files = ["main.js", "manifest.json", "styles.css"];
@@ -11573,7 +11874,7 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
       this.settings.dismissedVersion = "";
       await this.saveNow();
       tip.hide();
-      new import_obsidian12.Notice(`\u2705 Living Stone \u5DF2\u66F4\u65B0\u81F3 v${target}\uFF0C\u8BF7\u91CD\u542F Obsidian \u751F\u6548\u3002`, 1e4);
+      new import_obsidian13.Notice(`\u2705 Living Stone \u5DF2\u66F4\u65B0\u81F3 v${target}\uFF0C\u8BF7\u91CD\u542F Obsidian \u751F\u6548\u3002`, 1e4);
       const note = await this.getChangelogFor(target);
       new UpdateModal(this.app, this, target, note, {
         title: `\u{1F389} Living Stone \u5DF2\u66F4\u65B0\u81F3 v${target}`
@@ -11591,7 +11892,7 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
       await this.dropBackups(dir, backed);
       tip.hide();
       console.error("[Living Stone] \u66F4\u65B0\u5931\u8D25:", e);
-      new import_obsidian12.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${e.message}\u3002\u53EF\u5728\u300C\u67E5\u770B\u8BE6\u60C5\u300D\u91CC\u524D\u5F80 Release \u9875\u9762\u624B\u52A8\u4E0B\u8F7D\u3002`, 8e3);
+      new import_obsidian13.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${e.message}\u3002\u53EF\u5728\u300C\u67E5\u770B\u8BE6\u60C5\u300D\u91CC\u524D\u5F80 Release \u9875\u9762\u624B\u52A8\u4E0B\u8F7D\u3002`, 8e3);
     }
   }
   /** 删除更新过程中留下的 .old 备份 */
@@ -11718,6 +12019,17 @@ var LivingStonePlugin = class extends import_obsidian12.Plugin {
   rememberRecent(path) {
     if (this.history.some((r) => r.path === path)) return;
     this.rememberReading(path, { at: Date.now() });
+  }
+  /**
+   * 一本书打开后，趁空闲把「正在阅读」里的下一本提前渲好。
+   * 由阅读器在渲染完成后调用；预热全程可取消，不抢前台。
+   */
+  warmNearby(currentPath) {
+    if (!this.cacheWarmer || !this.renderCache) return;
+    this.cacheWarmer.cancel();
+    const reading = normalizeRoots(this.settings.readingNow).map((p) => this.library.byPath.get(p)).filter((b) => !!b && b.path !== currentPath);
+    const candidates = reading.length ? reading : this.history.map((r) => this.library.byPath.get(r.path)).filter((b) => !!b && b.path !== currentPath);
+    if (candidates.length) this.cacheWarmer.enqueue(candidates);
   }
   /** 设置页调小本数后立刻裁剪已存历史 */
   trimHistory() {

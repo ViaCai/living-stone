@@ -10,6 +10,7 @@ function setupDom() {
   global.HTMLElement = window.HTMLElement;
   global.Node = window.Node;
   global.NodeFilter = window.NodeFilter;
+  global.DOMParser = window.DOMParser;
   global.MutationObserver = window.MutationObserver;
   // 源码里会 new Event(...) 派发事件；Node 自带的 Event 和 jsdom 的派发校验不是同一个类，
   // 直接传过去会抛「parameter 1 is not of type Event」，所以统一用 jsdom 的那套构造器

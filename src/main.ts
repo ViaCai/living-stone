@@ -33,6 +33,8 @@ import { foldersFromFiles } from "./suggest";
 import { IdbSearchIndexStore, SearchIndex } from "./search-index";
 import { MarksIndex } from "./marks-index";
 import { fileMarksCache } from "./marks-cache";
+import { IdbRenderCache, type RenderCache } from "./render-cache";
+import { CacheWarmer } from "./warm-cache";
 import { noteKinds } from "./annotate";
 
 /**
@@ -103,6 +105,10 @@ export default class LivingStonePlugin extends Plugin {
   searchIndex: SearchIndex | null = null;
   /** 全库标记索引（侧栏「标记」页）：按需扫描，结果只留在内存里 */
   marksIndex!: MarksIndex;
+  /** 渲染结果缓存：Obsidian 渲染好的 HTML 按文件指纹存 IndexedDB，重复打开秒开 */
+  renderCache: RenderCache | null = null;
+  /** 渲染缓存预热：空闲时把「正在阅读」的下一本提前渲好 */
+  private cacheWarmer: CacheWarmer | null = null;
   /** 兼容 v1 的 recent 路径清单；新数据统一放在 history 里 */
   recent: string[] = [];
   /** 按最近阅读时间倒序，最多 40 条；同一条同时保存该书的阅读位置 */
@@ -195,6 +201,17 @@ export default class LivingStonePlugin extends Plugin {
       new IdbSearchIndexStore(`${this.app.vault.getName()}|${this.app.vault.configDir}`),
       (b) => this.library.read(b)
     );
+    // 渲染缓存：库名 + 配置目录进 DB 名，和搜索索引一样避免多库串数据
+    this.renderCache = new IdbRenderCache(
+      `living-stone-render|${this.app.vault.getName()}|${this.app.vault.configDir}`
+    );
+    const renderCache = this.renderCache;
+    this.cacheWarmer = this.addChild(new CacheWarmer({
+      app: this.app,
+      cache: renderCache,
+      read: (b) => this.library.read(b),
+      activePath: () => this.activeReaderPath(),
+    }));
     // 全库标记：不进启动流程，第一次点开侧栏「标记」页才开扫；
     // 扫出来的结果按 mtime / size 落盘到插件目录，下次只读改过的篇
     this.marksIndex = new MarksIndex(
@@ -300,6 +317,9 @@ export default class LivingStonePlugin extends Plugin {
     for (const t of this.markRescanTimers.values()) window.clearTimeout(t);
     this.markRescanTimers.clear();
     this.marksIndex?.destroy();
+    this.cacheWarmer?.cancel();
+    this.cacheWarmer = null;
+    this.renderCache = null;
     void this.saveData({
       settings: this.settings,
       recent: this.recent,
@@ -1349,6 +1369,25 @@ export default class LivingStonePlugin extends Plugin {
   rememberRecent(path: string) {
     if (this.history.some((r) => r.path === path)) return;
     this.rememberReading(path, { at: Date.now() });
+  }
+
+  /**
+   * 一本书打开后，趁空闲把「正在阅读」里的下一本提前渲好。
+   * 由阅读器在渲染完成后调用；预热全程可取消，不抢前台。
+   */
+  warmNearby(currentPath: string) {
+    if (!this.cacheWarmer || !this.renderCache) return;
+    this.cacheWarmer.cancel();
+    const reading = normalizeRoots(this.settings.readingNow)
+      .map((p) => this.library.byPath.get(p))
+      .filter((b): b is BookMeta => !!b && b.path !== currentPath);
+    // 正在阅读没有下一本时，退而预热最近读过的几本
+    const candidates = reading.length
+      ? reading
+      : this.history
+          .map((r) => this.library.byPath.get(r.path))
+          .filter((b): b is BookMeta => !!b && b.path !== currentPath);
+    if (candidates.length) this.cacheWarmer.enqueue(candidates);
   }
 
   /** 设置页调小本数后立刻裁剪已存历史 */

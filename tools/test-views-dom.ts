@@ -17,6 +17,8 @@ import LivingStonePlugin from "../src/main";
 import { LibrarySettingTab } from "../src/settings";
 import { buildSnippet, fullTextSearch, parseTerms, searchTitles, snippetParts } from "../src/search";
 import { prepare } from "../src/markdown";
+import { canRenderPlain, renderPlain } from "../src/plain-render";
+import { fingerprintOf, MemoryRenderCache, RENDER_CACHE_VERSION } from "../src/render-cache";
 import { MemoryMarksCache, decodeMarksCache, encodeMarksCache } from "../src/marks-cache";
 import { setPluginIcon } from "../src/icons";
 import { compareVersion } from "../src/update";
@@ -6115,6 +6117,81 @@ function testTocUnescape() {
 }
 
 
+function testPlainRenderEligibility() {
+  // OCR / 转写残留不该让整本书退回原生解析
+  check("转义反引号视为文字，可轻量渲染", canRenderPlain("神的居所\\`都出于享受。"));
+  check("多个转义反引号也可轻量渲染", canRenderPlain("\\`Ara\\`ir\\` 在此。"));
+  check("填空线（连续下划线）可轻量渲染", canRenderPlain("签名：______________"));
+  check("短填空线（三个下划线）可轻量渲染", canRenderPlain("___"));
+  check("坏掉的斜体可轻量渲染", canRenderPlain("_A__l__p__h__a_ _B__l__a__s__t__e__r_"));
+  check("独立封面嵌入行不影响判定", canRenderPlain("![[封面.jpg]]\n\n正文一段。"));
+  check("孤立反引号视为文字，可轻量渲染", canRenderPlain("谁就是用圣灵施洗`的，我看见了。"));
+  check("行首孤立反引号视为文字", canRenderPlain("\n`1、人的宗教是人的发明。"));
+
+  // 真正的复杂语法仍要交回 Obsidian 原生渲染，避免丢功能
+  check("真行内代码回退原生", !canRenderPlain("用 `code` 表示。"));
+  check("真代码块回退原生", !canRenderPlain("```js\nlet a = 1;\n```"));
+  check("成对加粗保留原生", !canRenderPlain("这是__重要__的。"));
+  check("wiki 链接回退原生", !canRenderPlain("见 [[另一篇]]。"));
+  check("md 链接回退原生", !canRenderPlain("[点这里](http://x.com)"));
+  check("脚注回退原生", !canRenderPlain("脚注[^1]"));
+
+  // 渲染时转义反引号要还原成字面反引号，别把反斜杠画出来
+  const host = document.createElement("div");
+  renderPlain("神的居所\\`都出于享受。", host);
+  check("转义反引号显示为字面反引号", host.textContent === "神的居所`都出于享受。", host.textContent ?? "");
+}
+
+async function testRenderCache() {
+  const cache = new MemoryRenderCache();
+  const raw = "第一章 起始\n\n正文一段。";
+  const fp = fingerprintOf(1000, 1234, raw);
+
+  check("冷缓存未命中", (await cache.get("a.md", fp)) === null);
+  await cache.put("a.md", fp, "<h1>第一章</h1><p>正文一段。</p>", raw.length);
+  check("存入后命中", (await cache.get("a.md", fp)) === "<h1>第一章</h1><p>正文一段。</p>");
+  check("指纹变了就失效", (await cache.get("a.md", fingerprintOf(1001, 1234, raw))) === null);
+  check("内容变了指纹也变", fingerprintOf(1000, 1234, raw + "改") !== fp);
+  check("相同内容相同指纹", fingerprintOf(1000, 1234, raw) === fingerprintOf(1000, 1234, raw));
+  check("路径不同互不串", (await cache.get("b.md", fp)) === null);
+
+  await cache.put("b.md", fp, "<p>b</p>", raw.length);
+  check("缓存两条", (await cache.count()) === 2);
+  await cache.drop("a.md");
+  check("删掉一条后另一条仍在", (await cache.get("b.md", fp)) === "<p>b</p>");
+  check("删掉的不再命中", (await cache.get("a.md", fp)) === null);
+
+  // LRU：只留最近 2 条
+  await cache.clear();
+  await cache.put("p1", "f", "1", 1);
+  await new Promise((r) => setTimeout(r, 2));
+  await cache.put("p2", "f", "2", 2);
+  await new Promise((r) => setTimeout(r, 2));
+  await cache.put("p3", "f", "3", 3);
+  await cache.trim(2);
+  check("LRU 淘汰最旧的一条", (await cache.get("p1", "f")) === null);
+  check("LRU 保留最近两条", (await cache.get("p2", "f")) === "2" && (await cache.get("p3", "f")) === "3");
+  check("缓存版本号固定为 1", RENDER_CACHE_VERSION === 1);
+
+  // 回放：DOMParser + importNode 必须保留内部链接与脚注的 data 属性。
+  // 曾经踩过 while(firstChild) 的坑：importNode 不摘原节点，会无限追加撑爆内存。
+  const html =
+    '<p>正文 <a class="internal-link" data-href="另一篇" href="另一篇">链接</a></p>' +
+    '<p><sup class="footnote-reference" data-footnote-id="fn1"><a href="#fn1">1</a></sup></p>' +
+    '<section class="footnotes"><p id="fn1">注一</p></section>';
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  const frag = document.createDocumentFragment();
+  for (const node of Array.from(parsed.body.childNodes)) {
+    frag.appendChild(document.importNode(node, true));
+  }
+  const host = document.createElement("div");
+  host.appendChild(frag);
+  check("回放保留内部链接 data-href", host.querySelector("a.internal-link")?.getAttribute("data-href") === "另一篇");
+  check("回放保留脚注引用 id", host.querySelector("sup.footnote-reference")?.getAttribute("data-footnote-id") === "fn1");
+  check("回放保留脚注锚点", host.querySelector("#fn1")?.textContent === "注一");
+  check("回放 HTML 完整无损", host.innerHTML === html);
+}
+
 // ============================================================ 6. iPad 图标回退
 // ============================================================ 7. 原生图标 + 文字兜底
 function testIcons() {
@@ -6548,6 +6625,8 @@ function testMobileBottomInset() {
   await testShareAndZip();
   testPrepareFidelity();
   testTocUnescape();
+  testPlainRenderEligibility();
+  await testRenderCache();
   testIcons();
   console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
   process.exit(fails === 0 ? 0 : 1);

@@ -22,6 +22,37 @@ const INLINE_TOKENS: ReadonlyArray<{
 const UNSUPPORTED_RE = /\[\[|\]\(|\[\^|`|__/;
 /** 独占一行的嵌入（封面图等）：轻量渲染画不出来，跳过，不当成正文文字 */
 const EMBED_LINE_RE = /^\s*!\[\[[^\]]+\]\]\s*$|^\s*!\[[^\]]*\]\([^)]*\)\s*$/;
+/** 转义反引号 \` ：书里是字形符号（OCR/转写残留），不是 Markdown 代码 */
+const ESCAPED_TICK_RE = /\\`/g;
+
+/**
+ * 删掉不成对的孤立反引号（OCR 残留符号）。
+ * 成对的行内代码 `x` 与三连代码块 ``` 会原样保留，继续触发原生渲染。
+ */
+function stripLoneTicks(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== "`") {
+      out += text[i];
+      i++;
+      continue;
+    }
+    const next = text.indexOf("`", i + 1);
+    // 找不到配对、或配到别的行去（行内代码不跨行）→ 这是孤立符号
+    if (next < 0 || text.slice(i + 1, next).includes("\n")) {
+      i++;
+      continue;
+    }
+    out += "``";
+    i = next + 1;
+  }
+  return out;
+}
+/** 连续三个及以上的下划线：答题填空线，不是加粗语法（真加粗 __词__ 内部是文字） */
+const FILL_BLANK_RE = /_{3,}/g;
+/** 坏掉的斜体 `_A__l__p__h__a_`：字母间夹双下划线，是转换残留，不是加粗 */
+const BROKEN_ITALIC_RE = /_[A-Za-z](?:__[A-Za-z])+_/g;
 
 export function canRenderPlain(text: string): boolean {
   // 先把独立嵌入行摘掉再判：书前那张封面不该让整篇失去轻量渲染资格
@@ -29,7 +60,15 @@ export function canRenderPlain(text: string): boolean {
     .split("\n")
     .filter((line) => !EMBED_LINE_RE.test(line))
     .join("\n");
-  return !UNSUPPORTED_RE.test(withoutEmbeds);
+  // 再剔除这三类 OCR/转换残留的噪音。真正的行内代码 `x` / ``` 代码块、
+  // 成对包裹实质文字的 __加粗__ 都不在这里，仍会命中 UNSUPPORTED_RE 交回原生。
+  const cleaned = stripLoneTicks(
+    withoutEmbeds
+      .replace(ESCAPED_TICK_RE, "")
+      .replace(FILL_BLANK_RE, "")
+      .replace(BROKEN_ITALIC_RE, "")
+  );
+  return !UNSUPPORTED_RE.test(cleaned);
 }
 
 /** 把一段正文里的成对标记展开成 mark/strong/del/u，其余按纯文本写入 */
@@ -79,7 +118,8 @@ export function renderPlain(text: string, host: HTMLElement): number {
     const h = HEADING_RE.exec(trimmed);
     const level = Math.min(6, Math.max(1, h?.[1].length ?? 1)) as 1 | 2 | 3 | 4 | 5 | 6;
     const el = h ? createEl(`h${level}`) : createEl("p");
-    appendInline(h ? h[2].trim() : line, el);
+    // 转义反引号在 Obsidian 里显示成字面反引号，轻量渲染也照此还原，别把反斜杠画出来
+    appendInline((h ? h[2].trim() : line).replace(ESCAPED_TICK_RE, "`"), el);
     el.dataset.lsrLine = String(i);
     frag.appendChild(el);
     count++;

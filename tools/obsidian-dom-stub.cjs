@@ -28,6 +28,20 @@ class Notice {
 class WorkspaceLeaf {}
 class Scope {}
 
+// 最小 Component：CacheWarmer 继承它，测试里只需要 addChild 能把子对象收下
+class Component {
+  addChild(child) {
+    child._parent = this;
+    return child;
+  }
+  removeChild(child) {
+    if (child) child._parent = null;
+  }
+  onload() {}
+  onunload() {}
+  registerEvent() {}
+}
+
 class ItemView {
   constructor(leaf) {
     this.leaf = leaf;
@@ -404,5 +418,11 @@ module.exports = {
   Setting,
   requireApiVersion,
   Platform,
-  Plugin: class {},
+  Component,
+  Plugin: class {
+    addChild(child) {
+      return child;
+    }
+    removeChild() {}
+  },
 };
