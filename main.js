@@ -752,6 +752,7 @@ function prepare(raw, opts = {}) {
   let headingCount = 0;
   let verseLines = 0;
   let inTocSection = false;
+  let frontToc = false;
   const chapterMarks = [];
   const volumes = [];
   const chapters = [];
@@ -770,7 +771,8 @@ function prepare(raw, opts = {}) {
     const h = HEADING_RE.exec(trimmed);
     if (h) {
       const level = h[1].length;
-      const text2 = tocText(h[2].trim());
+      const rawTitle = h[2].trim();
+      const text2 = tocText(rawTitle);
       if (text2) {
         toc.push({
           level,
@@ -780,6 +782,8 @@ function prepare(raw, opts = {}) {
           kind: "heading"
         });
       }
+      if (frontToc && (CHAPTER_RE.test(text2) || VOLUME_RE.test(text2))) frontToc = false;
+      else if (headingCount === 1 && !CHAPTER_RE.test(text2) && !VOLUME_RE.test(text2)) frontToc = true;
       inTocSection = TOC_SECTION_RE.test(text2);
       continue;
     }
@@ -789,6 +793,7 @@ function prepare(raw, opts = {}) {
       continue;
     }
     const ch = trimmed.length <= CHAPTER_MAX ? CHAPTER_RE.exec(trimmed) : null;
+    if (ch && frontToc) continue;
     if (ch && !inTocSection && !CHAPTER_STOP_RE.test(ch[2])) {
       const unit = ch[1];
       chapters.push({
@@ -5852,7 +5857,7 @@ function describeEl(el) {
 var VIEW_TYPE_READER = "living-stone-reader";
 var MAX_MARKS = 500;
 var MAX_MARKS_LARGE = 5e3;
-var LARGE_DOC_CHARS = 3e5;
+var LARGE_DOC_CHARS = 1e5;
 function normSelected(text) {
   return text.replace(/\s+/g, " ").trim();
 }

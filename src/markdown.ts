@@ -171,6 +171,10 @@ export function prepare(raw: string, opts: PrepareOptions = {}): Prepared {
   let verseLines = 0;
   /** 当前是否处在「目录」小节里：这下面成串的章节名是目录，不是章首 */
   let inTocSection = false;
+  // 书前目录页：全书标题之后、第一篇正文标题之前，那一串「第X篇、…」纯文本行
+  // 是书自带的目录，不是章节起点。它们在正文里另有 `### 第X篇 …` 标题，
+  // 两边写法不同（顿号 vs 空格），靠同名去重拦不住，只能按位置整段跳过。
+  let frontToc = false;
   const chapterMarks: { text: string; line: number; num: number }[] = [];
 
   type Vol = { text: string; line: number; occ: number; norm: string };
@@ -195,7 +199,8 @@ export function prepare(raw: string, opts: PrepareOptions = {}): Prepared {
     const h = HEADING_RE.exec(trimmed);
     if (h) {
       const level = h[1].length;
-      const text = tocText(h[2].trim());
+      const rawTitle = h[2].trim();
+      const text = tocText(rawTitle);
       if (text) {
         toc.push({
           level,
@@ -205,6 +210,10 @@ export function prepare(raw: string, opts: PrepareOptions = {}): Prepared {
           kind: "heading",
         });
       }
+      // 第一个标题通常是书名（如「马太福音生命读经」）：从这里进入书前目录区，
+      // 直到第一篇正文标题（### 第X篇 …）出现才结束。
+      if (frontToc && (CHAPTER_RE.test(text) || VOLUME_RE.test(text))) frontToc = false;
+      else if (headingCount === 1 && !CHAPTER_RE.test(text) && !VOLUME_RE.test(text)) frontToc = true;
       inTocSection = TOC_SECTION_RE.test(text);
       continue;
     }
@@ -218,6 +227,8 @@ export function prepare(raw: string, opts: PrepareOptions = {}): Prepared {
 
     // 章/篇/讲/课：原文没打 # 时靠这一行识别
     const ch = trimmed.length <= CHAPTER_MAX ? CHAPTER_RE.exec(trimmed) : null;
+    // 书前目录区的「第X篇、…」不是章节起点，正文里另有对应的 ### 标题
+    if (ch && frontToc) continue;
     if (ch && !inTocSection && !CHAPTER_STOP_RE.test(ch[2])) {
       const unit = ch[1];
       chapters.push({

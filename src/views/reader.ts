@@ -27,7 +27,9 @@ export const VIEW_TYPE_READER = "living-stone-reader";
 const MAX_MARKS = 500;
 const MAX_MARKS_LARGE = 5000;
 /** 超过这个规模的正文走轻量渲染：Obsidian 原生解析几 MB 要几秒 */
-const LARGE_DOC_CHARS = 300_000;
+// 低于这个字数的纯文本书也走轻量渲染。原先 30 万太高：866KB 的马可福音
+// 清洗后只有 29.8 万字，刚好掉进原生整篇解析，打开时直接卡死。
+const LARGE_DOC_CHARS = 100_000;
 
 /** 和 annotate.ts 的 normalize 同口径：空白折成单空格并去掉首尾 */
 function normSelected(text: string): string {
