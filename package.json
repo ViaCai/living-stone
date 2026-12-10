@@ -1,6 +1,6 @@
 {
   "name": "living-stone",
-  "version": "1.1.15",
+  "version": "1.1.16",
   "description": "Living Stone - 书库阅读与检索",
   "main": "main.js",
   "scripts": {
@@ -10,8 +10,9 @@
     "test:views": "esbuild tools/test-views-dom.ts --bundle --platform=node --format=cjs --alias:obsidian=./tools/obsidian-dom-stub.cjs --outfile=tools/.views-dom.cjs --log-level=error && node tools/run-views-dom.cjs",
     "test:tree-data": "esbuild tools/verify-tree.ts --bundle --platform=node --format=cjs --alias:obsidian=./tools/obsidian-stub.cjs --outfile=tools/.tree-data.cjs --log-level=error && node tools/.tree-data.cjs",
     "loadtest": "node tools/loadtest.cjs",
-    "test": "npm run test:views && npm run test:tree && npm run test:open",
+    "test": "npm run test:views && npm run test:tree && npm run test:open && npm run test:bible",
     "test:open": "esbuild tools/test-open-deferred.ts --bundle --platform=node --format=cjs --alias:obsidian=./tools/obsidian-dom-stub.cjs --outfile=tools/.open-deferred.cjs --log-level=error && node tools/run-open-deferred.cjs",
+    "test:bible": "esbuild tools/test-bible-refs.ts --bundle --platform=node --format=cjs --alias:obsidian=./tools/obsidian-dom-stub.cjs --outfile=tools/.bible-refs.cjs --log-level=error && node tools/run-bible-refs.cjs",
     "lint": "eslint src"
   },
   "devDependencies": {

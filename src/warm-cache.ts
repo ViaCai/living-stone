@@ -14,6 +14,7 @@ import { prepare } from "./markdown";
 import { getPrepared, putPrepared } from "./prepared-cache";
 import { fingerprintOf, type RenderCache } from "./render-cache";
 import { canRenderPlain } from "./plain-render";
+import { cacheableHtml } from "./bible-refs";
 import type { BookMeta } from "./types";
 
 export interface WarmContext {
@@ -132,7 +133,7 @@ export class CacheWarmer extends Component {
       }
       await MarkdownRenderer.render(app, cached.text, sink, book.path, this);
       if (myToken !== this.token) return;
-      await cache.put(book.path, fp, sink.innerHTML, cached.text.length);
+      await cache.put(book.path, fp, cacheableHtml(sink), cached.text.length);
     } finally {
       sink.remove();
     }

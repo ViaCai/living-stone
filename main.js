@@ -3235,37 +3235,37 @@ function pickNearest(positions, ratio, total) {
   return best;
 }
 var BLOCK_PREFIX_RE = /^([ \t\u3000]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+))/;
-function wrapCore(text, mark) {
+function wrapCore(text, mark2) {
   var _a, _b, _c, _d;
   const leading = (_b = (_a = /^\s*/.exec(text)) == null ? void 0 : _a[0]) != null ? _b : "";
   const rest = text.slice(leading.length);
   const trailing = (_d = (_c = /\s*$/.exec(rest)) == null ? void 0 : _c[0]) != null ? _d : "";
   const core = rest.slice(0, rest.length - trailing.length);
   if (!core) return text;
-  return leading + mark.open + core + mark.close + trailing;
+  return leading + mark2.open + core + mark2.close + trailing;
 }
-function wrapPiece(piece, mark) {
+function wrapPiece(piece, mark2) {
   const lines = piece.split("\n");
   if (lines.length > 1 && lines.slice(1).some((line) => BLOCK_PREFIX_RE.test(line))) {
     return lines.map((line) => {
       var _a, _b;
       const prefix = (_b = (_a = BLOCK_PREFIX_RE.exec(line)) == null ? void 0 : _a[1]) != null ? _b : "";
-      return prefix + wrapCore(line.slice(prefix.length), mark);
+      return prefix + wrapCore(line.slice(prefix.length), mark2);
     }).join("\n");
   }
-  return wrapCore(piece, mark);
+  return wrapCore(piece, mark2);
 }
-function wrapSlice(slice, mark) {
+function wrapSlice(slice, mark2) {
   const parts = [];
   let last = 0;
   const re = /\n[ \t\u3000]*\n/g;
   let m;
   while (m = re.exec(slice)) {
-    parts.push(wrapPiece(slice.slice(last, m.index), mark));
+    parts.push(wrapPiece(slice.slice(last, m.index), mark2));
     parts.push(m[0]);
     last = m.index + m[0].length;
   }
-  parts.push(wrapPiece(slice.slice(last), mark));
+  parts.push(wrapPiece(slice.slice(last), mark2));
   return parts.join("");
 }
 var MARK_RUN_TAIL_RE = /(\*{2,}|~{2,}|={2,}|_{2,})$/;
@@ -3285,9 +3285,9 @@ function balanceRange(raw, start, end, spans) {
   }
   return { start: s, end: e };
 }
-function stripMarker(slice, mark) {
-  let out = slice.split(mark.open).join("");
-  if (mark.close !== mark.open) out = out.split(mark.close).join("");
+function stripMarker(slice, mark2) {
+  let out = slice.split(mark2.open).join("");
+  if (mark2.close !== mark2.open) out = out.split(mark2.close).join("");
   return out;
 }
 var PAIRS = Object.keys(FORMAT_MARK).map((kind) => ({ kind, open: FORMAT_MARK[kind].open, close: FORMAT_MARK[kind].close }));
@@ -3423,14 +3423,14 @@ function scanFormats(raw) {
   for (let n = 0; n < lines.length; n++) {
     const line = lines[n];
     const trimmed = line.trim();
-    const mark = (_b = (_a = /^(```|~~~)/.exec(trimmed)) == null ? void 0 : _a[1]) != null ? _b : "";
+    const mark2 = (_b = (_a = /^(```|~~~)/.exec(trimmed)) == null ? void 0 : _a[1]) != null ? _b : "";
     if (fence) {
-      if (mark === fence) fence = "";
+      if (mark2 === fence) fence = "";
       off += line.length + 1;
       continue;
     }
-    if (mark) {
-      fence = mark;
+    if (mark2) {
+      fence = mark2;
       off += line.length + 1;
       continue;
     }
@@ -3445,7 +3445,7 @@ function scanFormats(raw) {
 }
 function wrapSelection(raw, selected, kind, anchor = 0) {
   var _a;
-  const mark = FORMAT_MARK[kind];
+  const mark2 = FORMAT_MARK[kind];
   const target = normalize(selected);
   if (!target) return { ok: false, reason: "\u6CA1\u6709\u9009\u4E2D\u6587\u5B57" };
   const index = buildPlainIndex(raw);
@@ -3465,14 +3465,14 @@ function wrapSelection(raw, selected, kind, anchor = 0) {
   const start = index.map[pos];
   const end = index.map[pos + target.length - 1] + 1;
   const single = !/\n[ \t\u3000]*\n/.test(raw.slice(start, end));
-  if (single && start >= mark.open.length && raw.slice(start - mark.open.length, start) === mark.open && raw.slice(end, end + mark.close.length) === mark.close) {
-    const text = raw.slice(0, start - mark.open.length) + raw.slice(start, end) + raw.slice(end + mark.close.length);
+  if (single && start >= mark2.open.length && raw.slice(start - mark2.open.length, start) === mark2.open && raw.slice(end, end + mark2.close.length) === mark2.close) {
+    const text = raw.slice(0, start - mark2.open.length) + raw.slice(start, end) + raw.slice(end + mark2.close.length);
     return { ok: true, text, removed: true, start, end, matches: positions.length };
   }
   const balanced = balanceRange(raw, start, end, scanFormats(raw));
   return {
     ok: true,
-    text: raw.slice(0, balanced.start) + wrapSlice(stripMarker(raw.slice(balanced.start, balanced.end), mark), mark) + raw.slice(balanced.end),
+    text: raw.slice(0, balanced.start) + wrapSlice(stripMarker(raw.slice(balanced.start, balanced.end), mark2), mark2) + raw.slice(balanced.end),
     start: balanced.start,
     end: balanced.end,
     matches: positions.length
@@ -5757,7 +5757,7 @@ var import_obsidian6 = require("obsidian");
 var DB_NAME2 = "living-stone-render";
 var STORE = "html";
 var DB_VERSION = 1;
-var RENDER_CACHE_VERSION = 1;
+var RENDER_CACHE_VERSION = 2;
 function fingerprintOf(mtime, size, raw) {
   const head = raw.slice(0, 200);
   const tail = raw.slice(Math.max(0, raw.length - 200));
@@ -5973,6 +5973,186 @@ function renderPlain(text, host) {
   return count;
 }
 
+// src/bible-refs.ts
+var PLUGIN_ID = "bible-search-reader";
+var REF_CLASS = "bible-inline-ref";
+var BLOCK_SELECTOR = "p, h1, h2, h3, h4, h5, h6, li, blockquote, pre";
+var BUFFER = 6;
+var LEAD = 24;
+function bridge(app) {
+  var _a, _b;
+  if (!app) return null;
+  const holder = app;
+  const candidate = (_b = (_a = holder.plugins) == null ? void 0 : _a.plugins) == null ? void 0 : _b[PLUGIN_ID];
+  if (!candidate || typeof candidate !== "object") return null;
+  const p = candidate;
+  return typeof p.highlightBibleReferences === "function" ? p : null;
+}
+function stripBibleRefs(root) {
+  var _a;
+  const spans = Array.from(root.querySelectorAll(`.${REF_CLASS}`));
+  for (const span of spans) {
+    const parent = span.parentNode;
+    if (!parent) continue;
+    parent.replaceChild(root.ownerDocument.createTextNode((_a = span.textContent) != null ? _a : ""), span);
+  }
+}
+function cacheableHtml(root) {
+  const clone = root.cloneNode(true);
+  stripBibleRefs(clone);
+  return clone.innerHTML;
+}
+function collectBlocks(root) {
+  var _a;
+  const all = Array.from(root.querySelectorAll(BLOCK_SELECTOR));
+  const kept = [];
+  const keptSet = /* @__PURE__ */ new Set();
+  for (const el of all) {
+    if (!((_a = el.textContent) != null ? _a : "").trim()) continue;
+    let nested = false;
+    for (let a = el.parentElement; a && a !== root; a = a.parentElement) {
+      if (keptSet.has(a)) {
+        nested = true;
+        break;
+      }
+    }
+    if (nested) continue;
+    kept.push(el);
+    keptSet.add(el);
+  }
+  return kept;
+}
+function scrollerOf(root) {
+  const near = root.closest(".lsr-reader");
+  if (near) return near;
+  for (let el = root.parentElement; el; el = el.parentElement) {
+    if (el.scrollHeight > el.clientHeight + 1) return el;
+  }
+  return null;
+}
+function firstPast(blocks, target, edge) {
+  let lo = 0;
+  let hi = blocks.length;
+  while (lo < hi) {
+    const mid = lo + hi >> 1;
+    const rect = blocks[mid].getBoundingClientRect();
+    const y = edge === "bottom" ? rect.bottom : rect.top;
+    if (y < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function enclosingBlock(anchor, root) {
+  var _a;
+  for (let el = anchor; el && el !== root; el = el.parentElement) {
+    if ((_a = el.matches) == null ? void 0 : _a.call(el, BLOCK_SELECTOR)) return el;
+  }
+  return null;
+}
+var activeJob = null;
+var loading = null;
+function isLive(job) {
+  return activeJob === job && job.root.isConnected;
+}
+function unmark(job, i) {
+  if (!job.marked[i]) return;
+  stripBibleRefs(job.blocks[i]);
+  job.marked[i] = 0;
+}
+function mark(job, i, keep) {
+  var _a, _b, _c;
+  const block = job.blocks[i];
+  if (!block.isConnected) return;
+  const line = Number((_a = block.dataset.lsrLine) != null ? _a : i);
+  try {
+    (_c = (_b = job.plugin).highlightBibleReferences) == null ? void 0 : _c.call(_b, block, job.path, Number.isFinite(line) ? line : i);
+  } catch (e) {
+    console.warn("[Living Stone] \u7ECF\u6587\u51FA\u5904\u6807\u8BB0\u5931\u8D25", e);
+    return;
+  }
+  if (keep) job.marked[i] = 1;
+  else stripBibleRefs(block);
+}
+function applyBibleRefs(app, root, path) {
+  var _a, _b;
+  const p = bridge(app);
+  if (!p || !((_a = p.allBookNames) == null ? void 0 : _a.length)) return;
+  const blocks = collectBlocks(root);
+  if (!blocks.length) return;
+  const job = {
+    plugin: p,
+    root,
+    path,
+    blocks,
+    marked: new Uint8Array(blocks.length),
+    lastFrom: -1,
+    lastTo: -1
+  };
+  activeJob = job;
+  const start = () => {
+    var _a2;
+    if (!isLive(job)) return;
+    try {
+      (_a2 = p.buildVerseIndex) == null ? void 0 : _a2.call(p);
+    } catch (e) {
+      console.warn("[Living Stone] \u7ECF\u6587\u7D22\u5F15\u6784\u5EFA\u5931\u8D25", e);
+    }
+    focusBibleRefs(root);
+  };
+  if (!((_b = p.allItems) == null ? void 0 : _b.length) && typeof p.loadBibleData === "function") {
+    if (!loading) loading = p.loadBibleData();
+    void loading.then(start).catch((e) => {
+      loading = null;
+      console.warn("[Living Stone] \u7ECF\u6587\u6570\u636E\u52A0\u8F7D\u5931\u8D25", e);
+    });
+  } else {
+    start();
+  }
+}
+function focusBibleRefs(root, anchor) {
+  var _a, _b;
+  const job = activeJob;
+  if (!job || job.root !== root || !isLive(job)) return;
+  const total = job.blocks.length;
+  let from = -1;
+  let to = -1;
+  const target = anchor ? enclosingBlock(anchor, root) : null;
+  const idx = target ? job.blocks.indexOf(target) : -1;
+  if (idx >= 0) {
+    from = Math.max(0, idx - BUFFER);
+    to = Math.min(total - 1, idx + BUFFER);
+  } else {
+    const scroller = scrollerOf(root);
+    if (scroller) {
+      const box = scroller.getBoundingClientRect();
+      from = firstPast(job.blocks, box.top, "bottom");
+      to = firstPast(job.blocks, box.bottom, "top") - 1;
+      if (to < from) to = from;
+      from = Math.max(0, from - BUFFER);
+      to = Math.min(total - 1, to + BUFFER);
+    } else {
+      from = 0;
+      to = Math.min(total - 1, BUFFER * 2);
+    }
+  }
+  if (from === job.lastFrom && to === job.lastTo) return;
+  job.lastFrom = from;
+  job.lastTo = to;
+  for (let i = 0; i < total; i++) {
+    if (i < from || i > to) unmark(job, i);
+  }
+  try {
+    (_b = (_a = job.plugin).refCtxReset) == null ? void 0 : _b.call(_a, job.path, -1);
+  } catch (e) {
+    console.warn("[Living Stone] \u7ECF\u6587\u4E0A\u4E0B\u6587\u91CD\u7F6E\u5931\u8D25", e);
+  }
+  const leadFrom = Math.max(0, from - LEAD);
+  for (let i = leadFrom; i <= to; i++) {
+    if (i < from) mark(job, i, false);
+    else if (!job.marked[i]) mark(job, i, true);
+  }
+}
+
 // src/debug.ts
 var DEBUG_FLAG = "living-stone-debug";
 var enabled = readFlag();
@@ -6108,6 +6288,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.badgeTimer = 0;
     this.finderCounter = null;
     this.lastScrollAt = 0;
+    /** 滚稳后再补经文标记，滚动途中不动 DOM，避免 span 越多越卡 */
+    this.bibleFocusTimer = 0;
     this.onScroll = () => {
       const el = this.readerEl;
       if (!el) return;
@@ -6121,6 +6303,11 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       }
       if (now - this.lastScrollAt < 120) return;
       this.lastScrollAt = now;
+      window.clearTimeout(this.bibleFocusTimer);
+      this.bibleFocusTimer = window.setTimeout(() => {
+        this.bibleFocusTimer = 0;
+        if (this.bodyEl) focusBibleRefs(this.bodyEl);
+      }, 220);
       this.syncActiveFromScroll();
       this.updateStatus();
       const dims = `${el.scrollHeight}|${el.clientHeight}`;
@@ -6188,6 +6375,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     window.removeEventListener("resize", this.onViewportResize);
     window.clearTimeout(this.selTimer);
     this.selTimer = 0;
+    window.clearTimeout(this.bibleFocusTimer);
+    this.bibleFocusTimer = 0;
     this.hideSelBar(true);
     this.hideFmtBar(true);
     this.contentEl.empty();
@@ -6521,9 +6710,11 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     };
     if (this.largeDoc) {
       window.setTimeout(() => {
+        var _a, _b;
         if (token !== this.loadToken) return;
         try {
           renderPlain(prepared.text, body);
+          applyBibleRefs(this.app, body, (_b = (_a = this.currentBook) == null ? void 0 : _a.path) != null ? _b : "");
           finish();
         } catch (e) {
           failed(e);
@@ -6536,7 +6727,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const fingerprint = this.renderFingerprint;
     const renderFresh = () => import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, body, path, this).then(() => {
       if (token !== this.loadToken) return;
-      if (cache2) void cache2.put(path, fingerprint, body.innerHTML, prepared.text.length);
+      if (cache2) void cache2.put(path, fingerprint, cacheableHtml(body), prepared.text.length);
       finish();
     });
     if (cache2 && fingerprint) {
@@ -6550,6 +6741,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
               doc.appendChild(activeDocument.importNode(node, true));
             }
             body.appendChild(doc);
+            applyBibleRefs(this.app, body, path);
             dlog(`\u6E32\u67D3\u7F13\u5B58\u547D\u4E2D ${path}`);
             finish();
           } catch (e) {
@@ -7140,6 +7332,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     if (!it || !reader || !it.el.isConnected) return;
     const y = it.el.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop - reader.clientHeight / 3;
     reader.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+    if (this.bodyEl) focusBibleRefs(this.bodyEl, it.el);
     it.el.addClass("lsr-note-flash");
     window.setTimeout(() => it.el.removeClass("lsr-note-flash"), 2400);
     this.updateStatus();
@@ -7205,6 +7398,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const reader = this.readerEl;
     const y = el.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop - 12;
     reader.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+    if (this.bodyEl) focusBibleRefs(this.bodyEl, el);
     this.activeTocId = id;
     this.renderTocActive();
     this.updateStatus();
@@ -7362,6 +7556,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       reader.scrollTop = target;
       reader.removeClass("lsr-instant");
     }
+    if (this.bodyEl) focusBibleRefs(this.bodyEl);
     this.layoutRail();
     this.syncActiveFromScroll();
     this.updateStatus();
@@ -7772,9 +7967,9 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
         }
         const idx = m.index;
         if (idx > last) frag.appendChild(activeDocument.createTextNode(text.slice(last, idx)));
-        const mark = createEl("mark", { cls: "lsr-mark", text: m[0] });
-        frag.appendChild(mark);
-        this.marks.push(mark);
+        const mark2 = createEl("mark", { cls: "lsr-mark", text: m[0] });
+        frag.appendChild(mark2);
+        this.marks.push(mark2);
         last = idx + len;
       }
       if (!frag.childNodes.length) continue;
@@ -8226,8 +8421,10 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     sink.style.width = `${body.clientWidth || 720}px`;
     activeDocument.body.appendChild(sink);
     try {
-      if (this.largeDoc) renderPlain(prepared.text, sink);
-      else await import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, sink, book.path, this);
+      if (this.largeDoc) {
+        renderPlain(prepared.text, sink);
+        applyBibleRefs(this.app, sink, book.path);
+      } else await import_obsidian6.MarkdownRenderer.render(this.app, prepared.text, sink, book.path, this);
     } catch (e) {
       console.error("[Living Stone] \u91CD\u753B\u6B63\u6587\u5931\u8D25", e);
       sink.remove();
@@ -8308,6 +8505,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       reader.addClass("lsr-instant");
       reader.scrollTop = Math.min(target, max);
       reader.removeClass("lsr-instant");
+      if (this.bodyEl) focusBibleRefs(this.bodyEl);
     };
     put();
     window.requestAnimationFrame(put);
@@ -8694,9 +8892,9 @@ var UpdateModal = class extends import_obsidian8.Modal {
     ok.addEventListener("click", () => this.close());
   }
   async renderHistory(container) {
-    const loading = container.createDiv({ cls: "ls-upd-empty", text: "\u6B63\u5728\u52A0\u8F7D\u5386\u53F2\u66F4\u65B0\u2026" });
+    const loading2 = container.createDiv({ cls: "ls-upd-empty", text: "\u6B63\u5728\u52A0\u8F7D\u5386\u53F2\u66F4\u65B0\u2026" });
     const sections = await this.plugin.fetchRemoteChangelogAll();
-    loading.remove();
+    loading2.remove();
     if (!sections.length) {
       container.createDiv({ cls: "ls-upd-empty", text: "\u6682\u65E0\u5386\u53F2\u66F4\u65B0\u8BB0\u5F55\u3002" });
       return;
@@ -10875,7 +11073,7 @@ var CacheWarmer = class extends import_obsidian12.Component {
       }
       await import_obsidian12.MarkdownRenderer.render(app, cached.text, sink, book.path, this);
       if (myToken !== this.token) return;
-      await cache2.put(book.path, fp, sink.innerHTML, cached.text.length);
+      await cache2.put(book.path, fp, cacheableHtml(sink), cached.text.length);
     } finally {
       sink.remove();
     }

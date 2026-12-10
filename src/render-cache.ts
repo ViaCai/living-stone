@@ -16,8 +16,11 @@
 const DB_NAME = "living-stone-render";
 const STORE = "html";
 const DB_VERSION = 1;
-/** 渲染/装饰逻辑变了就 +1：旧 HTML 结构可能对不上新代码，整库作废重建 */
-export const RENDER_CACHE_VERSION = 1;
+/**
+ * 渲染/装饰逻辑变了就 +1：旧 HTML 结构可能对不上新代码，整库作废重建。
+ * v2：旧版把圣经插件的 .bible-inline-ref span 连同步进缓存，回放后点击回调丢失。
+ */
+export const RENDER_CACHE_VERSION = 2;
 
 export interface RenderCacheEntry {
   fingerprint: string;

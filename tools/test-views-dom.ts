@@ -6171,7 +6171,7 @@ async function testRenderCache() {
   await cache.trim(2);
   check("LRU 淘汰最旧的一条", (await cache.get("p1", "f")) === null);
   check("LRU 保留最近两条", (await cache.get("p2", "f")) === "2" && (await cache.get("p3", "f")) === "3");
-  check("缓存版本号固定为 1", RENDER_CACHE_VERSION === 1);
+  check("缓存版本号已升到 2（旧版引用 span 无点击回调）", RENDER_CACHE_VERSION === 2);
 
   // 回放：DOMParser + importNode 必须保留内部链接与脚注的 data 属性。
   // 曾经踩过 while(firstChild) 的坑：importNode 不摘原节点，会无限追加撑爆内存。

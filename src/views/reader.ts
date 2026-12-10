@@ -5,6 +5,7 @@ import { prepare, Prepared, VERSE_RE } from "../markdown";
 import { getPrepared, putPrepared } from "../prepared-cache";
 import { fingerprintOf } from "../render-cache";
 import { canRenderPlain, renderPlain } from "../plain-render";
+import { applyBibleRefs, cacheableHtml, focusBibleRefs } from "../bible-refs";
 import {
   FORMAT_LABEL,
   decodeMarkTarget,
@@ -236,6 +237,8 @@ export class ReaderView extends ItemView {
     window.removeEventListener("resize", this.onViewportResize);
     window.clearTimeout(this.selTimer);
     this.selTimer = 0;
+    window.clearTimeout(this.bibleFocusTimer);
+    this.bibleFocusTimer = 0;
     this.hideSelBar(true);
     this.hideFmtBar(true);
     this.contentEl.empty();
@@ -630,6 +633,8 @@ export class ReaderView extends ItemView {
         if (token !== this.loadToken) return;
         try {
           renderPlain(prepared.text, body);
+          // 轻量渲染绕过了 Obsidian 的 MarkdownPostProcessor，圣经插件的引用高亮要手动补
+          applyBibleRefs(this.app, body, this.currentBook?.path ?? "");
           finish();
         } catch (e) {
           failed(e);
@@ -648,7 +653,9 @@ export class ReaderView extends ItemView {
         if (token !== this.loadToken) return;
         // 装饰之前抓 HTML 存缓存：装饰（标题 id、行号）每次都要重算，
         // 缓存原始渲染结果才能让命中后的 finish() 得到一模一样的最终 DOM
-        if (cache) void cache.put(path, fingerprint, body.innerHTML, prepared.text.length);
+        // 引用 span 身上的点击回调不会随 innerHTML 持久化，缓存里只留纯文本，
+        // 回放时再由 applyBibleRefs 重新绑定，否则会出现"认出来了却点不动"
+        if (cache) void cache.put(path, fingerprint, cacheableHtml(body), prepared.text.length);
         finish();
       });
 
@@ -665,6 +672,8 @@ export class ReaderView extends ItemView {
               doc.appendChild(activeDocument.importNode(node, true));
             }
             body.appendChild(doc);
+            // 缓存回放没有后处理器，补一次经文引用（含点击回调）
+            applyBibleRefs(this.app, body, path);
             dlog(`渲染缓存命中 ${path}`);
             finish();
           } catch (e) {
@@ -1326,6 +1335,7 @@ export class ReaderView extends ItemView {
       reader.scrollTop -
       reader.clientHeight / 3;
     reader.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+    if (this.bodyEl) focusBibleRefs(this.bodyEl, it.el);
     it.el.addClass("lsr-note-flash");
     window.setTimeout(() => it.el.removeClass("lsr-note-flash"), 2400);
     this.updateStatus();
@@ -1398,6 +1408,8 @@ export class ReaderView extends ItemView {
     const reader = this.readerEl;
     const y = el.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop - 12;
     reader.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+    // 跳到后面的章节时，立即标记目标附近的经文出处
+    if (this.bodyEl) focusBibleRefs(this.bodyEl, el);
     this.activeTocId = id;
     this.renderTocActive();
     this.updateStatus();
@@ -1420,6 +1432,8 @@ export class ReaderView extends ItemView {
   }
 
   private lastScrollAt = 0;
+  /** 滚稳后再补经文标记，滚动途中不动 DOM，避免 span 越多越卡 */
+  private bibleFocusTimer = 0;
   private onScroll = () => {
     const el = this.readerEl;
     if (!el) return;
@@ -1435,6 +1449,13 @@ export class ReaderView extends ItemView {
     }
     if (now - this.lastScrollAt < 120) return;
     this.lastScrollAt = now;
+    // 经文标记是分批补的：等滚稳再把那一段提到队首。滚动途中补 DOM 会反复强制重排，
+    // 已标记的 span 越多越明显，所以这里只排队、不立即动手。
+    window.clearTimeout(this.bibleFocusTimer);
+    this.bibleFocusTimer = window.setTimeout(() => {
+      this.bibleFocusTimer = 0;
+      if (this.bodyEl) focusBibleRefs(this.bodyEl);
+    }, 220);
     // 章节进度依赖「当前所在标题」，先定标题再刷新状态栏
     this.syncActiveFromScroll();
     this.updateStatus();
@@ -1589,6 +1610,8 @@ export class ReaderView extends ItemView {
       reader.scrollTop = target;
       reader.removeClass("lsr-instant");
     }
+    // 重开时先读 restoring 的位置：把那里的经文出处优先标记出来
+    if (this.bodyEl) focusBibleRefs(this.bodyEl);
     this.layoutRail();
     this.syncActiveFromScroll();
     this.updateStatus();
@@ -2566,8 +2589,10 @@ export class ReaderView extends ItemView {
     sink.style.width = `${body.clientWidth || 720}px`;
     activeDocument.body.appendChild(sink);
     try {
-      if (this.largeDoc) renderPlain(prepared.text, sink);
-      else await MarkdownRenderer.render(this.app, prepared.text, sink, book.path, this);
+      if (this.largeDoc) {
+        renderPlain(prepared.text, sink);
+        applyBibleRefs(this.app, sink, book.path);
+      } else await MarkdownRenderer.render(this.app, prepared.text, sink, book.path, this);
     } catch (e) {
       console.error("[Living Stone] 重画正文失败", e);
       sink.remove();
@@ -2660,6 +2685,7 @@ export class ReaderView extends ItemView {
       reader.addClass("lsr-instant");
       reader.scrollTop = Math.min(target, max);
       reader.removeClass("lsr-instant");
+      if (this.bodyEl) focusBibleRefs(this.bodyEl);
     };
     put();
     window.requestAnimationFrame(put);
