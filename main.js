@@ -6248,6 +6248,10 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.railDims = "";
     /** 移动端悬浮导航栏遮住视图底部的高度，写成 CSS 变量给状态栏让位 */
     this.onViewportResize = () => this.syncMobileBottomInset();
+    /** 标题栏书名与同文件夹上一本 / 下一本按钮 */
+    this.crumbTextEl = null;
+    this.crumbPrevBtn = null;
+    this.crumbNextBtn = null;
     this.readerEl = null;
     this.bodyEl = null;
     this.tocEl = null;
@@ -6433,10 +6437,9 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const title = this.currentBook.title;
     (_c = this.contentEl.querySelector(".lsr-title")) == null ? void 0 : _c.setText(title);
     const crumb = this.contentEl.querySelector(".lsr-crumb");
-    if (crumb) {
-      crumb.setText(title);
-      crumb.setAttr("title", next);
-    }
+    if (crumb) crumb.setAttr("title", next);
+    if (this.crumbTextEl) this.crumbTextEl.setText(title);
+    this.refreshSiblingNav();
   }
   async setState(state, result) {
     const s = readViewState(state);
@@ -6781,8 +6784,28 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     );
     tocBtn.toggleClass("is-on", this.tocVisible);
     const titleWrap = bar.createDiv({ cls: "lsr-crumb" });
-    titleWrap.setText((_b = (_a = this.currentBook) == null ? void 0 : _a.title) != null ? _b : "\u9605\u8BFB");
+    this.crumbTextEl = titleWrap.createSpan({
+      cls: "lsr-crumb-text",
+      text: (_b = (_a = this.currentBook) == null ? void 0 : _a.title) != null ? _b : "\u9605\u8BFB"
+    });
     if (this.currentBook) titleWrap.setAttr("title", this.currentBook.path);
+    this.crumbPrevBtn = this.makeBtn(
+      titleWrap,
+      "chevron-left",
+      "\u4E0A\u4E00\u672C\uFF08\u540C\u4E00\u6587\u4EF6\u5939\uFF09",
+      () => this.goSiblingBook(-1),
+      "\u2039"
+    );
+    this.crumbPrevBtn.addClass("lsr-crumb-nav");
+    this.crumbNextBtn = this.makeBtn(
+      titleWrap,
+      "chevron-right",
+      "\u4E0B\u4E00\u672C\uFF08\u540C\u4E00\u6587\u4EF6\u5939\uFF09",
+      () => this.goSiblingBook(1),
+      "\u203A"
+    );
+    this.crumbNextBtn.addClass("lsr-crumb-nav");
+    this.refreshSiblingNav();
     const actions = bar.createDiv({ cls: "lsr-actions" });
     const findWrap = actions.createDiv({ cls: "lsr-find" });
     const findIcon = findWrap.createSpan({ cls: "lsr-find-icon" });
@@ -6874,6 +6897,49 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       if (el.getBoundingClientRect().bottom > top + 1) return el;
     }
     return null;
+  }
+  /** 同一文件夹（按路径的父目录算，不受多书库根目录影响） */
+  static dirOf(path) {
+    const i = path.lastIndexOf("/");
+    return i >= 0 ? path.slice(0, i) : "";
+  }
+  /** 按书名自然序排列的同目录书籍；当前书不在索引里时也把它补上 */
+  siblingBooks() {
+    var _a, _b;
+    const book = this.currentBook;
+    if (!book) return [];
+    const dir = _ReaderView.dirOf(book.path);
+    const all = Array.from((_b = (_a = this.plugin.library) == null ? void 0 : _a.books) != null ? _b : []);
+    if (!all.some((b) => b.path === book.path)) all.push(book);
+    return all.filter((b) => _ReaderView.dirOf(b.path) === dir).sort((a, b) => naturalCompare(a.title, b.title) || naturalCompare(a.path, b.path));
+  }
+  siblingBook(delta) {
+    var _a;
+    const book = this.currentBook;
+    if (!book) return null;
+    const list = this.siblingBooks();
+    const idx = list.findIndex((b) => b.path === book.path);
+    if (idx < 0) return null;
+    return (_a = list[idx + delta]) != null ? _a : null;
+  }
+  /** 标题栏 ‹ › 的可用状态与提示跟着当前书走 */
+  refreshSiblingNav() {
+    const prev = this.siblingBook(-1);
+    const next = this.siblingBook(1);
+    const apply = (btn, target, label, empty) => {
+      if (!btn) return;
+      const title = target ? `${label}\uFF1A${target.title}` : empty;
+      btn.setAttr("title", title);
+      btn.setAttr("aria-label", title);
+      btn.disabled = !target;
+    };
+    apply(this.crumbPrevBtn, prev, "\u4E0A\u4E00\u672C", "\u540C\u4E00\u6587\u4EF6\u5939\u4E0B\u6CA1\u6709\u4E0A\u4E00\u672C");
+    apply(this.crumbNextBtn, next, "\u4E0B\u4E00\u672C", "\u540C\u4E00\u6587\u4EF6\u5939\u4E0B\u6CA1\u6709\u4E0B\u4E00\u672C");
+  }
+  goSiblingBook(delta) {
+    const target = this.siblingBook(delta);
+    if (!target) return;
+    void this.plugin.activateReader(target);
   }
   makeBtn(parent, icon, label, onClick, short = label) {
     const btn = parent.createEl("button", {

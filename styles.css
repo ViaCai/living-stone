@@ -1221,18 +1221,43 @@
 .lsr-crumb {
   /* 基准 140px：不让整串书名参与换行判定（那会把检索框提前顶走），
      也不会被压成「李…」——多余宽度由 flex-grow 吸收。
-     第一行只有「目录 + 书名」，最小 194px；换行点是书名与 .lsr-actions 之间。
+     第一行只有「目录 + 书名 + ‹ ›」，最小 194px；换行点是书名与 .lsr-actions 之间。
      注意：这里绝对不能写 order —— 其它项都是默认 0，写 order:1 会把书名排到
      .lsr-actions 之后，窄屏就成了「目录 / 检索框+按钮 / 书名」的倒序三行。 */
+  display: flex;
+  align-items: center;
+  gap: 3px;
   flex: 1 1 140px;
   min-width: 0;
   padding: 0 4px;
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
+  color: var(--text-normal);
+}
+
+.lsr-crumb-text {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--text-normal);
+  white-space: nowrap;
+}
+
+.lsr-crumb-nav {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.lsr-crumb-nav:disabled {
+  opacity: 0.28;
+  cursor: default;
 }
 
 /* 本文检索 */

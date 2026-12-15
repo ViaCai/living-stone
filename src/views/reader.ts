@@ -1,5 +1,6 @@
 import { ItemView, WorkspaceLeaf, MarkdownRenderer, ViewStateResult, TFile, Notice, Platform } from "obsidian";
 import { setPluginIcon } from "../icons";
+import { naturalCompare } from "../library";
 import { BookMeta, DEFAULT_SETTINGS, TYPO_DEFAULTS, TocEntry, TypographyField } from "../types";
 import { prepare, Prepared, VERSE_RE } from "../markdown";
 import { getPrepared, putPrepared } from "../prepared-cache";
@@ -116,6 +117,11 @@ export class ReaderView extends ItemView {
   private railDims = "";
   /** 移动端悬浮导航栏遮住视图底部的高度，写成 CSS 变量给状态栏让位 */
   private onViewportResize = () => this.syncMobileBottomInset();
+
+  /** 标题栏书名与同文件夹上一本 / 下一本按钮 */
+  private crumbTextEl: HTMLElement | null = null;
+  private crumbPrevBtn: HTMLElement | null = null;
+  private crumbNextBtn: HTMLElement | null = null;
 
   private readerEl: HTMLElement | null = null;
   private bodyEl: HTMLElement | null = null;
@@ -299,10 +305,9 @@ export class ReaderView extends ItemView {
     const title = this.currentBook.title;
     this.contentEl.querySelector(".lsr-title")?.setText(title);
     const crumb = this.contentEl.querySelector(".lsr-crumb");
-    if (crumb) {
-      crumb.setText(title);
-      crumb.setAttr("title", next);
-    }
+    if (crumb) crumb.setAttr("title", next);
+    if (this.crumbTextEl) this.crumbTextEl.setText(title);
+    this.refreshSiblingNav();
   }
 
   async setState(state: unknown, result: unknown) {
@@ -718,8 +723,30 @@ export class ReaderView extends ItemView {
     tocBtn.toggleClass("is-on", this.tocVisible);
 
     const titleWrap = bar.createDiv({ cls: "lsr-crumb" });
-    titleWrap.setText(this.currentBook?.title ?? "阅读");
+    this.crumbTextEl = titleWrap.createSpan({
+      cls: "lsr-crumb-text",
+      text: this.currentBook?.title ?? "阅读",
+    });
     if (this.currentBook) titleWrap.setAttr("title", this.currentBook.path);
+
+    // 同文件夹上一本 / 下一本：紧跟书名，用 ‹ › 表示方向
+    this.crumbPrevBtn = this.makeBtn(
+      titleWrap,
+      "chevron-left",
+      "上一本（同一文件夹）",
+      () => this.goSiblingBook(-1),
+      "‹"
+    );
+    this.crumbPrevBtn.addClass("lsr-crumb-nav");
+    this.crumbNextBtn = this.makeBtn(
+      titleWrap,
+      "chevron-right",
+      "下一本（同一文件夹）",
+      () => this.goSiblingBook(1),
+      "›"
+    );
+    this.crumbNextBtn.addClass("lsr-crumb-nav");
+    this.refreshSiblingNav();
 
     // 检索框与右侧按钮打包成一个整体（.lsr-actions）：窄屏时整块换到第二行，
     // 按钮始终跟在检索框后面，不会出现「按钮自己掉到一行」的碎块
@@ -830,6 +857,54 @@ export class ReaderView extends ItemView {
       if (el.getBoundingClientRect().bottom > top + 1) return el;
     }
     return null;
+  }
+
+  /** 同一文件夹（按路径的父目录算，不受多书库根目录影响） */
+  private static dirOf(path: string): string {
+    const i = path.lastIndexOf("/");
+    return i >= 0 ? path.slice(0, i) : "";
+  }
+
+  /** 按书名自然序排列的同目录书籍；当前书不在索引里时也把它补上 */
+  private siblingBooks(): BookMeta[] {
+    const book = this.currentBook;
+    if (!book) return [];
+    const dir = ReaderView.dirOf(book.path);
+    const all = Array.from(this.plugin.library?.books ?? []);
+    if (!all.some((b) => b.path === book.path)) all.push(book);
+    return all
+      .filter((b) => ReaderView.dirOf(b.path) === dir)
+      .sort((a, b) => naturalCompare(a.title, b.title) || naturalCompare(a.path, b.path));
+  }
+
+  private siblingBook(delta: number): BookMeta | null {
+    const book = this.currentBook;
+    if (!book) return null;
+    const list = this.siblingBooks();
+    const idx = list.findIndex((b) => b.path === book.path);
+    if (idx < 0) return null;
+    return list[idx + delta] ?? null;
+  }
+
+  /** 标题栏 ‹ › 的可用状态与提示跟着当前书走 */
+  private refreshSiblingNav(): void {
+    const prev = this.siblingBook(-1);
+    const next = this.siblingBook(1);
+    const apply = (btn: HTMLElement | null, target: BookMeta | null, label: string, empty: string) => {
+      if (!btn) return;
+      const title = target ? `${label}：${target.title}` : empty;
+      btn.setAttr("title", title);
+      btn.setAttr("aria-label", title);
+      (btn as HTMLButtonElement).disabled = !target;
+    };
+    apply(this.crumbPrevBtn, prev, "上一本", "同一文件夹下没有上一本");
+    apply(this.crumbNextBtn, next, "下一本", "同一文件夹下没有下一本");
+  }
+
+  private goSiblingBook(delta: number): void {
+    const target = this.siblingBook(delta);
+    if (!target) return;
+    void this.plugin.activateReader(target);
   }
 
   private makeBtn(
