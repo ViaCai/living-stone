@@ -3268,27 +3268,20 @@ function wrapSlice(slice, mark2) {
   parts.push(wrapPiece(slice.slice(last), mark2));
   return parts.join("");
 }
-var MARK_RUN_TAIL_RE = /(\*{2,}|~{2,}|={2,}|_{2,})$/;
-var MARK_RUN_HEAD_RE = /^(\*{2,}|~{2,}|={2,}|_{2,})/;
-function balanceRange(raw, start, end, spans) {
-  let s = start;
-  let e = end;
-  const before = MARK_RUN_TAIL_RE.exec(raw.slice(0, s));
-  if (before) {
-    const at = s - before[1].length;
-    if (spans.some((sp) => sp.open[0] === at && sp.open[1] === s)) s = at;
-  }
-  const after = MARK_RUN_HEAD_RE.exec(raw.slice(e));
-  if (after) {
-    const len = after[1].length;
-    if (spans.some((sp) => sp.close[0] === e && sp.close[1] === e + len)) e += len;
-  }
-  return { start: s, end: e };
-}
 function stripMarker(slice, mark2) {
   let out = slice.split(mark2.open).join("");
   if (mark2.close !== mark2.open) out = out.split(mark2.close).join("");
   return out;
+}
+function enclosingMark(raw, spans, kind, start, end, target) {
+  let best = null;
+  for (const sp of spans) {
+    if (sp.kind !== kind) continue;
+    if (sp.open[1] > start || sp.close[0] < end) continue;
+    if (normalize(stripInlineMarks(raw.slice(sp.open[1], sp.close[0]))) !== target) continue;
+    if (!best || sp.open[1] > best.open[1] && sp.close[0] < best.close[0]) best = sp;
+  }
+  return best;
 }
 var PAIRS = Object.keys(FORMAT_MARK).map((kind) => ({ kind, open: FORMAT_MARK[kind].open, close: FORMAT_MARK[kind].close }));
 function openAt(tail) {
@@ -3465,16 +3458,59 @@ function wrapSelection(raw, selected, kind, anchor = 0) {
   const start = index.map[pos];
   const end = index.map[pos + target.length - 1] + 1;
   const single = !/\n[ \t\u3000]*\n/.test(raw.slice(start, end));
+  const spans = scanFormats(raw);
   if (single && start >= mark2.open.length && raw.slice(start - mark2.open.length, start) === mark2.open && raw.slice(end, end + mark2.close.length) === mark2.close) {
     const text = raw.slice(0, start - mark2.open.length) + raw.slice(start, end) + raw.slice(end + mark2.close.length);
     return { ok: true, text, removed: true, start, end, matches: positions.length };
   }
-  const balanced = balanceRange(raw, start, end, scanFormats(raw));
+  if (single) {
+    const outer = enclosingMark(raw, spans, kind, start, end, target);
+    if (outer) {
+      const text = raw.slice(0, outer.open[0]) + raw.slice(outer.open[1], outer.close[0]) + raw.slice(outer.close[1]);
+      return { ok: true, text, removed: true, start, end, matches: positions.length };
+    }
+  }
+  let s = start;
+  let e = end;
+  let crossing = null;
+  for (const sp of spans) {
+    if (sp.open[0] >= end || sp.close[1] <= start) continue;
+    const io = sp.open[1];
+    const ic = sp.close[0];
+    if (start >= io && end <= ic) {
+      if (sp.kind === kind && (start > io || end < ic)) {
+        const text = raw.slice(0, sp.open[0]) + stripMarker(raw.slice(io, ic), mark2) + raw.slice(sp.close[1]);
+        return {
+          ok: true,
+          text,
+          removed: true,
+          start: sp.open[0],
+          end: sp.close[1],
+          matches: positions.length
+        };
+      }
+      continue;
+    }
+    if (start <= io && end >= ic) {
+      s = Math.min(s, sp.open[0]);
+      e = Math.max(e, sp.close[1]);
+      continue;
+    }
+    crossing = sp.kind;
+  }
+  if (crossing) {
+    const oldLabel = FORMAT_LABEL[crossing];
+    const newLabel = FORMAT_LABEL[kind];
+    return {
+      ok: false,
+      reason: `\u9009\u533A\u8DE8\u8FC7\u4E86\u5DF2\u6709\u7684\u300C${oldLabel}\u300D\u6807\u8BB0\uFF0C\u6DFB\u52A0\u300C${newLabel}\u300D\u4F1A\u8BA9\u4E24\u5BF9\u6807\u8BB0\u4EA4\u53C9\uFF1B\u8BF7\u5148\u53D6\u6D88\u300C${oldLabel}\u300D\u6216\u91CD\u65B0\u9009\u62E9\u6587\u5B57`
+    };
+  }
   return {
     ok: true,
-    text: raw.slice(0, balanced.start) + wrapSlice(stripMarker(raw.slice(balanced.start, balanced.end), mark2), mark2) + raw.slice(balanced.end),
-    start: balanced.start,
-    end: balanced.end,
+    text: raw.slice(0, s) + wrapSlice(stripMarker(raw.slice(s, e), mark2), mark2) + raw.slice(e),
+    start: s,
+    end: e,
     matches: positions.length
   };
 }
@@ -6232,6 +6268,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.largeDoc = false;
     /** 当前书的文件指纹，用于查渲染缓存；文件改了自然变 */
     this.renderFingerprint = "";
+    /** 当前正文对应的原文：外部改动后按它判断要不要重画，自己写回时不重复刷 */
+    this.renderedRaw = "";
     this.activeTocId = "";
     /** 目录面板当前显示哪一页：标题纲目 / 本篇标记管理 */
     this.tocTab = "toc";
@@ -6279,7 +6317,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.selBound = false;
     /** 选区停稳时的快照：工具条按钮用它取文字，位置只在首次浮出时算一次 */
     this.selSnapshot = null;
-    /** 点到已有格式时弹出的「取消…」小条（与划词工具条分开，两者不会同时出现） */
+    /** 点到已有格式时弹出的格式小条（与划词工具条分开，两者不会同时出现） */
     this.fmtBarEl = null;
     this.fmtHit = null;
     /** 改完正文要恢复的滚动位置：重渲染会换掉整个正文，位置得自己放回去 */
@@ -6562,6 +6600,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     }
     if (token !== this.loadToken) return;
     this.loading = false;
+    this.renderedRaw = raw;
     this.renderFingerprint = fingerprintOf(book.mtime, book.size, raw);
     dlog(`\u8BFB\u53D6\u5230 ${raw.length} \u5B57\u7B26`);
     try {
@@ -8264,24 +8303,32 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.hideSelBar();
     this.showFmtBar(hit, evt);
   }
-  /** 从点击处往上找最近的一层格式标签 */
+  /**
+   * 从点击处往上找这一截文字已有的全部格式。
+   * 只认可见文字完全相同的祖先：`<strong>前文 <mark>甲</mark></strong>` 里点「甲」，
+   * 不能把它当成整段 strong 都带高亮。
+   */
   findFormatted(target) {
     var _a;
     const body = this.bodyEl;
     let el = target;
+    let inner = null;
+    const kinds = /* @__PURE__ */ new Set();
     while (el && el !== body) {
       const kind = _ReaderView.FORMAT_TAGS[el.tagName];
       if (kind) {
         const text = ((_a = el.textContent) != null ? _a : "").replace(/\s+/g, " ").trim();
-        if (text) return { kind, text, el };
+        if (text) {
+          if (!inner) inner = { text, el };
+          if (text === inner.text) kinds.add(kind);
+        }
       }
       el = el.parentElement;
     }
-    return null;
+    return inner ? { ...inner, kinds } : null;
   }
   showFmtBar(hit, evt) {
-    const label = `\u53D6\u6D88${FORMAT_LABEL[hit.kind]}`;
-    this.fmtHit = { kind: hit.kind, text: hit.text, anchor: this.elementAnchor(hit.el, hit.text) };
+    this.fmtHit = { text: hit.text, anchor: this.elementAnchor(hit.el, hit.text), kinds: hit.kinds };
     let bar = this.fmtBarEl;
     if (!bar || !bar.isConnected) {
       bar = activeDocument.createElement("div");
@@ -8290,20 +8337,34 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       this.fmtBarEl = bar;
     }
     bar.empty();
-    const btn = activeDocument.createElement("button");
-    btn.className = "lsr-sel-btn";
-    btn.setAttribute("type", "button");
-    btn.setAttribute("aria-label", label);
-    btn.setAttribute("title", label);
-    const ico = btn.createSpan({ cls: "lsr-sel-icon" });
-    setPluginIcon(ico, "eraser", "\u232B");
-    btn.createSpan({ cls: "lsr-sel-label", text: label });
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      void this.runRemoveFormat();
+    const addButton = (label, icon, fallback, onClick) => {
+      const btn = activeDocument.createElement("button");
+      btn.className = "lsr-sel-btn";
+      btn.setAttribute("type", "button");
+      btn.setAttribute("aria-label", label);
+      btn.setAttribute("title", label);
+      const ico = btn.createSpan({ cls: "lsr-sel-icon" });
+      setPluginIcon(ico, icon, fallback);
+      btn.createSpan({ cls: "lsr-sel-label", text: label });
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onClick();
+      });
+      bar.appendChild(btn);
+    };
+    const text = hit.text;
+    addButton("\u590D\u5236", "copy", "\u29C9", () => {
+      this.hideFmtBar();
+      void copyPlainText(text).then((ok) => {
+        new import_obsidian6.Notice(ok ? "\u5DF2\u590D\u5236\u8FD9\u6BB5\u6587\u5B57" : "\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u7528\u7CFB\u7EDF\u83DC\u5355\u590D\u5236");
+      });
     });
-    bar.appendChild(btn);
+    for (const item of _ReaderView.FORMAT_BUTTONS) {
+      const on = hit.kinds.has(item.kind);
+      const label = on ? `\u53D6\u6D88${FORMAT_LABEL[item.kind]}` : FORMAT_LABEL[item.kind];
+      addButton(label, item.icon, item.fallback, () => void this.runFmtAction(item.kind));
+    }
     bar.removeClass("lsr-hidden");
     const w = bar.offsetWidth || 120;
     const h = bar.offsetHeight || 34;
@@ -8335,11 +8396,12 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       this.fmtBarEl = null;
     }
   }
-  async runRemoveFormat() {
+  /** 格式小条上的四种动作：已带这种格式就是取消，没带就是加上 */
+  async runFmtAction(kind) {
     const hit = this.fmtHit;
     this.hideFmtBar();
     if (!hit) return;
-    await this.applyFormat(hit.kind, hit.text, hit.anchor);
+    await this.applyFormat(kind, hit.text, hit.anchor);
   }
   /** 工具条动作：复制走剪贴板，其余几种改写原文 */
   async runSelectionAction(kind) {
@@ -8505,6 +8567,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     sink.removeAttribute("style");
     target.replaceWith(sink);
     this.bodyEl = sink;
+    this.renderedRaw = raw;
     sink.addEventListener("click", (evt) => this.onBodyClick(evt));
     sink.addEventListener("contextmenu", (evt) => {
       if (this.isTouchLayout()) evt.preventDefault();
@@ -8534,7 +8597,9 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const file = this.app.vault.getAbstractFileByPath(book.path);
     if (!(file instanceof import_obsidian6.TFile)) return;
     try {
-      await this.repaintBody(await this.app.vault.read(file));
+      const raw = await this.app.vault.read(file);
+      if (raw === this.renderedRaw) return;
+      await this.repaintBody(raw);
     } catch (e) {
       console.warn("[Living Stone] \u91CD\u65B0\u8F7D\u5165\u5931\u8D25", book.path, e);
     }
@@ -8553,6 +8618,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       console.warn("[Living Stone] \u4FEE\u6539\u540E\u91CD\u65B0\u89E3\u6790\u5931\u8D25", e);
       return;
     }
+    this.renderedRaw = raw;
     this.skipRestore = true;
     this.pendingScrollTop = top;
     this.render();
@@ -8579,6 +8645,13 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
   }
 };
 // ------------------------------------------- 点到已有格式：弹「取消…」小条
+/** 格式小条 / 划词工具条共用的按钮顺序与图标（和截图保持一致） */
+_ReaderView.FORMAT_BUTTONS = [
+  { kind: "highlight", icon: "highlighter", fallback: "\u25AE" },
+  { kind: "strike", icon: "strikethrough", fallback: "S" },
+  { kind: "underline", icon: "underline", fallback: "U" },
+  { kind: "bold", icon: "bold", fallback: "B" }
+];
 /** 渲染出来的标签 → 对应的行内标记类型（检索高亮用的 <mark class="lsr-mark"> 不算） */
 _ReaderView.FORMAT_TAGS = {
   MARK: "highlight",
@@ -11196,6 +11269,8 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
     this.indexBusy = false;
     /** 同一篇连改几次只扫一次：写盘 + 重扫都要等手停下来 */
     this.markRescanTimers = /* @__PURE__ */ new Map();
+    /** 外部改正文时防抖重画：编辑器连续输入会连发 modify，没必要一句一重画 */
+    this.readerRefreshTimers = /* @__PURE__ */ new Map();
   }
   async onload() {
     var _a, _b, _c;
@@ -11303,7 +11378,9 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
     );
     this.registerEvent(
       this.app.vault.on("modify", (file) => {
-        if (file.extension === "md") this.queueMarkRescan(file.path);
+        if (file.extension !== "md") return;
+        this.queueMarkRescan(file.path);
+        this.queueReaderRefresh(file.path);
       })
     );
     this.registerView(VIEW_TYPE_LIBRARY, (leaf) => new LibrarySidebarView(leaf, this));
@@ -11359,6 +11436,8 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
     window.clearTimeout(this.searchIndexTimer);
     for (const t of this.markRescanTimers.values()) window.clearTimeout(t);
     this.markRescanTimers.clear();
+    for (const t of this.readerRefreshTimers.values()) window.clearTimeout(t);
+    this.readerRefreshTimers.clear();
     (_a = this.marksIndex) == null ? void 0 : _a.destroy();
     (_b = this.cacheWarmer) == null ? void 0 : _b.cancel();
     this.cacheWarmer = null;
@@ -11707,6 +11786,18 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
     this.library.build(this.settings.dataRoots);
     this.queueSearchIndex();
     if (path) this.queueMarkRescan(path);
+  }
+  queueReaderRefresh(path) {
+    if (!path) return;
+    const old = this.readerRefreshTimers.get(path);
+    if (old) window.clearTimeout(old);
+    this.readerRefreshTimers.set(
+      path,
+      window.setTimeout(() => {
+        this.readerRefreshTimers.delete(path);
+        this.refreshReaderFor([path]);
+      }, 300)
+    );
   }
   queueMarkRescan(path) {
     if (!path || !this.marksIndex.started) return;

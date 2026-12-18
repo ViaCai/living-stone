@@ -99,6 +99,8 @@ export class ReaderView extends ItemView {
   private largeDoc = false;
   /** 当前书的文件指纹，用于查渲染缓存；文件改了自然变 */
   private renderFingerprint = "";
+  /** 当前正文对应的原文：外部改动后按它判断要不要重画，自己写回时不重复刷 */
+  private renderedRaw = "";
 
   private tocVisible: boolean;
   private activeTocId = "";
@@ -152,9 +154,9 @@ export class ReaderView extends ItemView {
   private selBound = false;
   /** 选区停稳时的快照：工具条按钮用它取文字，位置只在首次浮出时算一次 */
   private selSnapshot: { range: Range; text: string } | null = null;
-  /** 点到已有格式时弹出的「取消…」小条（与划词工具条分开，两者不会同时出现） */
+  /** 点到已有格式时弹出的格式小条（与划词工具条分开，两者不会同时出现） */
   private fmtBarEl: HTMLElement | null = null;
-  private fmtHit: { kind: FormatKind; text: string; anchor: WrapAnchor } | null = null;
+  private fmtHit: { text: string; anchor: WrapAnchor; kinds: Set<FormatKind> } | null = null;
   /** 改完正文要恢复的滚动位置：重渲染会换掉整个正文，位置得自己放回去 */
   private pendingScrollTop: number | null = null;
 
@@ -447,6 +449,7 @@ export class ReaderView extends ItemView {
     }
     if (token !== this.loadToken) return;
     this.loading = false;
+    this.renderedRaw = raw;
     this.renderFingerprint = fingerprintOf(book.mtime, book.size, raw);
     dlog(`读取到 ${raw.length} 字符`);
     try {
@@ -2390,6 +2393,14 @@ export class ReaderView extends ItemView {
 
   // ------------------------------------------- 点到已有格式：弹「取消…」小条
 
+  /** 格式小条 / 划词工具条共用的按钮顺序与图标（和截图保持一致） */
+  private static readonly FORMAT_BUTTONS: Array<{ kind: FormatKind; icon: string; fallback: string }> = [
+    { kind: "highlight", icon: "highlighter", fallback: "▮" },
+    { kind: "strike", icon: "strikethrough", fallback: "S" },
+    { kind: "underline", icon: "underline", fallback: "U" },
+    { kind: "bold", icon: "bold", fallback: "B" },
+  ];
+
   /** 渲染出来的标签 → 对应的行内标记类型（检索高亮用的 <mark class="lsr-mark"> 不算） */
   private static readonly FORMAT_TAGS: Record<string, FormatKind> = {
     MARK: "highlight",
@@ -2421,24 +2432,37 @@ export class ReaderView extends ItemView {
     this.showFmtBar(hit, evt);
   }
 
-  /** 从点击处往上找最近的一层格式标签 */
-  private findFormatted(target: HTMLElement): { kind: FormatKind; text: string; el: HTMLElement } | null {
+  /**
+   * 从点击处往上找这一截文字已有的全部格式。
+   * 只认可见文字完全相同的祖先：`<strong>前文 <mark>甲</mark></strong>` 里点「甲」，
+   * 不能把它当成整段 strong 都带高亮。
+   */
+  private findFormatted(
+    target: HTMLElement
+  ): { text: string; el: HTMLElement; kinds: Set<FormatKind> } | null {
     const body = this.bodyEl;
     let el: HTMLElement | null = target;
+    let inner: { text: string; el: HTMLElement } | null = null;
+    const kinds = new Set<FormatKind>();
     while (el && el !== body) {
       const kind = ReaderView.FORMAT_TAGS[el.tagName];
       if (kind) {
         const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
-        if (text) return { kind, text, el };
+        if (text) {
+          if (!inner) inner = { text, el };
+          if (text === inner.text) kinds.add(kind);
+        }
       }
       el = el.parentElement;
     }
-    return null;
+    return inner ? { ...inner, kinds } : null;
   }
 
-  private showFmtBar(hit: { kind: FormatKind; text: string; el: HTMLElement }, evt: MouseEvent) {
-    const label = `取消${FORMAT_LABEL[hit.kind]}`;
-    this.fmtHit = { kind: hit.kind, text: hit.text, anchor: this.elementAnchor(hit.el, hit.text) };
+  private showFmtBar(
+    hit: { text: string; el: HTMLElement; kinds: Set<FormatKind> },
+    evt: MouseEvent
+  ) {
+    this.fmtHit = { text: hit.text, anchor: this.elementAnchor(hit.el, hit.text), kinds: hit.kinds };
     let bar = this.fmtBarEl;
     if (!bar || !bar.isConnected) {
       bar = activeDocument.createElement("div");
@@ -2447,20 +2471,37 @@ export class ReaderView extends ItemView {
       this.fmtBarEl = bar;
     }
     bar.empty();
-    const btn = activeDocument.createElement("button");
-    btn.className = "lsr-sel-btn";
-    btn.setAttribute("type", "button");
-    btn.setAttribute("aria-label", label);
-    btn.setAttribute("title", label);
-    const ico = btn.createSpan({ cls: "lsr-sel-icon" });
-    setPluginIcon(ico, "eraser", "⌫");
-    btn.createSpan({ cls: "lsr-sel-label", text: label });
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      void this.runRemoveFormat();
+    const addButton = (label: string, icon: string, fallback: string, onClick: () => void) => {
+      const btn = activeDocument.createElement("button");
+      btn.className = "lsr-sel-btn";
+      btn.setAttribute("type", "button");
+      btn.setAttribute("aria-label", label);
+      btn.setAttribute("title", label);
+      const ico = btn.createSpan({ cls: "lsr-sel-icon" });
+      setPluginIcon(ico, icon, fallback);
+      btn.createSpan({ cls: "lsr-sel-label", text: label });
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onClick();
+      });
+      bar.appendChild(btn);
+    };
+
+    // 和划词工具条同一排项目：复制 + 四种格式；已有的那种显示「取消XX」
+    const text = hit.text;
+    addButton("复制", "copy", "⧉", () => {
+      this.hideFmtBar();
+      void copyPlainText(text).then((ok) => {
+        new Notice(ok ? "已复制这段文字" : "复制失败，请用系统菜单复制");
+      });
     });
-    bar.appendChild(btn);
+    for (const item of ReaderView.FORMAT_BUTTONS) {
+      const on = hit.kinds.has(item.kind);
+      const label = on ? `取消${FORMAT_LABEL[item.kind]}` : FORMAT_LABEL[item.kind];
+      addButton(label, item.icon, item.fallback, () => void this.runFmtAction(item.kind));
+    }
+
     // 先显示再量尺寸，隐藏时 offsetWidth 是 0
     bar.removeClass("lsr-hidden");
     const w = bar.offsetWidth || 120;
@@ -2496,11 +2537,12 @@ export class ReaderView extends ItemView {
     }
   }
 
-  private async runRemoveFormat() {
+  /** 格式小条上的四种动作：已带这种格式就是取消，没带就是加上 */
+  private async runFmtAction(kind: FormatKind) {
     const hit = this.fmtHit;
     this.hideFmtBar();
     if (!hit) return;
-    await this.applyFormat(hit.kind, hit.text, hit.anchor);
+    await this.applyFormat(kind, hit.text, hit.anchor);
   }
 
   /** 工具条动作：复制走剪贴板，其余几种改写原文 */
@@ -2684,6 +2726,7 @@ export class ReaderView extends ItemView {
     sink.removeAttribute("style");
     target.replaceWith(sink);
     this.bodyEl = sink;
+    this.renderedRaw = raw;
     sink.addEventListener("click", (evt) => this.onBodyClick(evt));
     sink.addEventListener("contextmenu", (evt) => {
       if (this.isTouchLayout()) evt.preventDefault();
@@ -2720,7 +2763,10 @@ export class ReaderView extends ItemView {
     const file = this.app.vault.getAbstractFileByPath(book.path);
     if (!(file instanceof TFile)) return;
     try {
-      await this.repaintBody(await this.app.vault.read(file));
+      const raw = await this.app.vault.read(file);
+      // 划词写回时自己也触发 vault modify：正文已经是这份了，别重复重画
+      if (raw === this.renderedRaw) return;
+      await this.repaintBody(raw);
     } catch (e) {
       console.warn("[Living Stone] 重新载入失败", book.path, e);
     }
@@ -2739,6 +2785,7 @@ export class ReaderView extends ItemView {
       console.warn("[Living Stone] 修改后重新解析失败", e);
       return;
     }
+    this.renderedRaw = raw;
     this.skipRestore = true;
     this.pendingScrollTop = top;
     this.render();

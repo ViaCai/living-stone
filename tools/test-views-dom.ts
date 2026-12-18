@@ -5264,6 +5264,42 @@ async function testSelectionTools() {
     `${undo.removed}|${undo.text ?? undo.reason}`
   );
 
+  // 先高亮再加粗：`**==甲==**` 里「甲」两侧紧贴的是 ==，
+  // 第三次点加粗必须拆掉最外层 **，不能变成 ****==甲==****
+  const nestedBold = wrapSelection("前文 **==甲==** 后文", "甲", "bold");
+  check(
+    "高亮里再点加粗：重复点击取消外层加粗，不叠加星号",
+    nestedBold.ok && nestedBold.removed === true && nestedBold.text === "前文 ==甲== 后文",
+    `${nestedBold.removed}|${nestedBold.text ?? nestedBold.reason}`
+  );
+  const nestedHl = wrapSelection("前文 ==**甲**== 后文", "甲", "highlight");
+  check(
+    "加粗里再点高亮：重复点击取消外层高亮，不叠加等号",
+    nestedHl.ok && nestedHl.removed === true && nestedHl.text === "前文 **甲** 后文",
+    `${nestedHl.removed}|${nestedHl.text ?? nestedHl.reason}`
+  );
+
+  // 选区横跨已有标记的边界：整对圈进来，不能写出 ==12**34==56** 这种交叉结构
+  const firstMark = wrapSelection("12345678", "1234", "highlight");
+  const overlap = wrapSelection(firstMark.text ?? "", "3456", "bold");
+  check(
+    "跨高亮边界加粗：拒绝写盘并提示交叉",
+    !overlap.ok && overlap.text === undefined && !!overlap.reason?.includes("高亮"),
+    overlap.reason ?? JSON.stringify(overlap.text)
+  );
+  const overlapOther = wrapSelection("==1234==5678", "3456", "underline");
+  check(
+    "反向交叉（下划线）同样拒绝",
+    !overlapOther.ok && !!overlapOther.reason?.includes("高亮"),
+    overlapOther.reason ?? JSON.stringify(overlapOther.text)
+  );
+  const sameKindPart = wrapSelection("==1234==5678", "23", "highlight");
+  check(
+    "选到同型标记的一部分：取消整对高亮而不是套出坏结构",
+    sameKindPart.ok && sameKindPart.removed === true && sameKindPart.text === "12345678",
+    `${sameKindPart.removed}|${sameKindPart.text ?? sameKindPart.reason}`
+  );
+
   const multi = wrapSelection(
     "甲段第一行\n甲段第二行\n\n乙段",
     "甲段第一行\n甲段第二行\n\n乙段",
@@ -5603,7 +5639,25 @@ async function testSelectionTools() {
   );
   const fmtBar = document.querySelector(".lsr-fmt-bar") as any;
   check("小条写明要取消哪种格式", (fmtBar.textContent || "").includes("取消加粗"), fmtBar.textContent || "");
-  fmtBar.querySelector("button").click();
+  const fmtLabels = Array.from(fmtBar.querySelectorAll(".lsr-sel-label")).map((el: any) => el.textContent);
+  check(
+    "格式小条和划词工具条同款：复制 + 高亮/删除线/下划线/加粗，已有的显示取消",
+    JSON.stringify(fmtLabels) === JSON.stringify(["复制", "高亮", "删除线", "下划线", "取消加粗"]),
+    fmtLabels.join("|")
+  );
+  copied = "";
+  (Array.from(fmtBar.querySelectorAll("button")) as any[])
+    .find((b) => b.getAttribute("aria-label") === "复制")
+    .click();
+  await waitUntil(() => !!copied);
+  check("点复制一键拿到这段文字", copied === needle, copied);
+  check("复制后小条也收起", fmtBar.classList.contains("lsr-hidden"));
+  // 再点一次这段文字，继续原来的「取消」用例
+  strongEl.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  await waitUntil(() => !fmtBar.classList.contains("lsr-hidden"));
+  (Array.from(fmtBar.querySelectorAll("button")) as any[])
+    .find((b) => b.getAttribute("aria-label") === "取消加粗")
+    .click();
   check(
     "点取消后标记从原文去掉",
     await waitUntil(() => !disk.includes(`**${needle}**`)),
@@ -5611,6 +5665,56 @@ async function testSelectionTools() {
   );
   check("取消完小条立即收起", fmtBar.classList.contains("lsr-hidden"));
   check("取消格式后同样重画并通知索引", edits === 2, String(edits));
+
+  // ---- 外部编辑器改了原文：阅读区按新正文刷新；自己写回的不重复重画
+  const bodyBeforeReload = view.contentEl.querySelector(".lsr-body") as any;
+  await view.reloadFromDisk();
+  check("磁盘正文没变时不空转重画", view.contentEl.querySelector(".lsr-body") === bodyBeforeReload);
+  disk = "# 第一章\n\n神就是**爱**，住在你们里面。\n";
+  await view.reloadFromDisk();
+  check(
+    "外部改了原文，阅读区跟着刷新",
+    await waitUntil(() => !!view.contentEl.querySelector(".lsr-body")?.textContent?.includes("住在你们里面")),
+    disk
+  );
+
+  // ---- 格式小条：没带的格式点一下就加；多层格式同时显示多个「取消」
+  disk = rawText;
+  await view.reloadFromDisk();
+  const freshBody = view.contentEl.querySelector(".lsr-body") as any;
+  const freshStrong = freshBody.createEl("strong");
+  freshStrong.setText(needle);
+  freshStrong.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  await waitUntil(() => !fmtBar.classList.contains("lsr-hidden"));
+  (Array.from(fmtBar.querySelectorAll("button")) as any[])
+    .find((b) => b.getAttribute("aria-label") === "高亮")
+    .click();
+  check(
+    "格式小条里没带的格式点一下就加上",
+    await waitUntil(() => disk.includes(`==${needle}==`)),
+    disk
+  );
+
+  const nestStrong = document.createElement("strong");
+  const nestMark = document.createElement("mark");
+  nestMark.textContent = "甲乙";
+  nestStrong.appendChild(nestMark);
+  (view.contentEl.querySelector(".lsr-body") as any).appendChild(nestStrong);
+  const nestedHit = (view as any).findFormatted(nestMark);
+  check(
+    "一截文字带多层格式时全部认出来",
+    !!nestedHit && nestedHit.kinds.has("bold") && nestedHit.kinds.has("highlight"),
+    JSON.stringify(Array.from(nestedHit?.kinds ?? []))
+  );
+  (view as any).showFmtBar(nestedHit, new window.MouseEvent("click", { clientX: 100, clientY: 100 }));
+  const nestedLabels = Array.from(fmtBar.querySelectorAll(".lsr-sel-label")).map((el: any) => el.textContent);
+  check(
+    "多层格式同时显示多个「取消」",
+    nestedLabels.includes("取消加粗") && nestedLabels.includes("取消高亮"),
+    nestedLabels.join("|")
+  );
+  nestStrong.remove();
+  view.hideFmtBar();
 
   sel.removeAllRanges();
   document.body.dispatchEvent(new window.Event("selectionchange"));

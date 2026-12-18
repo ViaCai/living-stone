@@ -249,10 +249,13 @@ export default class LivingStonePlugin extends Plugin {
         bump();
       })
     );
-    // 正文被外部改过（在普通编辑器里编辑）：标记页只重扫这一篇
+    // 正文被外部改过（在普通编辑器里编辑）：标记页只重扫这一篇，
+    // 正开着这篇的阅读器也按新正文重画（自己写回时阅读器会按原文比对跳过）
     this.registerEvent(
       this.app.vault.on("modify", (file) => {
-        if ((file as { extension?: string }).extension === "md") this.queueMarkRescan(file.path);
+        if ((file as { extension?: string }).extension !== "md") return;
+        this.queueMarkRescan(file.path);
+        this.queueReaderRefresh(file.path);
       })
     );
 
@@ -316,6 +319,8 @@ export default class LivingStonePlugin extends Plugin {
     window.clearTimeout(this.searchIndexTimer);
     for (const t of this.markRescanTimers.values()) window.clearTimeout(t);
     this.markRescanTimers.clear();
+    for (const t of this.readerRefreshTimers.values()) window.clearTimeout(t);
+    this.readerRefreshTimers.clear();
     this.marksIndex?.destroy();
     this.cacheWarmer?.cancel();
     this.cacheWarmer = null;
@@ -734,6 +739,22 @@ export default class LivingStonePlugin extends Plugin {
 
   /** 同一篇连改几次只扫一次：写盘 + 重扫都要等手停下来 */
   private markRescanTimers = new Map<string, number>();
+
+  /** 外部改正文时防抖重画：编辑器连续输入会连发 modify，没必要一句一重画 */
+  private readerRefreshTimers = new Map<string, number>();
+
+  private queueReaderRefresh(path: string) {
+    if (!path) return;
+    const old = this.readerRefreshTimers.get(path);
+    if (old) window.clearTimeout(old);
+    this.readerRefreshTimers.set(
+      path,
+      window.setTimeout(() => {
+        this.readerRefreshTimers.delete(path);
+        this.refreshReaderFor([path]);
+      }, 300)
+    );
+  }
 
   private queueMarkRescan(path: string) {
     if (!path || !this.marksIndex.started) return;

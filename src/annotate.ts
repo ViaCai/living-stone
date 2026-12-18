@@ -253,45 +253,35 @@ function wrapSlice(slice: string, mark: FormatMark): string {
   return parts.join("");
 }
 
-/** 选区紧邻的成对标记（`**`、`~~`、`==`、`__`）*/
-const MARK_RUN_TAIL_RE = /(\*{2,}|~{2,}|={2,}|_{2,})$/;
-const MARK_RUN_HEAD_RE = /^(\*{2,}|~{2,}|={2,}|_{2,})/;
-
-/**
- * 把范围向外扩到「标记完整」的位置。
- * 选中的文字若正好横跨半截 `**爱**`，直接包标记会得到 `**神就是**爱**` 这种断开的结果；
- * 把首尾紧邻的标记一起圈进来（`**神就是**爱**`）才是成对的。
- *
- * 但只有「左边是开标记、右边是闭标记」才该圈：选区起点前正好是一段标记的**结尾**
- * （`==甲==` 后面接着选下一句）时也往左圈，就会把 `<u>` 插到 `==` 前面，
- * 得到 `==甲<u>==，下一句</u>` 这种两头都不成立的坏结构——正文里还会多出一个 `==` 字面量。
- */
-function balanceRange(
-  raw: string,
-  start: number,
-  end: number,
-  spans: FormatSpan[]
-): { start: number; end: number } {
-  let s = start;
-  let e = end;
-  const before = MARK_RUN_TAIL_RE.exec(raw.slice(0, s));
-  if (before) {
-    const at = s - before[1].length;
-    if (spans.some((sp) => sp.open[0] === at && sp.open[1] === s)) s = at;
-  }
-  const after = MARK_RUN_HEAD_RE.exec(raw.slice(e));
-  if (after) {
-    const len = after[1].length;
-    if (spans.some((sp) => sp.close[0] === e && sp.close[1] === e + len)) e += len;
-  }
-  return { start: s, end: e };
-}
-
 /** 去掉范围内同类的行内标记：选中的原文里已经有 `**甲**乙` 时，再套一层会渲染成断开的 */
 function stripMarker(slice: string, mark: FormatMark): string {
   let out = slice.split(mark.open).join("");
   if (mark.close !== mark.open) out = out.split(mark.close).join("");
   return out;
+}
+
+/**
+ * 找「把选区整段包住、剥掉内层标记后正好是选中文字」的最内层同类标记。
+ *
+ * 只看紧贴选区的标记不够：先高亮再设 `**==甲==**` 时，紧挨着「甲」两侧的是 `==`，
+ * 再加粗会变成 `****==甲==****`。这类嵌套里要取消加粗，就得认出外面那对 `**`。
+ */
+function enclosingMark(
+  raw: string,
+  spans: FormatSpan[],
+  kind: FormatKind,
+  start: number,
+  end: number,
+  target: string
+): FormatSpan | null {
+  let best: FormatSpan | null = null;
+  for (const sp of spans) {
+    if (sp.kind !== kind) continue;
+    if (sp.open[1] > start || sp.close[0] < end) continue;
+    if (normalize(stripInlineMarks(raw.slice(sp.open[1], sp.close[0]))) !== target) continue;
+    if (!best || (sp.open[1] > best.open[1] && sp.close[0] < best.close[0])) best = sp;
+  }
+  return best;
 }
 
 /** 标记配对表：由内向外一层层剥时按「哪一种格式」识别 */
@@ -574,6 +564,8 @@ export function wrapSelection(
   const end = index.map[pos + target.length - 1] + 1;
   const single = !/\n[ \t\u3000]*\n/.test(raw.slice(start, end));
 
+  const spans = scanFormats(raw);
+
   // 已经带着同样的标记：这次当成取消（只处理单段，跨段的标记是逐段加的，不好一次拆）
   if (
     single &&
@@ -586,16 +578,68 @@ export function wrapSelection(
     return { ok: true, text, removed: true, start, end, matches: positions.length };
   }
 
-  // 把首尾紧邻的标记圈进来，再清掉同类内层标记（`**甲**乙**` 这种嵌套本来就没意义）
-  const balanced = balanceRange(raw, start, end, scanFormats(raw));
+  // 同型标记包在外面、里面还嵌着别的格式（`**==甲==**`）：再点一次仍该取消，
+  // 只拆这一对，内层格式原样留着。
+  if (single) {
+    const outer = enclosingMark(raw, spans, kind, start, end, target);
+    if (outer) {
+      const text =
+        raw.slice(0, outer.open[0]) + raw.slice(outer.open[1], outer.close[0]) + raw.slice(outer.close[1]);
+      return { ok: true, text, removed: true, start, end, matches: positions.length };
+    }
+  }
+
+  // 按选区与已有标记的关系决定切口：
+  // - 完全在标记内部：只动选中的字，外层标记留在原处（`<u>画线文字</u>` 里只加粗「画线」）；
+  //   若点和这层同型的格式，说明用户想取消整对。
+  // - 正好盖住整段可见文字：把整对标记一起圈进来，原有格式不丢。
+  // - 只切到标记的一部分：加新标记会让两对标记交叉、正文再也选不回来，
+  //   所以直接拒绝并说明原因，不写盘。
+  let s = start;
+  let e = end;
+  let crossing: FormatKind | null = null;
+  for (const sp of spans) {
+    if (sp.open[0] >= end || sp.close[1] <= start) continue;
+    const io = sp.open[1];
+    const ic = sp.close[0];
+    if (start >= io && end <= ic) {
+      if (sp.kind === kind && (start > io || end < ic)) {
+        // 只圈到同型标记的一部分：整对取消，正文一字不动
+        const text =
+          raw.slice(0, sp.open[0]) + stripMarker(raw.slice(io, ic), mark) + raw.slice(sp.close[1]);
+        return {
+          ok: true,
+          text,
+          removed: true,
+          start: sp.open[0],
+          end: sp.close[1],
+          matches: positions.length,
+        };
+      }
+      continue;
+    }
+    if (start <= io && end >= ic) {
+      s = Math.min(s, sp.open[0]);
+      e = Math.max(e, sp.close[1]);
+      continue;
+    }
+    crossing = sp.kind;
+  }
+  if (crossing) {
+    const oldLabel = FORMAT_LABEL[crossing];
+    const newLabel = FORMAT_LABEL[kind];
+    return {
+      ok: false,
+      reason: `选区跨过了已有的「${oldLabel}」标记，添加「${newLabel}」会让两对标记交叉；请先取消「${oldLabel}」或重新选择文字`,
+    };
+  }
+
+  // 同类标记先清掉再加（`**甲**乙**` 这种嵌套本来就没意义）
   return {
     ok: true,
-    text:
-      raw.slice(0, balanced.start) +
-      wrapSlice(stripMarker(raw.slice(balanced.start, balanced.end), mark), mark) +
-      raw.slice(balanced.end),
-    start: balanced.start,
-    end: balanced.end,
+    text: raw.slice(0, s) + wrapSlice(stripMarker(raw.slice(s, e), mark), mark) + raw.slice(e),
+    start: s,
+    end: e,
     matches: positions.length,
   };
 }
