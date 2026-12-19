@@ -3571,50 +3571,106 @@ function testToolbarCss() {
   check("书名任何断点都不隐藏", !hidden);
   check("没有残留的 460px 强制压缩档", !css.includes("max-width: 460px"));
 
-  // 滑轨纲目：底板贴在横线上沿、与横线同宽；只留一点点透明，太透会和正文叠在一起看不清
+  // 滑轨纲目：横线长度随指针距离伸缩；纲目卡片仿 gogoga，居中贴在横线左侧
   const railLabel = ruleOf(".lsr-rail-label");
   const railLine = ruleOf(".lsr-rail-line");
-  const railPlate = ruleOf(".lsr-rail-label::before");
   check(
-    "底板与横线同宽、右端对齐",
-    railLabel.includes("width: var(--rail-w, 140px);") &&
-      railLabel.includes("right: 2px;") &&
-      railLine.includes("width: var(--rail-w, 140px);") &&
-      railLine.includes("right: 2px;"),
+    "横线由指针距离控制，卡片独立定宽并居中贴在横线左侧",
+    railLabel.includes("width: min(var(--rail-label-w, 280px), var(--rail-avail-w, 280px));") &&
+      railLabel.includes("right: calc(var(--rail-w, 14px) + 8px);") &&
+      railLabel.includes("top: 50%;") &&
+      railLabel.includes("transform: translateY(-50%);") &&
+      railLine.includes("width: var(--rail-w, 12px);") &&
+      railLine.includes("transition: width"),
     brief(railLabel) + brief(railLine)
   );
-  const plateOpacity = Number.parseFloat((railPlate.match(/opacity:\s*([\d.]+);/) ?? [])[1] ?? "0");
+  // 照 gogoga outline：纯横杠、方角，颜色用主题变量（深浅模式自动跟随），粗细 2→3px
   check(
-    "底板是单独一层、只轻微透明（≥80% 不透明）",
-    railPlate.includes("background: var(--background-primary);") &&
-      plateOpacity >= 0.8 &&
-      !railLabel.includes("background: var(--background-primary);"),
-    brief(railPlate)
+    "横线是主题灰方角纯横杠，粗细随距离渐变，无圆角",
+    railLine.includes("height: var(--rail-h, 2px);") &&
+      railLine.includes("border-radius: 0;") &&
+      railLine.includes("background: color-mix(in srgb, var(--text-faint) 75%, transparent);") &&
+      railLine.includes("top: 50%;") &&
+      railLine.includes("transform: translateY(-50%);") &&
+      railLine.includes("height 90ms ease-out"),
+    brief(railLine)
+  );
+  const railPointRule = ruleOf(".lsr-rail-point");
+  check(
+    "圆点视觉隐藏只留点击命中区，不显示圆头",
+    railPointRule.includes("background: transparent;") &&
+      railPointRule.includes("pointer-events: auto;") &&
+      !railPointRule.includes("border:") &&
+      !css.includes(".lsr-rail-dot.is-active .lsr-rail-point"),
+    brief(railPointRule)
+  );
+  // 命中区用独立变量 --rail-hit-w：正常与线等长，线短于正文间隙时才伸到正文右缘。
+  check(
+    "命中区宽度独立可调（默认跟随横线，可伸到正文右缘）",
+    railPointRule.includes("width: var(--rail-hit-w, 100%);") &&
+      railPointRule.includes("right: 2px;") &&
+      railPointRule.includes("touch-action: none;"),
+    brief(railPointRule)
+  );
+  // 触屏 :hover 粘滞会和 is-near 叠出两个卡片：hover 只在真 hover 设备生效，触屏只认 is-near
+  check(
+    "卡片显隐：hover 放进 hover 媒体查询，触屏只认 is-near（不出两个卡片）",
+    css.includes("@media (hover: hover)") &&
+      /@media \(hover: hover\)\s*\{[^}]*\.lsr-rail-dot:hover \.lsr-rail-label/.test(css) &&
+      ruleOf(".lsr-rail-dot.is-near .lsr-rail-label").includes("opacity: 1;"),
+    brief(css.slice(css.indexOf("@media (hover: hover)")))
+  );
+  // 密集横线时滑块按不住：rail 和圆点命中区盖住了最右的滚动条。让 rail 整体左移、命中区右侧不扩。
+  check(
+    "滑轨整体左移让出滚动条，圆点命中区右侧不扩（滑块可按住拖动）",
+      ruleOf(".lsr-rail").includes("right: 12px;") &&
+      ruleOf(".lsr-rail-point::before").includes("inset: -2px 0 -2px 0;"),
+    brief(ruleOf(".lsr-rail")) + brief(ruleOf(".lsr-rail-point::before"))
   );
   check(
-    "底板下沿贴住横线上沿（横线 top 5px + 2px 高 = 7px）",
-    railLine.includes("top: 5px;") &&
-      railLine.includes("height: 2px;") &&
-      railLabel.includes("bottom: 7px;"),
-    brief(railLabel) + brief(railLine)
+    "最近那条横线用主题正文色、当前章节用强调色，深浅模式都跟随（不硬编码）",
+    ruleOf(".lsr-rail-dot.is-near .lsr-rail-line").includes("background: var(--text-normal);") &&
+      ruleOf(".lsr-rail-dot.is-active .lsr-rail-line").includes("background: var(--text-accent);") &&
+      ruleOf(".lsr-rail-dot.is-active.is-near .lsr-rail-line").includes("background: var(--text-accent);") &&
+      !css.includes("#37332f") &&
+      !css.includes("#c6c6c6") &&
+      !css.includes(".lsr-rail-dot.is-prox .lsr-rail-line"),
+    brief(ruleOf(".lsr-rail-dot.is-near .lsr-rail-line"))
   );
   check(
-    "底板不再用边框/阴影",
-    !railLabel.includes("border: 1px solid") && !railLabel.includes("box-shadow"),
+    "最近的纲目在标题下显示正文预览",
+    ruleOf(".lsr-rail-label-title").includes("font-weight: 600;") &&
+      ruleOf(".lsr-rail-label-excerpt").includes("-webkit-line-clamp: 5;"),
+    brief(ruleOf(".lsr-rail-label-excerpt"))
+  );
+  check(
+    "邻近横线不靠透明度变化，只靠长度和粗细区分",
+    !railLine.includes("opacity:") &&
+      !css.includes(".lsr-rail-dot.is-prox .lsr-rail-line"),
+    brief(railLine)
+  );
+  check(
+    "卡片是圆角带描边和阴影的浮层",
+    railLabel.includes("border-radius: 10px;") &&
+      railLabel.includes("border: 1px solid var(--background-modifier-border);") &&
+      railLabel.includes("box-shadow:"),
     brief(railLabel)
   );
   check(
-    "翻到横线下方的底板贴着下沿",
-    (() => {
-      const below = ruleOf(".lsr-rail-dot.label-below .lsr-rail-label");
-      return below.includes("top: 7px;") && below.includes("bottom: auto;");
-    })(),
-    brief(ruleOf(".lsr-rail-dot.label-below .lsr-rail-label"))
+    "顶部/底部的卡片改为朝阅读区内展开",
+    ruleOf(".lsr-rail-dot.label-below .lsr-rail-label").includes("top: 8px;") &&
+      ruleOf(".lsr-rail-dot.label-above .lsr-rail-label").includes("bottom: 8px;"),
+    brief(ruleOf(".lsr-rail-dot.label-above .lsr-rail-label"))
   );
   check(
     "路过的圆点也把纲目显示出来",
     ruleOf(".lsr-rail-dot.is-near .lsr-rail-label").includes("opacity: 1;"),
     brief(ruleOf(".lsr-rail-dot.is-near .lsr-rail-label"))
+  );
+  check(
+    "滑块路过时横线亮着但卡片收起",
+    ruleOf(".lsr-rail.lsr-rail-no-card .lsr-rail-label").includes("opacity: 0;"),
+    brief(ruleOf(".lsr-rail.lsr-rail-no-card .lsr-rail-label"))
   );
 }
 
@@ -4597,6 +4653,12 @@ async function testReadingFeatures() {
       left: 0, right: 600, width: 600, height: 60,
     });
     body.appendChild(h);
+    const p: any = document.createElement("p");
+    p.textContent =
+      idx === 0
+        ? "正文甲：神的佳偶在神圣生命的成熟里，成了书拉密女。"
+        : "正文乙：在雅歌里我们看见，基督得胜的佳偶美丽如得撒。";
+    body.appendChild(p);
   });
 
   // 章节进度：当前标题到下一标题之间的滚动比例；最后一章以文末为终点
@@ -4620,8 +4682,10 @@ async function testReadingFeatures() {
   check("圆点数量与目录标题一一对应", dots.length === tocItems.length && dots.length === 2, `${dots.length}/${tocItems.length}`);
   check("圆点带标题标签", dots[1]?.getAttribute("aria-label") === tocItems[1]?.textContent);
   check(
-    "悬停标签文字就是标题",
-    dots[1]?.querySelector(".lsr-rail-label")?.textContent === tocItems[1]?.textContent
+    "悬停标签的标题就是纲目文字，正文预览单独一层",
+    dots[1]?.querySelector(".lsr-rail-label-title")?.textContent === tocItems[1]?.textContent &&
+      !!dots[1]?.querySelector(".lsr-rail-label-excerpt"),
+    dots[1]?.querySelector(".lsr-rail-label")?.textContent
   );
   check(
     "圆点/横线/标题分三层，悬停不圆点尺寸不变",
@@ -4629,10 +4693,12 @@ async function testReadingFeatures() {
     dots[1]?.innerHTML.slice(0, 80)
   );
   check(
-    "横线长度随标题字数设置",
-    Number.parseFloat(dots[1]?.style.getPropertyValue("--rail-w") || "0") >
-      Number.parseFloat(dots[0]?.style.getPropertyValue("--rail-w") || "0"),
-    `${dots[0]?.style.getPropertyValue("--rail-w")} → ${dots[1]?.style.getPropertyValue("--rail-w")}`
+    "横线初始长度统一，底板宽度仍按标题字数",
+    Number.parseFloat(dots[1]?.style.getPropertyValue("--rail-w") || "0") ===
+      Number.parseFloat(dots[0]?.style.getPropertyValue("--rail-w") || "0") &&
+      Number.parseFloat(dots[1]?.style.getPropertyValue("--rail-label-w") || "0") >
+        Number.parseFloat(dots[0]?.style.getPropertyValue("--rail-label-w") || "0"),
+    `${dots[0]?.style.getPropertyValue("--rail-w")} / ${dots[1]?.style.getPropertyValue("--rail-w")}`
   );
 
   const dotTop = (d: any) => Number.parseFloat(d.style.top);
@@ -4643,32 +4709,243 @@ async function testReadingFeatures() {
   const railMain: any = view.contentEl.querySelector(".lsr-main");
   const railTrack: any = view.contentEl.querySelector(".lsr-rail");
   railMain.getBoundingClientRect = () => ({ top: 0, bottom: 1000, left: 0, right: 600, width: 600, height: 1000 });
-  railTrack.getBoundingClientRect = () => ({ top: 0, bottom: 1000, left: 588, right: 600, width: 12, height: 1000 });
+  // 滑轨为让出滚动条整体左移 12px：右缘到 588，滚动条带在 588~600。
+  // 下面的 moveTo(592, ...) 故意落在滚动条带上，验证按滑块仍能触发渐长/卡片。
+  railTrack.getBoundingClientRect = () => ({ top: 0, bottom: 1000, left: 576, right: 588, width: 12, height: 1000 });
   const moveTo = (x: number, y: number) =>
     railMain.dispatchEvent(new (window as any).MouseEvent("mousemove", { clientX: x, clientY: y, bubbles: true }));
+  const railW = (d: any) => Number.parseFloat(d.style.getPropertyValue("--rail-w") || "0");
+  const railH = (d: any) => Number.parseFloat(d.style.getPropertyValue("--rail-h") || "0");
+  const railHitW = (d: any) => Number.parseFloat(d.style.getPropertyValue("--rail-hit-w") || "0");
   moveTo(592, 495);
   check(
-    "指针扫过滑轨时亮起路过的圆点",
+    "指针落在滚动条带上（x=592，滑轨右缘 588）仍能触发，滑块可按住拖动",
     dots[1].classList.contains("is-near") && !dots[0].classList.contains("is-near"),
     dots.map((d: any) => d.className).join(" | ")
+  );
+  check(
+    "越靠近指针横线越长，最长 46px、平时 12px",
+    railW(dots[1]) > railW(dots[0]) && railW(dots[1]) > 40 && railW(dots[0]) === 12,
+    `${railW(dots[0])} → ${railW(dots[1])}`
+  );
+  check(
+    "越靠近指针横线也越粗，最粗 3px",
+    railH(dots[1]) === 3 && railH(dots[0]) === 2,
+    `${railH(dots[0])} → ${railH(dots[1])}`
+  );
+  check(
+    "最近的纲目在标题下带出正文预览",
+    (dots[1].querySelector(".lsr-rail-label-excerpt")?.textContent || "").includes("正文乙"),
+    dots[1].querySelector(".lsr-rail-label-excerpt")?.textContent
+  );
+  check(
+    "卡片宽度按阅读区可用宽度收窄，窄窗口不被裁",
+    Number.parseFloat(railTrack.style.getPropertyValue("--rail-avail-w") || "0") > 0,
+    railTrack.style.getPropertyValue("--rail-avail-w")
   );
   moveTo(592, 5);
   check(
     "挪到另一个圆点，显示跟着换",
-    dots[0].classList.contains("is-near") && !dots[1].classList.contains("is-near")
+    dots[0].classList.contains("is-near") && !dots[1].classList.contains("is-near") &&
+      railW(dots[0]) > railW(dots[1]),
+    `${railW(dots[0])} ← ${railW(dots[1])}`
+  );
+  check(
+    "预览也跟着换成这一节的内容",
+    (dots[0].querySelector(".lsr-rail-label-excerpt")?.textContent || "").includes("正文甲")
   );
   moveTo(592, 450);
   check(
-    "停在两个圆点之间的空白处不弹纲目",
-    dots.every((d: any) => !d.classList.contains("is-near")),
-    dots.map((d: any) => d.className).join(" | ")
+    "停在两个圆点之间也显示最近的一节，横线按距离渐长",
+    dots[1].classList.contains("is-near") && railW(dots[1]) > railW(dots[0]) && railW(dots[1]) < 46,
+    `${railW(dots[0])} → ${railW(dots[1])}`
+  );
+  // 高斯衰减（不是线性）：离焦点约 50px 时已快速缩到接近基础长度，
+  // 若退化成线性（1-50/130）这里会是 ~35px，明显偏长
+  check(
+    "距离拉远时横线快速缩回基础长度（高斯而非线性）",
+    railW(dots[1]) < 22,
+    `dist≈50 → ${railW(dots[1])}px（线性会是 ~35px）`
   );
   moveTo(200, 500);
   check(
-    "指针离开滑轨这一条就收起",
-    dots.every((d: any) => !d.classList.contains("is-near")),
+    "指针离开滑轨这一条就收起，横线恢复原始长度",
+    dots.every((d: any) => !d.classList.contains("is-near") && !d.classList.contains("is-prox")) &&
+      dots.every((d: any) => railW(d) === 12 && railH(d) === 2),
+    dots.map((d: any) => d.className + ":" + railW(d) + "/" + railH(d)).join(" | ")
+  );
+
+  // 触屏在滑轨附近滑动：抬手前跟着触点走，抬手后收起。记录 stopPropagation 是否被调用
+  // （触屏手势冒泡到 Obsidian 会被识别成命令面板，必须吃掉）。
+  const touchAt = (type: string, x: number, y: number, target: any = railMain) => {
+    const ev: any = new (window as any).Event(type, { bubbles: true, cancelable: true });
+    const touch = { clientX: x, clientY: y };
+    ev.touches = [touch];
+    ev.changedTouches = [touch];
+    let stopped = false;
+    const origStop = ev.stopPropagation.bind(ev);
+    ev.stopPropagation = () => {
+      stopped = true;
+      origStop();
+    };
+    ev.wasStopped = () => stopped;
+    target.dispatchEvent(ev);
+    return ev;
+  };
+  // 线短（静止 12px）时判定带窄：远处触点 x=545（离滑轨右缘 43px）在带外，不触发
+  const touchFar = touchAt("touchstart", 545, 495);
+  check(
+    "线短时触屏判定带窄，远处触点不触发、不拦滚动",
+    !dots[1].classList.contains("is-near") && touchFar.defaultPrevented === false
+  );
+  // 触点落在静止横线（x=578，判定带左缘约 574）才接管，线随之变长
+  const touchBand = touchAt("touchmove", 578, 495);
+  check(
+    "触屏靠近滑轨触发、线变长",
+    dots[1].classList.contains("is-near") && railW(dots[1]) > railW(dots[0]),
+    `${railW(dots[0])} → ${railW(dots[1])}`
+  );
+  check(
+    "带内 touchmove 阻止滚屏（只切纲目，不出滑块卡片）",
+    touchBand.defaultPrevented === true
+  );
+  check(
+    "带内 touchmove 阻止冒泡（不误触发 Obsidian 命令面板）",
+    touchBand.wasStopped() === true
+  );
+  // 手势一旦接管，后续即使滑到横线左段（x=545）也持续跟随，不再重判判定带
+  touchAt("touchmove", 545, 495);
+  check(
+    "接管后滑到横线左段仍持续跟随（手势锁）",
+    dots[1].classList.contains("is-near")
+  );
+  const touchOutside = touchAt("touchmove", 200, 495);
+  check(
+    "接管后滑出带也不拦都不放（手势锁持续），避免中途漏一次触发命令面板",
+    touchOutside.defaultPrevented === true && touchOutside.wasStopped() === true
+  );
+  touchAt("touchmove", 592, 495);
+  const touchEnd = touchAt("touchend", 592, 495);
+  check("抬手后收起预览", dots.every((d: any) => !d.classList.contains("is-near")));
+  check(
+    "抬手 touchend 阻止冒泡（不误触发 Obsidian 命令面板）",
+    touchEnd.wasStopped() === true
+  );
+
+  // 移动端轻点横线必须能跳转：touchstart/touchend 不能 cancel 默认行为，
+  // 否则浏览器不会为 tap 补发 click，dot 上的 click 监听就永远收不到。
+  const tapPoint: any = dots[1].querySelector(".lsr-rail-point");
+  const tapStart = touchAt("touchstart", 578, 495, tapPoint);
+  const tapEnd = touchAt("touchend", 578, 495, tapPoint);
+  check(
+    "轻点横线不拦 touchstart/touchend，浏览器才能补发 click",
+    tapStart.defaultPrevented === false &&
+      tapEnd.defaultPrevented === false &&
+      tapEnd.wasStopped() === true
+  );
+  const scrollTos: number[] = [];
+  const origScrollTo = reader.scrollTo;
+  reader.scrollTo = (opts: any) => scrollTos.push(Number(opts?.top ?? 0));
+  dots[1].click();
+  check(
+    "移动端轻点横线跳转到对应标题",
+    view.activeTocId === ids[1] && scrollTos.length === 1 && scrollTos[0] > 0,
+    `active=${view.activeTocId} / scrollTo=${scrollTos.join(",")}`
+  );
+  reader.scrollTo = origScrollTo;
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+
+  // 滑块路过（指针不在滑轨上）：只拉长横线，不弹标题卡片
+  moveTo(200, 500);
+  reader.scrollTop = 1500;
+  reader.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+  check(
+    "滑块路过只拉长横线、不显示卡片",
+    dots[1].classList.contains("is-near") &&
+      railTrack.classList.contains("lsr-rail-no-card") &&
+      railW(dots[1]) > railW(dots[0]),
+    `${railW(dots[0])} → ${railW(dots[1])}`
+  );
+
+  // 按住滑块拖动（指针停在滑轨带上）：卡片跟着滑块显示，焦点也不能卡在起点
+  moveTo(592, 5);
+  reader.scrollTop = 1500;
+  reader.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+  check(
+    "按住滑块拖动时才显示卡片，且焦点贴着滑块附近的圆点",
+    dots[1].classList.contains("is-near") &&
+      !railTrack.classList.contains("lsr-rail-no-card") &&
+      railW(dots[1]) > railW(dots[0]),
+    `${railW(dots[0])} → ${railW(dots[1])}`
+  );
+  reader.scrollTop = 0;
+  reader.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+
+  // 正文贴近滑轨时命中区跟着线长走：线画到文字上方，那一段也应能命中。
+  // body 内容右缘设到 560，横线仍按高斯到 46px，命中区不再钳到 20px。
+  const bodyRectOrig = body.getBoundingClientRect;
+  body.getBoundingClientRect = () => ({
+    top: 0, bottom: 1000, left: 0, right: 560, width: 560, height: 1000,
+  });
+  moveTo(592, 495);
+  check(
+    "正文贴近滑轨时线长仍到 46px（视觉不变）",
+    railW(dots[1]) > 40 && railW(dots[1]) <= 46,
+    `文字右缘 560 / 滑轨右缘 588 → 线长 ${railW(dots[1])}px`
+  );
+  check(
+    "正文贴近滑轨时命中区与线等长，不再钳在文字右缘",
+    railHitW(dots[1]) === railW(dots[1]) && railHitW(dots[1]) > 40,
+    `线长 ${railW(dots[1])}px / 命中区 ${railHitW(dots[1])}px`
+  );
+  moveTo(550, 495);
+  check(
+    "线覆盖到文字上方时，那段也能命中滑轨",
+    dots[1].classList.contains("is-near"),
     dots.map((d: any) => d.className).join(" | ")
   );
+  const textTouch = touchAt("touchmove", 550, 495);
+  check(
+    "触点落在线覆盖区（文字上方）也触发并接管手势",
+    textTouch.defaultPrevented === true && dots[1].classList.contains("is-near"),
+    `prevented=${textTouch.defaultPrevented}`
+  );
+  touchAt("touchend", 550, 495);
+  moveTo(200, 500);
+
+  // 反过来：线短于「滑轨到正文右缘」的距离时，命中区要至少伸到正文右缘。
+  // body 内容右缘 530，右锚点 586 → 正文间隙 56px，大于最长线 46px。
+  body.getBoundingClientRect = () => ({
+    top: 0, bottom: 1000, left: 0, right: 530, width: 530, height: 1000,
+  });
+  moveTo(592, 495);
+  check(
+    "线短于正文间隙时命中区延伸到正文右缘（56px）",
+    railHitW(dots[1]) === 56 && railHitW(dots[1]) > railW(dots[1]),
+    `线长 ${railW(dots[1])}px / 命中区 ${railHitW(dots[1])}px`
+  );
+  moveTo(534, 495);
+  check(
+    "线左端与正文右缘之间的空白也能触发",
+    dots[1].classList.contains("is-near"),
+    dots.map((d: any) => d.className).join(" | ")
+  );
+  moveTo(528, 495);
+  check(
+    "进入正文显示区后仍不触发",
+    dots.every((d: any) => !d.classList.contains("is-near") && !d.classList.contains("is-prox")),
+    dots.map((d: any) => d.className).join(" | ")
+  );
+  const gapTouch = touchAt("touchmove", 534, 495);
+  check(
+    "线短时触屏距离至少到正文右缘，正文区内仍不接管",
+    gapTouch.defaultPrevented === true && dots[1].classList.contains("is-near"),
+    `prevented=${gapTouch.defaultPrevented}`
+  );
+  touchAt("touchend", 534, 495);
+  body.getBoundingClientRect = bodyRectOrig;
+  moveTo(200, 500);
 
   // 圆点会接住指针，但滑轨不在滚动容器里：滚轮落在圆点上得替它滚正文
   const WheelCtor: any = (window as any).WheelEvent ?? (window as any).MouseEvent;

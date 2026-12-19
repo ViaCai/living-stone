@@ -1432,11 +1432,13 @@
   background: var(--background-modifier-border-hover);
 }
 
-/* 右侧滑轨上的纲目圆点：一层透明覆盖，圆点按标题在正文里的位置定位 */
+/* 右侧滑轨上的纲目圆点：一层透明覆盖，圆点按标题在正文里的位置定位。
+   right 让出滚动条那一条（滚动条约 10px，留 2px 余量）：否则密集横线时
+   每个圆点的点击命中区会连成一片盖住滚动条滑块，滑块就没法按住拖动。 */
 .lsr-rail {
   position: absolute;
   top: 0;
-  right: 0;
+  right: 12px;
   bottom: 0;
   width: 12px;
   z-index: 30;
@@ -1444,114 +1446,155 @@
 }
 
 /* 每个标题一个定位框：宽度=横线长度，右边贴着滑轨。悬停时只切换内部线/字的显隐，
-   命中区域（圆点）尺寸始终不变，否则鼠标会在「圆点变大→变回小圆点」之间反复进出而闪动。 */
+   命中区域尺寸始终不变，否则鼠标会在「线变长→变回短线」之间反复进出而闪动。 */
 .lsr-rail-dot {
   position: absolute;
   right: 0;
-  width: var(--rail-w, 140px);
+  width: var(--rail-w, 12px);
   height: 12px;
   transform: translateY(-50%);
   pointer-events: none;
 }
 
+/* gogoga outline 样式是纯横杠，没有圆点。圆点视觉隐藏，只保留点击命中区。
+   命中区跟随横线长度；线还够不到正文右缘时，JS 会把它延伸到正文右缘。
+   right:2px 与横线共用同一个右锚点，宽度相等即触屏距离相等。
+   touch-action:none 让手指在横线上滑动只切纲目、不滚正文。 */
 .lsr-rail-point {
   position: absolute;
   right: 2px;
-  top: 2px;
-  width: 8px;
-  height: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--rail-hit-w, 100%);
+  height: 12px;
   border-radius: 50%;
-  background: var(--text-faint);
-  border: 1.5px solid var(--background-primary);
-  opacity: 0.6;
+  background: transparent;
   cursor: pointer;
   pointer-events: auto;
+  touch-action: none;
 }
 
-.lsr-rail-dot.is-vol .lsr-rail-point {
-  width: 6px;
-  height: 6px;
-  right: 3px;
-  top: 3px;
-}
-
-/* 当前标题的圆点高亮 */
-.lsr-rail-dot.is-active .lsr-rail-point {
-  background: var(--text-accent);
-  opacity: 1;
-  box-shadow: 0 0 0 2px var(--background-primary);
+/* 透明命中区只在上下扩一圈、手指好点；左右不扩，保持触屏距离与线长一致 */
+.lsr-rail-point::before {
+  content: "";
+  position: absolute;
+  inset: -2px 0 -2px 0;
+  border-radius: 50%;
 }
 
 .lsr-no-rail .lsr-rail {
   display: none;
 }
 
-/* 悬停时圆点引出一条向左的横线；横线与标题同宽 */
+/* 纯横杠（照 gogoga outline）：平时 12px×2px、灰色方角；指针靠近时由 JS 按距离
+   同时拉长 --rail-w、加粗 --rail-h。颜色直接沿用 gogoga outline 的主题变量，
+   深浅模式都自动跟随，不硬编码实测色值（硬编码在另一种模式下会看不见）。 */
 .lsr-rail-line {
   position: absolute;
   right: 2px;
-  top: 5px;
-  width: var(--rail-w, 140px);
-  height: 2px;
-  border-radius: 1px;
-  background: var(--text-accent);
-  opacity: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--rail-w, 12px);
+  height: var(--rail-h, 2px);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--text-faint) 75%, transparent);
+  transition: width 90ms ease-out, height 90ms ease-out, background 90ms ease-out;
 }
 
-/* 纲目底板：与横线同宽、紧贴横线上沿的一块矩形，文字压在底板上。
-   不加边框/阴影，避免又变成浮起来的提示卡片 */
+/* 靠得越近越长越粗（长度/粗细由 JS 的 --rail-w/--rail-h 控制），颜色保持主题灰；
+   最近那条用 --text-normal（深色模式下是亮白横杠）、当前章节用强调色 —— 与
+   gogoga outline 的 is-crest / is-active 完全同款。 */
+.lsr-rail-dot.is-active .lsr-rail-line {
+  background: var(--text-accent);
+}
+.lsr-rail-dot.is-near .lsr-rail-line {
+  background: var(--text-normal);
+}
+/* 当前章节同时是焦点时，强调色优先（同 gogoga 的 is-active.is-crest） */
+.lsr-rail-dot.is-active.is-near .lsr-rail-line {
+  background: var(--text-accent);
+}
+
+/* 纲目卡片仿 gogoga outline：居中贴在对应横线左侧，圆角、轻描边、柔和阴影 */
 .lsr-rail-label {
   position: absolute;
-  right: 2px;
-  bottom: 7px;
+  /* 卡片右边缘贴着横线左端外侧，横线整段露在卡片与滑轨之间 */
+  right: calc(var(--rail-w, 14px) + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+  bottom: auto;
   box-sizing: border-box;
-  width: var(--rail-w, 140px);
-  padding: 4px 8px 5px;
-  border-radius: 3px 3px 0 0;
+  width: min(var(--rail-label-w, 280px), var(--rail-avail-w, 280px));
+  max-height: 210px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
   color: var(--text-normal);
-  font-size: 11.5px;
-  line-height: 1.45;
+  background: var(--background-primary);
+  font-size: 12px;
+  line-height: 1.55;
   text-align: left;
   white-space: normal;
   word-break: break-word;
+  overflow: hidden;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
   opacity: 0;
   pointer-events: none;
   z-index: 2;
-  transition: opacity 90ms ease-out;
+  transition: opacity 120ms ease-out;
 }
 
-/* 底板单独一层：只留一点点透明（90% 不透明）压住背后的正文，
-   再透就会和正文叠在一起看不清；文字本身保持实色，也不叠文字阴影 */
-.lsr-rail-label::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: var(--background-primary);
-  opacity: 0.9;
+.lsr-rail-label-title {
+  display: block;
+  color: var(--text-normal);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
 }
 
-.lsr-rail-dot:hover .lsr-rail-line,
-.lsr-rail-dot:focus-within .lsr-rail-line,
-.lsr-rail-dot:hover .lsr-rail-label,
-.lsr-rail-dot:focus-within .lsr-rail-label,
+/* 标题下的正文预览：最多五行，超出用省略号 */
+.lsr-rail-label-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+  margin-top: 5px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+/* 卡片只在两种情况下显示：鼠标真 hover，或 JS 按指针/触点算出的 is-near。
+   触屏的 :hover 是粘滞的（手指离开还留着），会和 is-near 一起冒出两个卡片；
+   触屏设备没有真 hover（hover:none），只认 is-near，卡片就唯一了。 */
+@media (hover: hover) {
+  .lsr-rail-dot:hover .lsr-rail-line,
+  .lsr-rail-dot:focus-within .lsr-rail-line,
+  .lsr-rail-dot:hover .lsr-rail-label,
+  .lsr-rail-dot:focus-within .lsr-rail-label {
+    opacity: 1;
+  }
+}
 .lsr-rail-dot.is-near .lsr-rail-line,
 .lsr-rail-dot.is-near .lsr-rail-label {
   opacity: 1;
 }
 
-/* 指针沿滑轨扫过 / 拖动右侧滑块经过时，路过的那个圆点也亮起来 */
-.lsr-rail-dot.is-near .lsr-rail-point {
-  background: var(--text-normal);
-  opacity: 0.95;
+/* 滑块自己路过：横线照常渐长，但标题卡片收起（只有按住拖动时才显示） */
+.lsr-rail.lsr-rail-no-card .lsr-rail-label {
+  opacity: 0;
 }
 
-/* 靠顶部的圆点把标题放到横线下方，避免顶出阅读区；底板翻过来贴住横线下沿 */
+/* 靠顶/靠底的圆点让卡片朝阅读区内展开，避免被上下边缘裁掉 */
 .lsr-rail-dot.label-below .lsr-rail-label {
-  bottom: auto;
-  top: 7px;
-  border-radius: 0 0 3px 3px;
+  top: 8px;
+  transform: none;
+}
+
+.lsr-rail-dot.label-above .lsr-rail-label {
+  top: auto;
+  bottom: 8px;
+  transform: none;
 }
 
 .lsr-article {

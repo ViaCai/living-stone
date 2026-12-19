@@ -53,6 +53,19 @@ const SEL_BAR_GAP = 10;
 /** 选区停止变化多久才浮出工具条：拖选过程中不定位，避免弹窗上下闪 */
 const SEL_BAR_SETTLE_MS = 220;
 
+/** 滑轨感应半径：gogoga outline 只在焦点附近约 60px 内明显渐变，外面全是等长短线 */
+const RAIL_FOCUS_RADIUS = 60;
+/** 高斯衰减宽度：σ≈22.5 时长随距离曲线与 gogoga 一致（d=12→43px、d=24→33px、d=36→22px） */
+const RAIL_FOCUS_SIGMA = 22.5;
+/** 横线平时 12px 一小截，被指针贴近时最长拉到 46px（照 gogoga outline） */
+const RAIL_LINE_BASE = 12;
+const RAIL_LINE_MAX = 46;
+/** 横线粗细随距离渐变：平时 2px，最近时 3px */
+const RAIL_LINE_H_BASE = 2;
+const RAIL_LINE_H_MAX = 3;
+/** 纲目预览最多取标题后这么多字，避免底板盖住半屏正文 */
+const RAIL_EXCERPT_CHARS = 140;
+
 /** 目录面板里的第一篇文档标记（高亮 / 加粗 / 删除线 / 下划线） */
 interface DocNote {
   kind: FormatKind;
@@ -131,6 +144,20 @@ export class ReaderView extends ItemView {
   private railEl: HTMLElement | null = null;
   /** 指针沿滑轨扫过时「路过」的那个圆点：显示它的纲目，离开就收 */
   private railNear: HTMLElement | null = null;
+  /** 圆点在滑轨内的百分比位置，布局时算一次，扫动时按当前滑轨高度换算 */
+  private railDotPositions: { dot: HTMLElement; pct: number }[] = [];
+  /** 指针最近一次落在滑轨上的纵坐标；切书 / 重排后据此重画邻近长度 */
+  private railFocusY: number | null = null;
+  /** 当前焦点横线的命中长度：跟着线长伸缩，线够不到正文右缘时至少伸到正文右缘 */
+  private railFocusWidth = RAIL_LINE_BASE;
+  /** 指针/手指此刻是否停在滑轨带里：滚动时用它决定跟滑块还是跟指针 */
+  private railPointerActive = false;
+  /** 一次触屏手势是否已被滑轨接管：接管后整段都吃掉，不冒泡给 Obsidian 手势（命令面板） */
+  private railTouchActive = false;
+  /** 滑块滚动后延迟收起预览，免得滚一下就消失 */
+  private railScrollFocusTimer = 0;
+  /** 滑块自己路过时只拉长横线、不弹卡片；按住拖动时才弹 */
+  private railNoCard = false;
   /** 底部状态栏：总字数 + 全文进度 + 当前章节进度 */
   private statusEl: HTMLElement | null = null;
   private statusCharsEl: HTMLElement | null = null;
@@ -247,6 +274,8 @@ export class ReaderView extends ItemView {
     this.selTimer = 0;
     window.clearTimeout(this.bibleFocusTimer);
     this.bibleFocusTimer = 0;
+    window.clearTimeout(this.railScrollFocusTimer);
+    this.railScrollFocusTimer = 0;
     this.hideSelBar(true);
     this.hideFmtBar(true);
     this.contentEl.empty();
@@ -1518,6 +1547,8 @@ export class ReaderView extends ItemView {
     // 底部工具条滚动不影响它；贴选区的工具条滚完就脱离了，收掉
     if (!this.isBottomBar()) this.hideSelBar();
     this.hideFmtBar();
+    // 拖右侧滚动条滑块时浏览器不总在页面里派发 mousemove，得按滚动位置把焦点贴到滑块上
+    this.focusRailFromThumb();
     if (this.currentBook) this.scrollMemo.set(this.currentBook.path, el.scrollTop);
     const now = Date.now();
     // 滚动期间最多每 0.8 秒落一次盘，避免高频写 data.json；切书/关标签时还会补一次
@@ -1703,6 +1734,8 @@ export class ReaderView extends ItemView {
     if (!rail) return;
     rail.empty();
     this.railNear = null;
+    this.railDotPositions = [];
+    this.railFocusY = null;
     const toc = this.tocEntries;
     if (!toc.length || !this.plugin.settings.railDots) {
       rail.addClass("lsr-hidden");
@@ -1715,11 +1748,20 @@ export class ReaderView extends ItemView {
         attr: { "aria-label": t.text, role: "button" },
       });
       dot.dataset.id = t.id;
-      // 横线长度随标题字数变化；底板与横线同宽、贴住横线上沿。
-      // 点、线、字分成三层：悬停时只改线/字透明度，圆点这个命中目标尺寸恒定，不会闪。
-      dot.style.setProperty("--rail-w", Math.min(320, Math.max(96, 26 + t.text.length * 14)) + "px");
+      // 横线长度不再由标题字数决定，而是由指针离它的距离决定；线是视觉元素，
+      // 按高斯正常拉长（最长 46px），允许画到文字上方。命中区跟随线长；线还不够长时，
+      // 命中区至少延伸到正文右缘，保证空白间隙也能触发。
+      dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
+      dot.style.setProperty("--rail-hit-w", this.railHitWidth(RAIL_LINE_BASE) + "px");
+      dot.style.setProperty("--rail-h", RAIL_LINE_H_BASE + "px");
+      dot.style.setProperty(
+        "--rail-label-w",
+        Math.min(340, Math.max(220, 120 + t.text.length * 18)) + "px"
+      );
       dot.createSpan({ cls: "lsr-rail-line" });
-      dot.createSpan({ cls: "lsr-rail-label", text: t.text });
+      const label = dot.createSpan({ cls: "lsr-rail-label" });
+      label.createSpan({ cls: "lsr-rail-label-title", text: t.text });
+      label.createSpan({ cls: "lsr-rail-label-excerpt" });
       dot.createSpan({ cls: "lsr-rail-point" });
       dot.addEventListener("click", (ev) => {
         ev.preventDefault();
@@ -1731,25 +1773,52 @@ export class ReaderView extends ItemView {
   }
 
   /**
-   * 指针沿着滑轨上下扫过时，路过哪个圆点就显示哪个圆点的纲目。
+   * 指针 / 手指靠近滑轨时，靠得越近的横线越长，最近的那条显示纲目与正文预览。
    * 滑轨本身 pointer-events:none（不挡右侧滚动条、也不干扰正文选中），
-   * 收不到自己的鼠标事件，所以监听挂在它的父容器上，按纵向距离找最近的那个圆点。
+   * 收不到自己的鼠标事件，所以监听挂在它的父容器上。
    */
   private bindRailTrack() {
     const host = this.railEl?.parentElement;
     if (!host) return;
-    host.addEventListener("mousemove", (ev) => {
-      if (!this.railBandHit(ev.clientX)) {
-        this.setRailNear(null);
-        return;
+    const touch = (ev: Event) => {
+      const point = (ev as TouchEvent).touches?.[0];
+      if (!point) return;
+      // 一旦 touchstart 在带内接管了这段手势，后续 move 即使手指滑出带也继续接管——
+      // 否则中途在带外漏一次、事件冒泡给 Obsidian 就会被识别成命令面板手势。
+      const inBand = this.railTouchActive || this.railBandHit(point.clientX);
+      if (inBand) this.railTouchActive = true;
+      this.railPointerActive = inBand;
+      // 接管期间阻止冒泡，挡 Obsidian 的边缘手势（命令面板）。
+      // 只在真正滑动（touchmove）时 preventDefault 挡正文滚动；touchstart 绝不能拦，
+      // 否则移动端浏览器会把后续 click 一起取消，轻点横线就无法跳转。
+      if (inBand) {
+        if (ev.type === "touchmove" && ev.cancelable) ev.preventDefault();
+        ev.stopPropagation();
       }
-      // 只在真的压在圆点那一小块上（圆点 12px 高，放宽到 ±9px）才算路过；
-      // 否则停在两个圆点之间的空白处，会莫名其妙弹出一条离得最近的纲目
-      this.setRailNear(this.nearestRailDot(ev.clientY, 9));
+      this.updateRailFocus(inBand ? point.clientY : null);
+    };
+    const touchEnd = (ev: Event) => {
+      if (this.railTouchActive) {
+        // 抬手也不拦默认行为：保留浏览器为轻点补发的 click。
+        ev.stopPropagation();
+      }
+      this.railTouchActive = false;
+      this.railPointerActive = false;
+      this.updateRailFocus(null);
+    };
+    host.addEventListener("mousemove", (ev) => {
+      this.railPointerActive = this.railBandHit(ev.clientX);
+      this.updateRailFocus(this.railPointerActive ? ev.clientY : null);
     });
     host.addEventListener("mouseleave", () => {
-      this.setRailNear(null);
+      this.railPointerActive = false;
+      this.updateRailFocus(null);
     });
+    // 触屏沿右缘滑动时跟着手指走；带内滑动要 preventDefault 挡住滚屏，故用非 passive
+    host.addEventListener("touchstart", touch, { passive: false });
+    host.addEventListener("touchmove", touch, { passive: false });
+    host.addEventListener("touchend", touchEnd, { passive: true });
+    host.addEventListener("touchcancel", touchEnd, { passive: true });
     // 圆点能接住指针（pointer-events:auto），但滑轨挂在滚动容器外面：
     // 滚轮落在圆点上时浏览器找不到可滚的祖先，页面就不动了 —— 这里替它滚正文
     this.railEl?.addEventListener(
@@ -1774,41 +1843,185 @@ export class ReaderView extends ItemView {
     );
   }
 
-  /** 指针是否落在贴滑轨的那一小条里（正文区中间移动不触发） */
+  /**
+   * 正文文字显示区的右缘（视口 x）。取 .lsr-body 的内容右边界（border 右缘减去右 padding），
+   * 正文居中或全宽时都能正确算出。取不到（正文还没渲染）时返回 -Infinity。
+   * 注意：横线与命中区都可以画到文字上方，不受这个边界约束。
+   */
+  private railTextRight(): number {
+    const body = this.readerEl?.querySelector<HTMLElement>(".lsr-body");
+    if (!body || !body.isConnected) return -Infinity;
+    const r = body.getBoundingClientRect();
+    if (!r.width) return -Infinity;
+    const pad = Number.parseFloat(window.getComputedStyle(body).paddingRight) || 0;
+    return r.right - pad;
+  }
+
+  /**
+   * 从横线右锚点（rail.right - 2）到正文右缘的距离。线短于这段距离时，
+   * 命中区要至少伸到正文右缘；线更长时则完全跟着线长走，不再钳在文字右缘。
+   */
+  private railTextGap(): number {
+    const rail = this.railEl;
+    if (!rail || !rail.isConnected) return 0;
+    const right = rail.getBoundingClientRect().right - 2;
+    const textRight = this.railTextRight();
+    if (!Number.isFinite(textRight)) return 0;
+    return Math.max(0, right - textRight);
+  }
+
+  /** 命中区长度 = 线长；线还够不到正文右缘时，至少伸到正文右缘。 */
+  private railHitWidth(lineWidth: number): number {
+    return Math.max(lineWidth, this.railTextGap());
+  }
+
+  /**
+   * 指针/手指是否落在贴滑轨的那一小条里（正文区中间移动不触发）。
+   * 左边界跟着当前焦点的命中长度伸缩：线长就宽、线短就窄；线短于正文间隙时
+   * 仍至少伸到正文右缘。右边界放宽到把滚动条滑块带上（滑轨为让位整体左移了 12px）：
+   * 按住滑块拖动时指针落在滚动条上仍算「靠近滑轨」。
+   */
   private railBandHit(x: number) {
     const rail = this.railEl;
     if (!rail || !rail.isConnected) return false;
     const r = rail.getBoundingClientRect();
-    return r.width > 0 && x >= r.left - 26 && x <= r.right + 4;
+    if (!(r.width > 0)) return false;
+    // 判定带左端 = 横线右锚点 - 命中长度，与横线的左端对齐
+    const left = r.right - 2 - this.railFocusWidth;
+    return x >= left && x <= r.right + 16;
   }
 
   /**
-   * 离给定纵坐标最近的圆点：按百分比位置换算，不逐个读 rect，避免滚动时抖动。
-   * 传了 tolerance 时，超出这个纵向距离就当作没点到圆点（空白处不弹纲目）。
-   */  private nearestRailDot(y: number, tolerance = Infinity): HTMLElement | null {
+   * 拖动右侧滚动条滑块时，浏览器常常不向页面派发 mousemove。
+   * 所以滚动时按 scrollTop 反推滑块中心，把邻近效果贴到滑块附近。
+   * 哪怕指针此刻停在滑轨上（正按着滑块）也要跟滑块：拖动途中没有新的
+   * mousemove，听指针的就会把焦点卡在按下滑块那一刻的位置。
+   */
+  private focusRailFromThumb() {
+    const reader = this.readerEl;
+    if (!reader) return;
+    const rect = reader.getBoundingClientRect();
+    const maxScroll = Math.max(0, reader.scrollHeight - reader.clientHeight);
+    // 原生滚动条滑块高度按「视口 / 全文」比例缩放，和浏览器画出来的一致
+    const thumbH = Math.max(24, (rect.height * rect.height) / Math.max(1, reader.scrollHeight));
+    const travel = Math.max(0, rect.height - thumbH);
+    const y = rect.top + thumbH / 2 + (maxScroll > 0 ? reader.scrollTop / maxScroll : 0) * travel;
+    // 指针停在滑轨带上（正按着滑块）才出卡片；单纯路过滑块只拉长横线
+    this.updateRailFocus(y, this.railPointerActive);
+    window.clearTimeout(this.railScrollFocusTimer);
+    this.railScrollFocusTimer = window.setTimeout(() => {
+      if (!this.railPointerActive) this.updateRailFocus(null);
+    }, 600);
+  }
+
+  /** 按离指针的远近重画横线长度：近处拉长变亮，最近的一条弹出纲目预览 */
+  private updateRailFocus(y: number | null, showCard = true) {
     const rail = this.railEl;
-    if (!rail) return null;
-    const rect = rail.getBoundingClientRect();
-    const height = rect.height || rail.clientHeight;
-    let best: HTMLElement | null = null;
-    let bestDist = Infinity;
-    for (const dot of Array.from(rail.querySelectorAll<HTMLElement>(".lsr-rail-dot"))) {
-      const pct = Number.parseFloat(dot.style.top);
-      if (!Number.isFinite(pct)) continue;
-      const dist = Math.abs(rect.top + (pct / 100) * height - y);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = dot;
+    if (!rail) return;
+    this.railNoCard = !showCard;
+    rail.toggleClass("lsr-rail-no-card", this.railNoCard);
+    // 窄窗口里卡片不能按标题字数硬撑宽度：留出横线 + 两侧余量后按可用宽度收窄
+    const hostWidth = rail.parentElement?.clientWidth ?? window.innerWidth;
+    rail.style.setProperty(
+      "--rail-avail-w",
+      Math.max(160, hostWidth - RAIL_LINE_MAX - 24) + "px"
+    );
+    if (y === null || !this.railDotPositions.length) {
+      this.railFocusY = null;
+      this.railFocusWidth = this.railHitWidth(RAIL_LINE_BASE);
+      for (const { dot } of this.railDotPositions) {
+        dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
+        dot.style.setProperty("--rail-hit-w", this.railHitWidth(RAIL_LINE_BASE) + "px");
+        dot.style.setProperty("--rail-h", RAIL_LINE_H_BASE + "px");
+        dot.removeClass("is-prox");
+      }
+      this.setRailNear(null);
+      return;
+    }
+    this.railFocusY = y;
+    const railRect = rail.getBoundingClientRect();
+    const localY = y - railRect.top;
+    const height = railRect.height || rail.clientHeight || 1;
+    let nearest: HTMLElement | null = null;
+    let nearestDist = Infinity;
+    for (const { dot, pct } of this.railDotPositions) {
+      const dist = Math.abs(localY - (pct / 100) * height);
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearest = dot;
+      }
+      if (dist <= RAIL_FOCUS_RADIUS) {
+        // 高斯钟形衰减：焦点附近饱满、离远快速缩回基础长度，和 gogoga outline 一致。
+        // 线性衰减会让十几条横杠一起渐变，拖出一条长长的渐变链，不是那个效果。
+        const factor = Math.exp(-(dist * dist) / (2 * RAIL_FOCUS_SIGMA * RAIL_FOCUS_SIGMA));
+        const width = RAIL_LINE_BASE + (RAIL_LINE_MAX - RAIL_LINE_BASE) * factor;
+        const height = RAIL_LINE_H_BASE + (RAIL_LINE_H_MAX - RAIL_LINE_H_BASE) * factor;
+        // 线长按高斯原样（可到 46px）；命中区与线等长，线够不到正文右缘时才延伸过去
+        dot.style.setProperty("--rail-w", Math.round(width) + "px");
+        dot.style.setProperty("--rail-hit-w", Math.round(this.railHitWidth(width)) + "px");
+        dot.style.setProperty("--rail-h", Math.round(height) + "px");
+        dot.addClass("is-prox");
+      } else {
+        dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
+        dot.style.setProperty("--rail-hit-w", this.railHitWidth(RAIL_LINE_BASE) + "px");
+        dot.style.setProperty("--rail-h", RAIL_LINE_H_BASE + "px");
+        dot.removeClass("is-prox");
       }
     }
-    return bestDist <= tolerance ? best : null;
+    // 判定带宽度跟着最近那条横线的命中长度走：线长带宽、线短带窄
+    this.railFocusWidth = nearest
+      ? Number.parseFloat(nearest.style.getPropertyValue("--rail-hit-w")) || this.railHitWidth(RAIL_LINE_BASE)
+      : this.railHitWidth(RAIL_LINE_BASE);
+    this.setRailNear(nearest);
+  }
+
+  /** 最近圆点下方的正文预览：优先读渲染后的 DOM，读不到再退回清洗后的原文 */
+  private railExcerpt(id: string): string {
+    const parts: string[] = [];
+    const el = this.bodyEl?.querySelector<HTMLElement>(`[data-lsr-toc="${id}"]`);
+    if (el) {
+      let node = el.nextElementSibling;
+      while (node && parts.length < 8) {
+        if (node.hasAttribute("data-lsr-toc")) break;
+        const block = node as HTMLElement;
+        if (!block.classList?.contains("lsr-footnote")) {
+          const txt = (block.textContent ?? "").replace(/\s+/g, " ").trim();
+          if (txt) parts.push(txt);
+        }
+        node = node.nextElementSibling;
+      }
+    }
+    if (!parts.length) {
+      const t = this.tocEntries.find((x) => x.id === id);
+      const lines = this.prepared?.text.split(/\r?\n/) ?? [];
+      if (t) {
+        const next = new Set(this.tocEntries.map((x) => x.line));
+        for (let i = t.line + 1; i < lines.length && parts.length < 8; i++) {
+          if (next.has(i)) break;
+          const raw = lines[i].trim();
+          if (!raw) continue;
+          const clean = raw
+            .replace(/^[#>\s]+/, "")
+            .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+            .replace(/[*_`~]/g, "")
+            .trim();
+          if (clean) parts.push(clean);
+        }
+      }
+    }
+    const joined = parts.join("  ");
+    if (!joined) return "（本节暂无正文）";
+    return joined.length > RAIL_EXCERPT_CHARS ? joined.slice(0, RAIL_EXCERPT_CHARS) + "…" : joined;
   }
 
   private setRailNear(dot: HTMLElement | null) {
     if (dot === this.railNear) return;
     this.railNear?.removeClass("is-near");
     this.railNear = dot;
-    this.railNear?.addClass("is-near");
+    if (!dot) return;
+    dot.addClass("is-near");
+    const excerpt = dot.querySelector<HTMLElement>(".lsr-rail-label-excerpt");
+    if (excerpt) excerpt.setText(this.railExcerpt(dot.dataset.id ?? ""));
   }
 
   /** 圆点百分比 = 标题在正文中的位置 ÷ 可滚动距离；点一下就跳到对应标题 */
@@ -1822,6 +2035,7 @@ export class ReaderView extends ItemView {
     const total = reader.scrollHeight || 1;
     this.railDims = `${reader.scrollHeight}|${reader.clientHeight}`;
     const readerTop = reader.getBoundingClientRect().top;
+    this.railDotPositions = [];
     for (const dot of dots) {
       const id = dot.dataset.id ?? "";
       const el = reader.querySelector<HTMLElement>("#" + id);
@@ -1830,8 +2044,12 @@ export class ReaderView extends ItemView {
       const ratio = maxScroll > 1 ? y / maxScroll : y / total;
       const pct = Math.min(99.4, Math.max(0.6, ratio * 100));
       dot.style.top = pct.toFixed(2) + "%";
-      dot.classList.toggle("label-below", pct < 20);
+      dot.classList.toggle("label-below", pct < 18);
+      dot.classList.toggle("label-above", pct > 82);
+      this.railDotPositions.push({ dot, pct });
     }
+    // 重排后圆点位置变了，指针还停在滑轨上时就按新位置重算邻近长度
+    if (this.railFocusY !== null) this.updateRailFocus(this.railFocusY);
   }
 
   /** 设置页 / 阅读设置浮层切换「滑轨圆点」后立刻生效 */
