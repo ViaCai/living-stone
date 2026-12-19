@@ -7706,9 +7706,10 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     }
     rail.removeClass("lsr-hidden");
     for (const t of toc) {
+      const titleId = "lsr-rail-label-" + t.id;
       const dot = rail.createDiv({
         cls: "lsr-rail-dot" + (t.kind === "volume" ? " is-vol" : ""),
-        attr: { "aria-label": t.text, role: "button" }
+        attr: { role: "button", "aria-labelledby": titleId }
       });
       dot.dataset.id = t.id;
       dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
@@ -7720,7 +7721,11 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       );
       dot.createSpan({ cls: "lsr-rail-line" });
       const label = dot.createSpan({ cls: "lsr-rail-label" });
-      label.createSpan({ cls: "lsr-rail-label-title", text: t.text });
+      label.createSpan({
+        cls: "lsr-rail-label-title",
+        text: t.text,
+        attr: { id: titleId }
+      });
       label.createSpan({ cls: "lsr-rail-label-excerpt" });
       dot.createSpan({ cls: "lsr-rail-point" });
       dot.addEventListener("click", (ev) => {

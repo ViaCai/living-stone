@@ -4680,7 +4680,15 @@ async function testReadingFeatures() {
   view.renderRail();
   const dots = Array.from(view.contentEl.querySelectorAll(".lsr-rail-dot")) as any[];
   check("圆点数量与目录标题一一对应", dots.length === tocItems.length && dots.length === 2, `${dots.length}/${tocItems.length}`);
-  check("圆点带标题标签", dots[1]?.getAttribute("aria-label") === tocItems[1]?.textContent);
+  const railTitleId = dots[1]?.getAttribute("aria-labelledby") || "";
+  check(
+    "横线只显示纲目卡片，不再由 aria-label 弹出额外黑色标题气泡",
+    !dots[1]?.hasAttribute("aria-label") &&
+      !dots[1]?.hasAttribute("title") &&
+      !!railTitleId &&
+      view.contentEl.querySelector(`#${railTitleId}`)?.textContent === tocItems[1]?.textContent,
+    `aria-labelledby=${railTitleId} / aria-label=${dots[1]?.getAttribute("aria-label")}`
+  );
   check(
     "悬停标签的标题就是纲目文字，正文预览单独一层",
     dots[1]?.querySelector(".lsr-rail-label-title")?.textContent === tocItems[1]?.textContent &&

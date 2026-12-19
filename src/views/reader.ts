@@ -1743,9 +1743,13 @@ export class ReaderView extends ItemView {
     }
     rail.removeClass("lsr-hidden");
     for (const t of toc) {
+      // 不写 aria-label / title：Obsidian 会把它变成额外的黑色标题气泡，
+      // 和纲目卡片叠成两个提示。用 aria-labelledby 指向卡片里的标题，
+      // 保留无障碍名称但不再弹原生 tooltip。
+      const titleId = "lsr-rail-label-" + t.id;
       const dot = rail.createDiv({
         cls: "lsr-rail-dot" + (t.kind === "volume" ? " is-vol" : ""),
-        attr: { "aria-label": t.text, role: "button" },
+        attr: { role: "button", "aria-labelledby": titleId },
       });
       dot.dataset.id = t.id;
       // 横线长度不再由标题字数决定，而是由指针离它的距离决定；线是视觉元素，
@@ -1760,7 +1764,11 @@ export class ReaderView extends ItemView {
       );
       dot.createSpan({ cls: "lsr-rail-line" });
       const label = dot.createSpan({ cls: "lsr-rail-label" });
-      label.createSpan({ cls: "lsr-rail-label-title", text: t.text });
+      label.createSpan({
+        cls: "lsr-rail-label-title",
+        text: t.text,
+        attr: { id: titleId },
+      });
       label.createSpan({ cls: "lsr-rail-label-excerpt" });
       dot.createSpan({ cls: "lsr-rail-point" });
       dot.addEventListener("click", (ev) => {
