@@ -3672,6 +3672,56 @@ function testToolbarCss() {
     ruleOf(".lsr-rail.lsr-rail-no-card .lsr-rail-label").includes("opacity: 0;"),
     brief(ruleOf(".lsr-rail.lsr-rail-no-card .lsr-rail-label"))
   );
+  check(
+    "横条卡片字号跟随大纲字号设置",
+    railLabel.includes("font-size: var(--ls-outline-font") &&
+      ruleOf(".lsr-rail-label-title").includes("var(--ls-outline-font") &&
+      ruleOf(".lsr-rail-label-excerpt").includes("var(--ls-outline-font"),
+    brief(railLabel)
+  );
+  const exactRule = (sel: string) => {
+    const at = css.indexOf("\n" + sel + " {");
+    if (at < 0) return "";
+    const open = css.indexOf("{", at);
+    return css.slice(open, css.indexOf("}", open) + 1);
+  };
+  check(
+    "全局大纲面板贴阅读区右缘（top/right/bottom 读 CSS 变量），字号与卡片同一变量",
+    ruleOf(".lsr-outline").includes("position: fixed;") &&
+      ruleOf(".lsr-outline").includes("top: var(--ls-outline-top") &&
+      ruleOf(".lsr-outline").includes("right: var(--ls-outline-right") &&
+      ruleOf(".lsr-outline").includes("bottom: var(--ls-outline-bottom") &&
+      ruleOf(".lsr-outline").includes("font-size: var(--ls-outline-font") &&
+      exactRule(".lsr-outline-title").includes("var(--ls-outline-font"),
+    brief(ruleOf(".lsr-outline"))
+  );
+  check(
+    "大纲设置按钮用双类名，避免被 Obsidian 默认按钮样式压过",
+    css.includes(".lsr-outline-gear.lsr-outline-gear"),
+    ""
+  );
+  check(
+    "大纲标题默认显示全文，关掉开关才单行省略",
+    exactRule(".lsr-outline-title").includes("white-space: normal;") &&
+      exactRule(".lsr-outline.lsr-outline-clamp-title .lsr-outline-title").includes(
+        "text-overflow: ellipsis;"
+      ),
+    brief(exactRule(".lsr-outline.lsr-outline-clamp-title .lsr-outline-title"))
+  );
+  check(
+    "大纲标题间有分割线，关掉开关后面板加类去掉横线",
+    exactRule(".lsr-outline-row").includes("border-bottom: 1px solid var(--background-modifier-border);") &&
+      exactRule(".lsr-outline.lsr-outline-no-divider .lsr-outline-row").includes("border-bottom: 0;"),
+    brief(exactRule(".lsr-outline.lsr-outline-no-divider .lsr-outline-row"))
+  );
+  check(
+    "大纲设置浮层复用阅读设置 .lsr-pop 样式（贴齿轮下方，不再沉底）",
+    exactRule(".lsr-outline-settings").includes("position: absolute;") &&
+      exactRule(".lsr-outline-settings").includes("top: 40px;") &&
+      css.includes(".lsr-pop-toggle.is-on") &&
+      css.includes(".lsr-pop-reset"),
+    brief(exactRule(".lsr-outline-settings"))
+  );
 }
 
 // ============================================================ 2. 检索分页与排序
@@ -4566,6 +4616,18 @@ async function testReadingFeatures() {
     toggleRailDots() {
       this.settings.railDots = !this.settings.railDots;
     },
+    bumpOutlineFontSize(delta: number) {
+      this.settings.outlineFontSize = Math.min(20, Math.max(10, this.settings.outlineFontSize + delta));
+    },
+    toggleOutlineKeepOpen() {
+      this.settings.outlineKeepOpen = !this.settings.outlineKeepOpen;
+    },
+    toggleOutlineFullTitle() {
+      this.settings.outlineFullTitle = !this.settings.outlineFullTitle;
+    },
+    toggleOutlineDivider() {
+      this.settings.outlineDivider = !this.settings.outlineDivider;
+    },
     toggleStatusField(field: string) {
       this.settings[field] = !this.settings[field];
     },
@@ -4840,29 +4902,85 @@ async function testReadingFeatures() {
     touchEnd.wasStopped() === true
   );
 
-  // 移动端轻点横线必须能跳转：touchstart/touchend 不能 cancel 默认行为，
-  // 否则浏览器不会为 tap 补发 click，dot 上的 click 监听就永远收不到。
+  // 触屏以抬手落点决定是否跳转：touchstart/touchend 不 cancel 默认行为，
+  // 但跳转已在 touchend 里按抬手坐标完成，浏览器补发的 click 必须挡掉。
   const tapPoint: any = dots[1].querySelector(".lsr-rail-point");
+  const scrollTos: number[] = [];
+  const origScrollTo = reader.scrollTo;
+  reader.scrollTo = (opts: any) => scrollTos.push(Number(opts?.top ?? 0));
   const tapStart = touchAt("touchstart", 578, 495, tapPoint);
   const tapEnd = touchAt("touchend", 578, 495, tapPoint);
   check(
-    "轻点横线不拦 touchstart/touchend，浏览器才能补发 click",
+    "轻点横线不拦 touchstart/touchend",
     tapStart.defaultPrevented === false &&
       tapEnd.defaultPrevented === false &&
       tapEnd.wasStopped() === true
   );
-  const scrollTos: number[] = [];
-  const origScrollTo = reader.scrollTo;
-  reader.scrollTo = (opts: any) => scrollTos.push(Number(opts?.top ?? 0));
-  dots[1].click();
   check(
-    "移动端轻点横线跳转到对应标题",
+    "移动端轻点横线在抬手时跳转到对应标题",
     view.activeTocId === ids[1] && scrollTos.length === 1 && scrollTos[0] > 0,
     `active=${view.activeTocId} / scrollTo=${scrollTos.join(",")}`
   );
-  reader.scrollTo = origScrollTo;
+  dots[1].click();
+  check("补发的 click 不再跳第二次", scrollTos.length === 1, `scrollTo=${scrollTos.join(",")}`);
   view.activeTocId = ids[0];
   view.renderTocActive();
+
+  // 滑动后抬手：落点仍在横条上（x=545，横线左端约 541）→ 跳到那条标题
+  scrollTos.length = 0;
+  touchAt("touchstart", 578, 495, tapPoint);
+  touchAt("touchmove", 545, 495, railMain);
+  const swipeEndOn = touchAt("touchend", 545, 495, railMain);
+  check(
+    "滑动后手指在横条上离开，跳到对应标题",
+    view.activeTocId === ids[1] &&
+      scrollTos.length === 1 &&
+      swipeEndOn.wasStopped() === true,
+    `active=${view.activeTocId} / scrollTo=${scrollTos.join(",")}`
+  );
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+
+  // 滑动后抬手：落点在横条外（x=530，横线左端约 541）→ 不跳
+  scrollTos.length = 0;
+  touchAt("touchstart", 578, 495, tapPoint);
+  touchAt("touchmove", 545, 495, railMain);
+  const swipeEndOff = touchAt("touchend", 530, 495, railMain);
+  check(
+    "滑动后手指在横条外离开，不跳转",
+    view.activeTocId === ids[0] &&
+      scrollTos.length === 0 &&
+      swipeEndOff.wasStopped() === true,
+    `active=${view.activeTocId} / scrollTo=${scrollTos.join(",")}`
+  );
+
+  // 抬手点落在两条横线之间的空白、但仍在拉长横条形成的钟形曲线内：跳到卡片显示的标题
+  scrollTos.length = 0;
+  touchAt("touchstart", 578, 495, tapPoint);
+  touchAt("touchmove", 578, 486, railMain);
+  const curveEndIn = touchAt("touchend", 560, 486, railMain);
+  check(
+    "抬手落在横线间但曲线范围内，跳到所显示的标题",
+    view.activeTocId === ids[1] &&
+      scrollTos.length === 1 &&
+      curveEndIn.wasStopped() === true,
+    `active=${view.activeTocId} / scrollTo=${scrollTos.join(",")}`
+  );
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+  // 同一个焦点高度，抬手落到远离焦点的窄处（曲线外）就不跳
+  scrollTos.length = 0;
+  touchAt("touchstart", 578, 495, tapPoint);
+  touchAt("touchmove", 578, 486, railMain);
+  const curveEndOut = touchAt("touchend", 560, 540, railMain);
+  check(
+    "抬手落在曲线外的窄处不跳转",
+    view.activeTocId === ids[0] &&
+      scrollTos.length === 0 &&
+      curveEndOut.wasStopped() === true,
+    `active=${view.activeTocId} / scrollTo=${scrollTos.join(",")}`
+  );
+  reader.scrollTo = origScrollTo;
 
   // 滑块路过（指针不在滑轨上）：只拉长横线，不弹标题卡片
   moveTo(200, 500);
@@ -4972,6 +5090,31 @@ async function testReadingFeatures() {
   check("点圆点跳转到对应标题", dots[1].classList.contains("is-active"));
   check("圆点与目录高亮同步", tocItems[1].classList.contains("is-active"));
 
+  // 指针/手指压在横线上时发生滚动（滚轮或滑块）：保留指针/手指触发的卡片，
+  // 不让滑块焦点把 is-near 挪走，否则 hover 卡片 + 滑块卡片会同时出现两张。
+  moveTo(578, 495);
+  reader.scrollTop = 0;
+  reader.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+  check(
+    "指针压在横线上滚动时保留指针卡片，不给滑块叠第二张",
+    dots[1].classList.contains("is-near") &&
+      !dots[0].classList.contains("is-near") &&
+      !railTrack.classList.contains("lsr-rail-no-card"),
+    dots.map((d: any) => d.className).join(" | ")
+  );
+  touchAt("touchstart", 578, 495, railMain);
+  reader.scrollTop = 0;
+  reader.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+  check(
+    "触屏按在横线上滚动时保留手指卡片，不给滑块叠第二张",
+    dots[1].classList.contains("is-near") && !dots[0].classList.contains("is-near"),
+    dots.map((d: any) => d.className).join(" | ")
+  );
+  touchAt("touchcancel", 578, 495, railMain);
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+  moveTo(200, 500);
+
   // 目录面板收起不应影响圆点；只有「滑轨圆点」开关才控制它
   const tocBtn = (Array.from(view.contentEl.querySelectorAll(".lsr-btn")) as any[]).find(
     (b: any) => b.getAttribute("aria-label") === "收起目录"
@@ -5005,6 +5148,338 @@ async function testReadingFeatures() {
   check("阅读设置里关圆点生效", plugin.settings.railDots === false);
   railToggle.click();
   check("阅读设置里开圆点生效", plugin.settings.railDots === true);
+
+  // ------------------------------------------------------------ 全局大纲面板
+  const outlineEl = () => document.body.querySelector(".lsr-outline") as any;
+  const mouseAt = (type: string, x: number, y: number, target: any = railMain, button = 0) => {
+    const ev: any = new (window as any).MouseEvent(type, {
+      clientX: x,
+      clientY: y,
+      button,
+      buttons: button === 0 ? 1 : button === 2 ? 2 : 0,
+      bubbles: true,
+      cancelable: true,
+    });
+    target.dispatchEvent(ev);
+    return ev;
+  };
+  const hold = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+
+  // 按住右侧滑动条滑块：卡片按滑块当前位置显示（鼠标 / 触屏），拖动时跟着滑块走，松开收起
+  // 注意前面 applyRailSetting() 已重绘滑轨，这里用实时查询到的新节点
+  const liveDots = () => Array.from(view.contentEl.querySelectorAll(".lsr-rail-dot")) as any[];
+  const cardDot = () => liveDots().find((d: any) => d.classList.contains("is-near"));
+  const scrollBy = (top: number) => {
+    reader.scrollTop = top;
+    reader.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+  };
+  reader.scrollTop = 0;
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+  moveTo(200, 500);
+  // 当前视口还在第一节里（下一节标题离滑块更近、但尚未到视口顶部）：
+  // 按住滑块时卡片必须仍显示第一节，不能提前报成下一节
+  const labelTitle = (d: any) => d?.querySelector(".lsr-rail-label-title")?.textContent;
+  const labelExcerpt = (d: any) => d?.querySelector(".lsr-rail-label-excerpt")?.textContent || "";
+  scrollBy(1000);
+  mouseAt("mousedown", 592, 700);
+  check(
+    "按住滑块时卡片显示当前章节，不提前跳到下一节标题",
+    cardDot() === liveDots()[1] &&
+      labelTitle(cardDot()) === tocItems[0]?.textContent &&
+      labelExcerpt(cardDot()).includes("正文甲"),
+    `dot=${liveDots().indexOf(cardDot())} title=${labelTitle(cardDot())} excerpt=${labelExcerpt(cardDot())}`
+  );
+  mouseAt("mouseup", 592, 700);
+  check(
+    "松开滑块后标签恢复那条横线自己的标题",
+    labelTitle(liveDots()[1]) === tocItems[1]?.textContent,
+    labelTitle(liveDots()[1])
+  );
+  scrollBy(1500);
+  mouseAt("mousedown", 592, 700);
+  check(
+    "鼠标按住滑块立刻显示滑块对应的标题卡片",
+    cardDot() === liveDots()[1] && !railTrack.classList.contains("lsr-rail-no-card"),
+    `near=${liveDots().indexOf(cardDot())} noCard=${railTrack.classList.contains("lsr-rail-no-card")}`
+  );
+  scrollBy(0);
+  check(
+    "鼠标拖动滑块时卡片跟着滑块换到对应标题",
+    cardDot() === liveDots()[0] && !railTrack.classList.contains("lsr-rail-no-card"),
+    `near=${liveDots().indexOf(cardDot())}`
+  );
+  mouseAt("mouseup", 592, 700);
+  check(
+    "松开滑块后收起滑块卡片",
+    !cardDot() && !railTrack.classList.contains("lsr-rail-no-card") && railW(liveDots()[1]) === 12,
+    `near=${liveDots().indexOf(cardDot())} w=${railW(liveDots()[1])}`
+  );
+
+  reader.scrollTop = 1500;
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+  touchAt("touchstart", 592, 700, railMain);
+  check(
+    "触屏按住滑块立刻显示滑块对应的标题卡片",
+    cardDot() === liveDots()[1] && !railTrack.classList.contains("lsr-rail-no-card"),
+    `near=${liveDots().indexOf(cardDot())} noCard=${railTrack.classList.contains("lsr-rail-no-card")}`
+  );
+  touchAt("touchmove", 592, 700, railMain);
+  scrollBy(0);
+  check(
+    "触屏拖动滑块时卡片跟着滑块换到对应标题",
+    cardDot() === liveDots()[0] && !railTrack.classList.contains("lsr-rail-no-card"),
+    `near=${liveDots().indexOf(cardDot())}`
+  );
+  touchAt("touchend", 592, 700, railMain);
+  check(
+    "触屏松开滑块后收起卡片且不误跳标题",
+    !cardDot() && view.activeTocId === ids[0],
+    `near=${liveDots().indexOf(cardDot())} active=${view.activeTocId}`
+  );
+  moveTo(200, 500);
+  reader.scrollTop = 0;
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+
+  // 鼠标长按横条（dot[1] 在 y=500）弹面板，滑动不弹
+  mouseAt("mousedown", 578, 500);
+  await hold(480);
+  check("鼠标长按横条区弹出全局大纲", !!outlineEl(), outlineEl()?.className);
+  check(
+    "大纲面板贴阅读区右缘：位置读 CSS 变量（有布局回退值）",
+    !!outlineEl()?.style.getPropertyValue("--ls-outline-right") &&
+      !!outlineEl()?.style.getPropertyValue("--ls-outline-top") &&
+      !!outlineEl()?.style.getPropertyValue("--ls-outline-bottom"),
+    `right=${outlineEl()?.style.getPropertyValue("--ls-outline-right")} top=${
+      outlineEl()?.style.getPropertyValue("--ls-outline-top")
+    }`
+  );
+  mouseAt("mouseup", 578, 500);
+  check(
+    "大纲面板有搜索框、设置齿轮与层级纲目",
+    !!outlineEl()?.querySelector(".lsr-outline-search") &&
+      !!outlineEl()?.querySelector(".lsr-outline-gear") &&
+      outlineEl()?.querySelectorAll(".lsr-outline-row").length === tocItems.length,
+    `rows=${outlineEl()?.querySelectorAll(".lsr-outline-row").length}`
+  );
+  check(
+    "大纲每条只显示标题（无正文预览，与 gogoga 一致）",
+    (outlineEl()?.querySelector(".lsr-outline-title")?.textContent || "") === tocItems[0]?.textContent &&
+      !outlineEl()?.querySelector(".lsr-outline-excerpt"),
+    outlineEl()?.querySelector(".lsr-outline-row")?.textContent
+  );
+  // 点标题跳转，默认收起面板
+  const outlineScrolls: number[] = [];
+  const origScrollTo2 = reader.scrollTo;
+  reader.scrollTo = (opts: any) => outlineScrolls.push(Number(opts?.top ?? 0));
+  (outlineEl().querySelectorAll(".lsr-outline-main")[1] as any).click();
+  check(
+    "点全局大纲标题跳转到对应位置并默认收起面板",
+    view.activeTocId === ids[1] && outlineScrolls.length === 1 && !outlineEl(),
+    `active=${view.activeTocId} / scrollTo=${outlineScrolls.join(",")}`
+  );
+  reader.scrollTo = origScrollTo2;
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+
+  // 滑动超过容差取消长按；抬手早于门槛也不弹
+  mouseAt("mousedown", 578, 500);
+  mouseAt("mousemove", 578, 520, railMain);
+  await hold(480);
+  check("长按中滑动超过容差不弹大纲", !outlineEl());
+  mouseAt("mouseup", 578, 520);
+  mouseAt("mousedown", 578, 500);
+  await hold(120);
+  mouseAt("mouseup", 578, 500);
+  await hold(380);
+  check("按得太短抬手不弹大纲", !outlineEl());
+
+  // 滑轨空白处（行间）长按不弹：只认横线命中区，不认整条滑轨
+  mouseAt("mousedown", 578, 300);
+  await hold(480);
+  check("长按滑轨空白处（非横线）不弹全局大纲", !outlineEl());
+  mouseAt("mouseup", 578, 300);
+
+  // 滚动条滑块在滑轨右缘之外（x=592 > 滑轨右缘 588）：长按滑块不弹
+  mouseAt("mousedown", 592, 500);
+  await hold(480);
+  check("长按滚动条滑块不弹全局大纲", !outlineEl());
+  mouseAt("mouseup", 592, 500);
+
+  // 按住横线后页面发生滚动（拖滑块 / 滚轮）：取消长按不弹
+  mouseAt("mousedown", 578, 500);
+  reader.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+  await hold(480);
+  check("按住横线后滚动（拖滑块）取消长按不弹全局大纲", !outlineEl());
+  mouseAt("mouseup", 578, 500);
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+
+  // 右键长按横线不弹
+  mouseAt("mousedown", 578, 500, railMain, 2);
+  await hold(480);
+  check("右键长按横线不弹全局大纲", !outlineEl());
+  mouseAt("mouseup", 578, 500);
+
+  // 触屏长按同样弹面板，抬手时不跳标题
+  scrollTos.length = 0;
+  reader.scrollTo = (opts: any) => scrollTos.push(Number(opts?.top ?? 0));
+  touchAt("touchstart", 578, 500, railMain);
+  await hold(480);
+  check("触屏长按横条区弹出全局大纲", !!outlineEl());
+  touchAt("touchend", 578, 500, railMain);
+  check(
+    "长按抬手不跳标题（长按只用来弹面板）",
+    scrollTos.length === 0 && !!outlineEl(),
+    `scrollTo=${scrollTos.join(",")}`
+  );
+  reader.scrollTo = origScrollTo;
+
+  // 点面板外关闭
+  activeDocument.dispatchEvent(new (window as any).MouseEvent("pointerdown", { bubbles: true }));
+  check("点面板外关闭全局大纲", !outlineEl());
+
+  // 触屏长按滑轨空白处 / 滚动条滑块同样不弹
+  touchAt("touchstart", 578, 300, railMain);
+  await hold(480);
+  check("触屏长按滑轨空白处不弹全局大纲", !outlineEl());
+  touchAt("touchend", 578, 300, railMain);
+  touchAt("touchstart", 592, 500, railMain);
+  await hold(480);
+  check("触屏长按滚动条滑块不弹全局大纲", !outlineEl());
+  touchAt("touchend", 592, 500, railMain);
+  view.openGlobalOutline();
+  await hold(0);
+  check("直接打开大纲用于设置测试", !!outlineEl());
+  // 搜索按标题筛，折叠箭头收起下级（当前两个标题同为一级，用 id 直接验证折叠集合）
+  const search: any = outlineEl().querySelector(".lsr-outline-search");
+  search.value = String(tocItems[1].textContent).slice(0, 3);
+  search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  check(
+    "大纲搜索框按标题过滤",
+    outlineEl().querySelectorAll(".lsr-outline-row").length === 1 &&
+      outlineEl().querySelector(".lsr-outline-title").textContent === tocItems[1].textContent,
+    outlineEl().querySelector(".lsr-outline-list").textContent
+  );
+  search.value = "";
+  search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  activeDocument.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  check("Esc 关闭全局大纲", !outlineEl());
+
+  // 设置按钮：与阅读设置同款 .lsr-pop 浮层，字号 −/+/↺，开/关按钮
+  view.openGlobalOutline();
+  const gear: any = outlineEl().querySelector(".lsr-outline-gear");
+  gear.click();
+  const settings: any = outlineEl().querySelector(".lsr-outline-settings");
+  check(
+    "设置浮层复用阅读设置 .lsr-pop：字号行 + 三个开关（显示完整标题无说明、保持纲目打开、显示分割线）",
+    !!settings &&
+      settings.classList.contains("lsr-pop") &&
+      settings.textContent.includes("字号") &&
+      settings.textContent.includes("显示完整标题") &&
+      settings.textContent.includes("保持纲目打开") &&
+      settings.textContent.includes("显示分割线") &&
+      !settings.textContent.includes("太长的标题换行") &&
+      !settings.textContent.includes("点击标题后保持大纲打开") &&
+      settings.querySelectorAll(".lsr-pop-row").length === 4 &&
+      settings.querySelector(".lsr-pop-reset"),
+    settings?.textContent
+  );
+  const beforeFont = plugin.settings.outlineFontSize;
+  const stepBtns: any[] = Array.from(settings.querySelectorAll(".lsr-pop-btn:not(.lsr-pop-reset)"));
+  check("字号行有 − + ↺ 三个按钮", stepBtns.length === 2 && !!settings.querySelector(".lsr-pop-reset"));
+  stepBtns[1].click();
+  check(
+    "字号 + 同时作用于大纲与横条卡片",
+    plugin.settings.outlineFontSize === beforeFont + 1 &&
+      view.contentEl.style.getPropertyValue("--ls-outline-font") === plugin.settings.outlineFontSize + "px" &&
+      outlineEl().style.getPropertyValue("--ls-outline-font") === plugin.settings.outlineFontSize + "px",
+    `before=${beforeFont} / after=${plugin.settings.outlineFontSize}`
+  );
+  (settings.querySelector(".lsr-pop-reset") as any).click();
+  check("字号 ↺ 恢复默认 12 px", plugin.settings.outlineFontSize === DEFAULT_SETTINGS.outlineFontSize);
+
+  const switches: any[] = Array.from(settings.querySelectorAll(".lsr-pop-toggle"));
+  check(
+    "三个开关用阅读设置同款开/关按钮",
+    switches.length === 3 && switches.every((s) => /^(开|关)$/.test(s.textContent)),
+    switches.map((s) => s.textContent).join(" | ")
+  );
+  const fullToggle = switches[0];
+  check(
+    "「显示完整标题」默认开，面板不加省略类",
+    plugin.settings.outlineFullTitle === true &&
+      fullToggle.classList.contains("is-on") &&
+      fullToggle.textContent === "开" &&
+      !outlineEl().classList.contains("lsr-outline-clamp-title")
+  );
+  fullToggle.click();
+  check(
+    "关掉「显示完整标题」后标题单行省略、开关状态同步",
+    plugin.settings.outlineFullTitle === false &&
+      outlineEl().classList.contains("lsr-outline-clamp-title") &&
+      !fullToggle.classList.contains("is-on") &&
+      fullToggle.textContent === "关"
+  );
+  fullToggle.click();
+  check("再次打开「显示完整标题」恢复全文", plugin.settings.outlineFullTitle === true && !outlineEl().classList.contains("lsr-outline-clamp-title"));
+
+  const keepToggle = switches[1];
+  keepToggle.click();
+  check(
+    "设置里可开关「保持纲目打开」",
+    plugin.settings.outlineKeepOpen === true &&
+      keepToggle.classList.contains("is-on") &&
+      keepToggle.textContent === "开"
+  );
+
+  const dividerToggle = switches[2];
+  check(
+    "「显示分割线」默认开，面板不加无分割线类",
+    plugin.settings.outlineDivider === true &&
+      dividerToggle.classList.contains("is-on") &&
+      dividerToggle.textContent === "开" &&
+      !outlineEl().classList.contains("lsr-outline-no-divider")
+  );
+  dividerToggle.click();
+  check(
+    "关掉「显示分割线」后行间横线消失、开关状态同步",
+    plugin.settings.outlineDivider === false &&
+      outlineEl().classList.contains("lsr-outline-no-divider") &&
+      !dividerToggle.classList.contains("is-on") &&
+      dividerToggle.textContent === "关"
+  );
+  dividerToggle.click();
+  check(
+    "再次打开「显示分割线」恢复横线",
+    plugin.settings.outlineDivider === true && !outlineEl().classList.contains("lsr-outline-no-divider")
+  );
+
+  // 点设置弹窗以外（面板内）：只收设置弹窗，大纲保持打开
+  await hold(0);
+  check("设置弹窗仍开着供外部点击测试", !!outlineEl().querySelector(".lsr-outline-settings"));
+  const listEl: any = outlineEl().querySelector(".lsr-outline-list");
+  listEl.dispatchEvent(new (window as any).MouseEvent("pointerdown", { bubbles: true }));
+  check(
+    "点设置弹窗以外只收设置弹窗，大纲保持打开",
+    !outlineEl().querySelector(".lsr-outline-settings") && !!outlineEl()
+  );
+
+  outlineScrolls.length = 0;
+  reader.scrollTo = (opts: any) => outlineScrolls.push(Number(opts?.top ?? 0));
+  (outlineEl().querySelectorAll(".lsr-outline-main")[1] as any).click();
+  check(
+    "保持打开时点标题仍跳转，但面板不收起",
+    outlineScrolls.length === 1 && !!outlineEl(),
+    `scrollTo=${outlineScrolls.join(",")}`
+  );
+  reader.scrollTo = origScrollTo2;
+  plugin.settings.outlineKeepOpen = false;
+  plugin.settings.outlineFontSize = beforeFont;
+  view.closeGlobalOutline();
+  check("关闭后大纲浮层移除", !outlineEl());
 
   const statusToggles = [
     ["状态栏·字数", "statusChars", ".lsr-status-chars"],

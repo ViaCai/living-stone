@@ -1602,7 +1602,7 @@ export class LibrarySidebarView extends ItemView {
     }
     const start = Math.max(0, Math.floor(tree.scrollTop / ROW_H) - OVERSCAN);
     const end = Math.min(total, start + Math.ceil((tree.clientHeight || 520) / ROW_H) + OVERSCAN * 2);
-    const frag = document.createDocumentFragment();
+    const frag = createFragment();
     for (let i = start; i < end; i++) frag.appendChild(this.createFlatRow(this.flatRows[i], i));
     win.replaceChildren(frag);
     // 刚定位过的行：窗口重画后按行号把高亮贴回去
@@ -1611,8 +1611,7 @@ export class LibrarySidebarView extends ItemView {
   }
 
   private createFlatRow(row: FlatRow, index: number): HTMLElement {
-    const el = document.createElement("div");
-    el.className = "lsb-vrow";
+    const el = createDiv({ cls: "lsb-vrow" });
     el.style.top = index * ROW_H + "px";
     el.setAttr("data-row-index", String(index));
     this.rowData.set(el, row);

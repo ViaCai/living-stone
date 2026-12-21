@@ -1531,7 +1531,7 @@
   border-radius: 10px;
   color: var(--text-normal);
   background: var(--background-primary);
-  font-size: 12px;
+  font-size: var(--ls-outline-font, 12px);
   line-height: 1.55;
   text-align: left;
   white-space: normal;
@@ -1547,7 +1547,7 @@
 .lsr-rail-label-title {
   display: block;
   color: var(--text-normal);
-  font-size: 12.5px;
+  font-size: calc(var(--ls-outline-font, 12px) + 0.5px);
   font-weight: 600;
   line-height: 1.5;
 }
@@ -1560,7 +1560,7 @@
   overflow: hidden;
   margin-top: 5px;
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: calc(var(--ls-outline-font, 12px) - 0.5px);
   line-height: 1.6;
 }
 
@@ -1595,6 +1595,148 @@
   top: auto;
   bottom: 8px;
   transform: none;
+}
+
+/* ---------------------------------------------------------------- 全局大纲
+   长按横条区弹出：照 gogoga outline 贴在阅读区右缘（不是视口最右，避免压住
+   Obsidian 右侧边栏），上下也对齐阅读区。top/right/bottom 由 JS 按阅读区矩形
+   换算成 CSS 变量，取不到布局时退回 8px 贴视口。挂在 body 上（不在阅读区
+   overflow 里），点面板外或 Esc 关闭。字号统一读 --ls-outline-font，与横条卡片同步。 */
+.lsr-outline {
+  position: fixed;
+  top: var(--ls-outline-top, 8px);
+  right: var(--ls-outline-right, 8px);
+  bottom: var(--ls-outline-bottom, 8px);
+  z-index: 400;
+  box-sizing: border-box;
+  width: min(240px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3);
+  font-size: var(--ls-outline-font, 12px);
+  line-height: 1.5;
+}
+
+.lsr-outline-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.lsr-outline-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+/* 齿轮是符号按钮：双类名压过 Obsidian 的 button:not(.clickable-icon) */
+.lsr-outline-gear.lsr-outline-gear {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0.85;
+}
+.lsr-outline-gear.lsr-outline-gear:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+  opacity: 1;
+}
+
+.lsr-outline-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 4px 10px;
+}
+
+.lsr-outline-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 3px 6px 3px 8px;
+  border-radius: 5px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  cursor: pointer;
+}
+/* 「显示分割线」关掉时面板加 lsr-outline-no-divider，行间横线消失 */
+.lsr-outline.lsr-outline-no-divider .lsr-outline-row {
+  border-bottom: 0;
+}
+.lsr-outline-row:last-child {
+  border-bottom: 0;
+}
+.lsr-outline-row:hover {
+  background: var(--background-modifier-hover);
+}
+.lsr-outline-row.is-active {
+  background: var(--background-modifier-hover);
+}
+.lsr-outline-row.is-active .lsr-outline-title {
+  color: var(--text-accent);
+  font-weight: 600;
+}
+
+.lsr-outline-twisty {
+  flex: 0 0 12px;
+  color: var(--text-muted);
+  font-size: 0.9em;
+  line-height: 1.6;
+  text-align: center;
+  user-select: none;
+}
+.lsr-outline-twisty.is-empty {
+  visibility: hidden;
+}
+
+.lsr-outline-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 全局大纲只显示标题：默认（显示完整标题开）换行显示全文；
+   关掉时加 lsr-outline-clamp-title 类，夹成单行省略 */
+.lsr-outline-title {
+  color: var(--text-normal);
+  font-size: var(--ls-outline-font, 12px);
+  line-height: 1.5;
+  overflow: visible;
+  white-space: normal;
+  word-break: break-word;
+}
+.lsr-outline.lsr-outline-clamp-title .lsr-outline-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsr-outline-empty {
+  padding: 14px 8px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* 设置浮层：与阅读设置同一套 .lsr-pop 样式，贴齿轮下方、浮在纲目列表上方。
+   行内元素（.lsr-pop-row / -label / -btn / -val / -toggle / -sep）全部复用阅读设置，
+   不再单独维护一套样式。 */
+.lsr-outline-settings {
+  position: absolute;
+  top: 40px;
+  right: 6px;
+  z-index: 5;
+  width: 226px;
 }
 
 .lsr-article {

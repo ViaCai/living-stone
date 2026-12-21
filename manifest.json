@@ -1,9 +1,9 @@
 {
   "id": "living-stone",
   "name": "Living Stone",
-  "version": "1.1.19",
+  "version": "1.1.20",
   "minAppVersion": "1.7.2",
-  "description": "阅读 md 格式的书报：书库在左栏，支持全库检索；阅读器在标签页，支持全文检索、记住阅读进度和历史，纲目在滑轨上以圆点定位.",
+  "description": "阅读 md 格式的书报：书库在左栏，支持全库检索；阅读器在标签页，支持全文检索、记住阅读进度和历史，纲目在右侧滑轨上以横杠定位并浮出标题与正文预览.",
   "author": "ViaCai",
   "authorUrl": "https://github.com/ViaCai",
   "isDesktopOnly": false

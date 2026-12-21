@@ -131,6 +131,20 @@ export default class LivingStonePlugin extends Plugin {
     const legacyScope = (data.settings as { searchScope?: unknown } | undefined)?.searchScope;
     // 老版本没有这两项：补默认值，并把越界的历史本数夹回合理范围
     if (typeof this.settings.railDots !== "boolean") this.settings.railDots = true;
+    // 老版本没有全局大纲字号 / 保持打开：补默认值并夹回合理区间
+    if (typeof this.settings.outlineFontSize !== "number" || !Number.isFinite(this.settings.outlineFontSize)) {
+      this.settings.outlineFontSize = DEFAULT_SETTINGS.outlineFontSize;
+    }
+    this.settings.outlineFontSize = Math.min(20, Math.max(10, Math.round(this.settings.outlineFontSize)));
+    if (typeof this.settings.outlineKeepOpen !== "boolean") {
+      this.settings.outlineKeepOpen = DEFAULT_SETTINGS.outlineKeepOpen;
+    }
+    if (typeof this.settings.outlineFullTitle !== "boolean") {
+      this.settings.outlineFullTitle = DEFAULT_SETTINGS.outlineFullTitle;
+    }
+    if (typeof this.settings.outlineDivider !== "boolean") {
+      this.settings.outlineDivider = DEFAULT_SETTINGS.outlineDivider;
+    }
     // 老版本状态栏只有字数 + 全文进度：升级后三项都先打开，用户再按需关
     for (const key of ["statusChars", "statusOverall", "statusChapter"] as const) {
       if (typeof this.settings[key] !== "boolean") this.settings[key] = true;
@@ -1459,6 +1473,53 @@ export default class LivingStonePlugin extends Plugin {
   private notifyRail() {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_READER)) {
       this.asReader(leaf.view)?.applyRailSetting();
+    }
+  }
+
+  /** 全局大纲字号：面板内设置按钮增减，字号同时作用于大纲条目与横条卡片 */
+  bumpOutlineFontSize(delta: number) {
+    const next = Math.min(20, Math.max(10, (this.settings.outlineFontSize ?? 12) + delta));
+    if (next === this.settings.outlineFontSize) return;
+    this.settings.outlineFontSize = next;
+    void this.saveSoon();
+    this.notifyOutlineFont();
+  }
+
+  /** 点全局大纲标题跳转后是否保持面板打开 */
+  toggleOutlineKeepOpen() {
+    this.settings.outlineKeepOpen = !this.settings.outlineKeepOpen;
+    void this.saveSoon();
+  }
+
+  /** 全局大纲过长标题是否换行显示全文（关则单行省略） */
+  toggleOutlineFullTitle() {
+    this.settings.outlineFullTitle = !this.settings.outlineFullTitle;
+    void this.saveSoon();
+    this.notifyOutlineFullTitle();
+  }
+
+  /** 全局大纲标题间是否显示分割线 */
+  toggleOutlineDivider() {
+    this.settings.outlineDivider = !this.settings.outlineDivider;
+    void this.saveSoon();
+    this.notifyOutlineDivider();
+  }
+
+  private notifyOutlineFullTitle() {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_READER)) {
+      this.asReader(leaf.view)?.applyOutlineFullTitle();
+    }
+  }
+
+  private notifyOutlineDivider() {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_READER)) {
+      this.asReader(leaf.view)?.applyOutlineDivider();
+    }
+  }
+
+  private notifyOutlineFont() {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_READER)) {
+      this.asReader(leaf.view)?.applyOutlineFont();
     }
   }
 

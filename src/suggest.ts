@@ -73,7 +73,10 @@ export function attachPathSuggest(
   let guarded = false;
 
   const onScrollAway = (ev: Event) => {
-    if (box.contains(ev.target as Node)) return;
+    // scroll 事件在部分环境（含 jsdom）里的 target 是 window，不是 Node；
+    // 直接给 contains 会抛 TypeError，先按 nodeType 确认是节点再判断
+    const target = ev.target as Node | null;
+    if (target && typeof target.nodeType === "number" && box.contains(target)) return;
     hide();
   };
 

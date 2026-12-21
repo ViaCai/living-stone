@@ -94,6 +94,14 @@ export interface LibrarySettings {
   tocVisible: boolean;
   /** 右侧滑轨上是否显示纲目圆点（与目录面板展开状态无关） */
   railDots: boolean;
+  /** 全局大纲面板 / 横条纲目卡片的字号（px） */
+  outlineFontSize: number;
+  /** 点全局大纲标题跳转后是否保持大纲面板打开 */
+  outlineKeepOpen: boolean;
+  /** 全局大纲里过长的标题是否换行显示全文（关则单行省略） */
+  outlineFullTitle: boolean;
+  /** 全局大纲里标题与标题之间是否显示分割线 */
+  outlineDivider: boolean;
   /**
    * 标记列表（侧栏「标记」页、阅读器目录里的「标记」页签）是否也列加粗。
    * 默认只列高亮与下划线：加粗在长文里太常见，列出来会把列表淹掉。
@@ -166,6 +174,10 @@ export const DEFAULT_SETTINGS: LibrarySettings = {
   indent: true,
   tocVisible: true,
   railDots: true,
+  outlineFontSize: 12,
+  outlineKeepOpen: false,
+  outlineFullTitle: true,
+  outlineDivider: true,
   noteBold: false,
   noteStrike: false,
   statusChars: true,

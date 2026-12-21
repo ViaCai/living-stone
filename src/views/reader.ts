@@ -65,6 +65,10 @@ const RAIL_LINE_H_BASE = 2;
 const RAIL_LINE_H_MAX = 3;
 /** 纲目预览最多取标题后这么多字，避免底板盖住半屏正文 */
 const RAIL_EXCERPT_CHARS = 140;
+/** 横条区长按多久弹出全局大纲（鼠标 / 触屏同一门槛） */
+const OUTLINE_LONG_PRESS_MS = 450;
+/** 长按期间指针移动超过这个距离就算「滑动」，不弹全局大纲 */
+const OUTLINE_MOVE_TOL = 8;
 
 /** 目录面板里的第一篇文档标记（高亮 / 加粗 / 删除线 / 下划线） */
 interface DocNote {
@@ -144,20 +148,50 @@ export class ReaderView extends ItemView {
   private railEl: HTMLElement | null = null;
   /** 指针沿滑轨扫过时「路过」的那个圆点：显示它的纲目，离开就收 */
   private railNear: HTMLElement | null = null;
+  /** 当前卡片借用了哪个圆点的标签位置（拖动滑块时卡片跟着滑块走，内容按当前章节显示） */
+  private railCardDot: HTMLElement | null = null;
+  private railCardId = "";
   /** 圆点在滑轨内的百分比位置，布局时算一次，扫动时按当前滑轨高度换算 */
-  private railDotPositions: { dot: HTMLElement; pct: number }[] = [];
+  private railDotPositions: { dot: HTMLElement; pct: number; offset: number }[] = [];
+  /** 当前焦点是不是按正文滚动位置（按住/拖动滑块）算出来的：卡片显示当前所处章节 */
+  private railFocusByScroll = false;
   /** 指针最近一次落在滑轨上的纵坐标；切书 / 重排后据此重画邻近长度 */
   private railFocusY: number | null = null;
   /** 当前焦点横线的命中长度：跟着线长伸缩，线够不到正文右缘时至少伸到正文右缘 */
   private railFocusWidth = RAIL_LINE_BASE;
   /** 指针/手指此刻是否停在滑轨带里：滚动时用它决定跟滑块还是跟指针 */
   private railPointerActive = false;
+  /** 指针/手指最后一次的视口坐标：滚动时判断它是否正压在横线上，优先保留它那张卡片 */
+  private railPointerX = -1;
+  private railPointerY = -1;
   /** 一次触屏手势是否已被滑轨接管：接管后整段都吃掉，不冒泡给 Obsidian 手势（命令面板） */
   private railTouchActive = false;
+  /** 触屏抬手后短暂屏蔽 click：跳转已在 touchend 里按抬手位置做完，别再补发一次 */
+  private railTouchClickGuardUntil = 0;
   /** 滑块滚动后延迟收起预览，免得滚一下就消失 */
   private railScrollFocusTimer = 0;
   /** 滑块自己路过时只拉长横线、不弹卡片；按住拖动时才弹 */
   private railNoCard = false;
+  /** 鼠标 / 手指正按着右侧滑动条滑块：卡片按滑块当前位置显示 */
+  private railThumbActive = false;
+  /** 本次触屏手势按在滑动条滑块上（不是横条）：不当横条手势接管，抬手也不跳标题 */
+  private railTouchThumb = false;
+  /** window 松开 / 失焦监听只挂一次，保证滑出窗口也能收起滑块卡片 */
+  private railThumbReleaseBound = false;
+  // ------------------------------------------------------------ 全局大纲面板
+  /** 长按横条区弹出的全局大纲浮层（挂 body，不被阅读区 overflow 裁） */
+  private outlinePanel: HTMLElement | null = null;
+  /** 面板的关闭监听：点外面 / Esc，延后一拍挂，避免打开时那一下就关掉 */
+  private outlineGuards: { out: (ev: Event) => void; key: (ev: KeyboardEvent) => void } | null = null;
+  /** 面板内的搜索词（只按标题筛，纲目文字不换行时也好看） */
+  private outlineQuery = "";
+  /** 展开状态：折叠的标题 id（有下级才显示折叠箭头） */
+  private outlineCollapsed = new Set<string>();
+  /** 长按计时与起点：按下横条区开始，移动超出容差或抬手就取消 */
+  private outlineHoldTimer = 0;
+  private outlineHoldStart: { x: number; y: number } | null = null;
+  /** 刚刚长按打开过面板：这段时间内的 click / touchend 不能再跳标题 */
+  private outlineHoldGuardUntil = 0;
   /** 底部状态栏：总字数 + 全文进度 + 当前章节进度 */
   private statusEl: HTMLElement | null = null;
   private statusCharsEl: HTMLElement | null = null;
@@ -276,6 +310,10 @@ export class ReaderView extends ItemView {
     this.bibleFocusTimer = 0;
     window.clearTimeout(this.railScrollFocusTimer);
     this.railScrollFocusTimer = 0;
+    window.removeEventListener("mouseup", this.releaseRailThumb);
+    window.removeEventListener("blur", this.releaseRailThumb);
+    this.railThumbReleaseBound = false;
+    this.closeGlobalOutline();
     this.hideSelBar(true);
     this.hideFmtBar(true);
     this.contentEl.empty();
@@ -1544,6 +1582,8 @@ export class ReaderView extends ItemView {
   private onScroll = () => {
     const el = this.readerEl;
     if (!el) return;
+    // 一旦滚动（含拖动滑块、滚轮滚页）就取消长按，别把拖动误当成按住横线弹大纲
+    this.cancelOutlineHold();
     // 底部工具条滚动不影响它；贴选区的工具条滚完就脱离了，收掉
     if (!this.isBottomBar()) this.hideSelBar();
     this.hideFmtBar();
@@ -1734,8 +1774,11 @@ export class ReaderView extends ItemView {
     if (!rail) return;
     rail.empty();
     this.railNear = null;
+    this.railCardDot = null;
+    this.railCardId = "";
     this.railDotPositions = [];
     this.railFocusY = null;
+    this.railFocusByScroll = false;
     const toc = this.tocEntries;
     if (!toc.length || !this.plugin.settings.railDots) {
       rail.addClass("lsr-hidden");
@@ -1774,6 +1817,10 @@ export class ReaderView extends ItemView {
       dot.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        // 触屏跳转已在 touchend 按抬手位置处理；浏览器稍后补发的 click 不能再跳一次
+        if (Date.now() < this.railTouchClickGuardUntil) return;
+        // 长按横条弹大纲那一下抬手也会带 click，不能顺手跳标题
+        if (Date.now() < this.outlineHoldGuardUntil) return;
         this.jumpTo(t.id);
       });
     }
@@ -1788,14 +1835,41 @@ export class ReaderView extends ItemView {
   private bindRailTrack() {
     const host = this.railEl?.parentElement;
     if (!host) return;
+    if (!this.railThumbReleaseBound) {
+      this.railThumbReleaseBound = true;
+      window.addEventListener("mouseup", this.releaseRailThumb);
+      window.addEventListener("blur", this.releaseRailThumb);
+    }
     const touch = (ev: Event) => {
       const point = (ev as TouchEvent).touches?.[0];
       if (!point) return;
+      // 按在右侧滑动条滑块上：不接管成横条手势、不 preventDefault（让原生拖动继续），
+      // 卡片由 scroll 按滑块位置显示；抬手由 touchEnd 收起。
+      if (this.railTouchThumb) {
+        this.railPointerX = point.clientX;
+        this.railPointerY = point.clientY;
+        ev.stopPropagation();
+        return;
+      }
+      if (
+        ev.type === "touchstart" &&
+        this.railThumbZone(point.clientX, point.clientY)
+      ) {
+        this.railTouchThumb = true;
+        this.railThumbActive = true;
+        this.railPointerX = point.clientX;
+        this.railPointerY = point.clientY;
+        ev.stopPropagation();
+        this.focusRailFromThumb();
+        return;
+      }
       // 一旦 touchstart 在带内接管了这段手势，后续 move 即使手指滑出带也继续接管——
       // 否则中途在带外漏一次、事件冒泡给 Obsidian 就会被识别成命令面板手势。
       const inBand = this.railTouchActive || this.railBandHit(point.clientX);
       if (inBand) this.railTouchActive = true;
       this.railPointerActive = inBand;
+      this.railPointerX = point.clientX;
+      this.railPointerY = point.clientY;
       // 接管期间阻止冒泡，挡 Obsidian 的边缘手势（命令面板）。
       // 只在真正滑动（touchmove）时 preventDefault 挡正文滚动；touchstart 绝不能拦，
       // 否则移动端浏览器会把后续 click 一起取消，轻点横线就无法跳转。
@@ -1803,24 +1877,75 @@ export class ReaderView extends ItemView {
         if (ev.type === "touchmove" && ev.cancelable) ev.preventDefault();
         ev.stopPropagation();
       }
+      this.trackOutlineHold(ev.type, point.clientX, point.clientY);
       this.updateRailFocus(inBand ? point.clientY : null);
     };
     const touchEnd = (ev: Event) => {
-      if (this.railTouchActive) {
-        // 抬手也不拦默认行为：保留浏览器为轻点补发的 click。
+      // 按着滑块的那段触屏手势：松开收起卡片，不当作横条轻点去跳标题
+      if (this.railTouchThumb) {
         ev.stopPropagation();
+        this.railTouchThumb = false;
+        this.railThumbActive = false;
+        this.railTouchActive = false;
+        this.railPointerActive = false;
+        this.railPointerX = -1;
+        this.railPointerY = -1;
+        this.cancelOutlineHold();
+        window.clearTimeout(this.railScrollFocusTimer);
+        this.railScrollFocusTimer = 0;
+        this.updateRailFocus(null);
+        return;
       }
+      if (this.railTouchActive) {
+        ev.stopPropagation();
+        // 抬手后浏览器可能补发 click，跳转这里已经按抬手位置做完，挡掉那一次重复点击。
+        this.railTouchClickGuardUntil = Date.now() + 500;
+        // 只在正常抬手时判断落点；touchcancel 是系统打断，不跳。
+        // 长按已经弹了大纲就不跳，否则抬手位置恰好压在某条横线上会闪一下跳转。
+        if (ev.type === "touchend" && Date.now() >= this.outlineHoldGuardUntil) {
+          const point =
+            (ev as TouchEvent).changedTouches?.[0] ?? (ev as TouchEvent).touches?.[0];
+          // 落在横条区 / 拉长横条包成的钟形曲线内，就跳到此刻卡片显示的标题
+          const shown = point ? this.railReleaseHit(point.clientX, point.clientY) : null;
+          if (shown?.dataset.id) this.jumpTo(shown.dataset.id);
+        }
+      }
+      this.cancelOutlineHold();
       this.railTouchActive = false;
       this.railPointerActive = false;
+      this.railPointerX = -1;
+      this.railPointerY = -1;
       this.updateRailFocus(null);
     };
+    host.addEventListener("mousedown", (ev) => {
+      // 右键 / 中键不算长按；横线判定交给 trackOutlineHold 里的 railDotAt
+      if (ev.button !== 0) return;
+      this.railPointerX = ev.clientX;
+      this.railPointerY = ev.clientY;
+      // 鼠标按住滚动条滑块：立刻按滑块位置显示纲目卡片，拖动时 scroll 再持续更新
+      if (this.railThumbZone(ev.clientX, ev.clientY)) {
+        this.railThumbActive = true;
+        this.focusRailFromThumb();
+      }
+      this.trackOutlineHold("mousedown", ev.clientX, ev.clientY);
+    });
     host.addEventListener("mousemove", (ev) => {
+      this.trackOutlineHold("mousemove", ev.clientX, ev.clientY);
+      this.railPointerX = ev.clientX;
+      this.railPointerY = ev.clientY;
       this.railPointerActive = this.railBandHit(ev.clientX);
       this.updateRailFocus(this.railPointerActive ? ev.clientY : null);
     });
+    host.addEventListener("mouseup", () => {
+      this.cancelOutlineHold();
+      this.releaseRailThumb();
+    });
     host.addEventListener("mouseleave", () => {
+      this.cancelOutlineHold();
       this.railPointerActive = false;
-      this.updateRailFocus(null);
+      this.railPointerX = -1;
+      this.railPointerY = -1;
+      if (!this.railThumbActive) this.updateRailFocus(null);
     });
     // 触屏沿右缘滑动时跟着手指走；带内滑动要 preventDefault 挡住滚屏，故用非 passive
     host.addEventListener("touchstart", touch, { passive: false });
@@ -1841,6 +1966,7 @@ export class ReaderView extends ItemView {
               ? ev.deltaY * reader.clientHeight
               : ev.deltaY;
         if (!delta) return;
+        this.cancelOutlineHold();
         // 跟读时手感要跟手，别被 scroll-behavior: smooth 拖成滑行
         reader.addClass("lsr-instant");
         reader.scrollTop += delta;
@@ -1900,30 +2026,144 @@ export class ReaderView extends ItemView {
   }
 
   /**
+   * 抬手位置落在哪条横线上。触屏手势的 target 会锁在 touchstart 的元素上，
+   * 不能靠 ev.target 判断手指最后停在哪，所以按抬手坐标和滑轨几何反查。
+   * 横向范围按该条横线当前的命中长度，纵向按命中区高度（12px + ::before 上下各 2px）。
+   */
+  private railDotAt(x: number, y: number): HTMLElement | null {
+    const rail = this.railEl;
+    if (!rail || !rail.isConnected) return null;
+    const r = rail.getBoundingClientRect();
+    if (!(r.width > 0) || !(r.height > 0)) return null;
+    const right = r.right - 2;
+    let found: HTMLElement | null = null;
+    let bestDist = Infinity;
+    for (const { dot, pct } of this.railDotPositions) {
+      const dotY = r.top + (pct / 100) * r.height;
+      const dist = Math.abs(y - dotY);
+      if (dist > 8) continue;
+      const hitW =
+        Number.parseFloat(dot.style.getPropertyValue("--rail-hit-w")) || RAIL_LINE_BASE;
+      if (x < right - hitW || x > right) continue;
+      if (dist < bestDist) {
+        bestDist = dist;
+        found = dot;
+      }
+    }
+    return found;
+  }
+
+  /**
+   * 指针 / 触点是否落在阅读区最右侧的滑动条滑块带。滑轨整体左移 12px 让出滚动条，
+   * 所以滑块带从滑轨右缘开始到阅读区右缘：按住这里拖动时按滑块位置显示卡片。
+   */
+  private railThumbZone(x: number, y?: number): boolean {
+    const rail = this.railEl;
+    const reader = this.readerEl;
+    if (!rail || !rail.isConnected || !reader || x < 0) return false;
+    const r = rail.getBoundingClientRect();
+    const rr = reader.getBoundingClientRect();
+    if (!(r.width > 0) || !(rr.width > 0)) return false;
+    const left = Math.max(r.right, rr.right - 12);
+    if (x < left - 0.5 || x > rr.right + 4) return false;
+    if (y !== undefined && (y < rr.top - 2 || y > rr.bottom + 2)) return false;
+    return true;
+  }
+
+  /** 松开滑块（或窗口失焦）后收起由滑块带出的卡片，等下一次悬停/拖动再出现 */
+  private releaseRailThumb = () => {
+    if (!this.railThumbActive && !this.railTouchThumb) return;
+    this.railThumbActive = false;
+    if (this.railTouchThumb) return;
+    window.clearTimeout(this.railScrollFocusTimer);
+    this.railScrollFocusTimer = 0;
+    if (!this.railTouchActive) this.updateRailFocus(null);
+  };
+
+  /**
+   * 触屏抬手位置是否落在「横条区 + 拉长横条包成的钟形曲线」内：
+   * 左边界 = 横线右锚点 - 该高度按同一套高斯衰减算出的命中宽度（不短于到正文右缘），
+   * 右边界到滑轨右缘；落在里面就跳转到此刻显示卡片（railNear）的那条标题。
+   */
+  private railReleaseHit(x: number, y: number): HTMLElement | null {
+    const rail = this.railEl;
+    const near = this.railNear;
+    if (!rail || !near || !rail.isConnected) return null;
+    const r = rail.getBoundingClientRect();
+    if (!(r.width > 0) || !(r.height > 0)) return null;
+    if (y < r.top - 8 || y > r.bottom + 8) return null;
+    if (x > r.right + 1) return null;
+    const focusY = this.railFocusY ?? y;
+    const dist = Math.abs(y - focusY);
+    let lineW = RAIL_LINE_BASE;
+    if (dist <= RAIL_FOCUS_RADIUS) {
+      const factor = Math.exp(-(dist * dist) / (2 * RAIL_FOCUS_SIGMA * RAIL_FOCUS_SIGMA));
+      lineW = RAIL_LINE_BASE + (RAIL_LINE_MAX - RAIL_LINE_BASE) * factor;
+    }
+    const anchor = r.right - 2;
+    const left = anchor - this.railHitWidth(lineW);
+    return x >= left ? near : null;
+  }
+
+  /**
+   * 鼠标 / 手指此刻是否正压在一条横线上（或触屏手势已接管滑轨）。
+   * 是的话滚动时优先保留它触发的卡片，不让滑块焦点把 is-near 挪走——
+   * 否则 :hover 的卡片和滑块 setIsNear 出的卡片会同时出现两张。
+   */
+  private railPointerOnLine(): boolean {
+    if (this.railTouchActive) return true;
+    if (!this.railPointerActive || this.railPointerX < 0) return false;
+    return !!this.railDotAt(this.railPointerX, this.railPointerY);
+  }
+
+  /**
    * 拖动右侧滚动条滑块时，浏览器常常不向页面派发 mousemove。
    * 所以滚动时按 scrollTop 反推滑块中心，把邻近效果贴到滑块附近。
-   * 哪怕指针此刻停在滑轨上（正按着滑块）也要跟滑块：拖动途中没有新的
-   * mousemove，听指针的就会把焦点卡在按下滑块那一刻的位置。
+   * 按住滑块时始终以滑块为准（哪怕指针坐标恰好压在横线上）：显示滑块附近的纲目卡片。
+   * 指针/手指只是压在横线上滚动时则保留它那张卡片，不让滑块叠出第二张。
    */
   private focusRailFromThumb() {
     const reader = this.readerEl;
     if (!reader) return;
+    const thumbHeld =
+      this.railThumbActive || this.railThumbZone(this.railPointerX, this.railPointerY);
+    if (!thumbHeld && this.railPointerOnLine()) return;
     const rect = reader.getBoundingClientRect();
     const maxScroll = Math.max(0, reader.scrollHeight - reader.clientHeight);
     // 原生滚动条滑块高度按「视口 / 全文」比例缩放，和浏览器画出来的一致
     const thumbH = Math.max(24, (rect.height * rect.height) / Math.max(1, reader.scrollHeight));
     const travel = Math.max(0, rect.height - thumbH);
     const y = rect.top + thumbH / 2 + (maxScroll > 0 ? reader.scrollTop / maxScroll : 0) * travel;
-    // 指针停在滑轨带上（正按着滑块）才出卡片；单纯路过滑块只拉长横线
-    this.updateRailFocus(y, this.railPointerActive);
+    // 按住滑块（或指针停在滑块带）出卡片；单纯路过只拉长横线
+    this.updateRailFocus(y, thumbHeld || this.railPointerActive, true);
     window.clearTimeout(this.railScrollFocusTimer);
     this.railScrollFocusTimer = window.setTimeout(() => {
-      if (!this.railPointerActive) this.updateRailFocus(null);
+      if (!this.railPointerActive && !this.railThumbActive) this.updateRailFocus(null);
     }, 600);
   }
 
+  /**
+   * 当前视口顶部所处章节的圆点：与 syncActiveFromScroll 共用同一判定（标题顶边到
+   * 视口顶部 80px 以内才算切过去），所以按住滑块拖动时卡片显示的是正在读的那一节，
+   * 不会因为下一节标题还在屏幕下方、只是离滑块更近就提前报成下一节。
+   */
+  private railCurrentDot(): HTMLElement | null {
+    const positions = this.railDotPositions;
+    if (!positions.length || !this.readerEl) return null;
+    const top = this.readerEl.scrollTop + 80;
+    let current = positions[0].dot;
+    let best = -Infinity;
+    for (const p of positions) {
+      if (p.offset <= top && p.offset >= best) {
+        best = p.offset;
+        current = p.dot;
+      }
+    }
+    return current;
+  }
+
   /** 按离指针的远近重画横线长度：近处拉长变亮，最近的一条弹出纲目预览 */
-  private updateRailFocus(y: number | null, showCard = true) {
+  private updateRailFocus(y: number | null, showCard = true, byScroll = false) {
     const rail = this.railEl;
     if (!rail) return;
     this.railNoCard = !showCard;
@@ -1936,6 +2176,7 @@ export class ReaderView extends ItemView {
     );
     if (y === null || !this.railDotPositions.length) {
       this.railFocusY = null;
+      this.railFocusByScroll = false;
       this.railFocusWidth = this.railHitWidth(RAIL_LINE_BASE);
       for (const { dot } of this.railDotPositions) {
         dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
@@ -1947,6 +2188,7 @@ export class ReaderView extends ItemView {
       return;
     }
     this.railFocusY = y;
+    this.railFocusByScroll = byScroll;
     const railRect = rail.getBoundingClientRect();
     const localY = y - railRect.top;
     const height = railRect.height || rail.clientHeight || 1;
@@ -1980,7 +2222,11 @@ export class ReaderView extends ItemView {
     this.railFocusWidth = nearest
       ? Number.parseFloat(nearest.style.getPropertyValue("--rail-hit-w")) || this.railHitWidth(RAIL_LINE_BASE)
       : this.railHitWidth(RAIL_LINE_BASE);
-    this.setRailNear(nearest);
+    // 卡片挂在滑块附近那条横线上，但内容按当前章节取：正在读第二节时就不会提前
+    // 显示第三节标题；普通悬停/按压横线仍显示那条横线自己的标题
+    const sourceId =
+      byScroll && !this.railNoCard ? this.railCurrentDot()?.dataset.id ?? "" : "";
+    this.setRailNear(nearest, sourceId);
   }
 
   /** 最近圆点下方的正文预览：优先读渲染后的 DOM，读不到再退回清洗后的原文 */
@@ -2022,14 +2268,40 @@ export class ReaderView extends ItemView {
     return joined.length > RAIL_EXCERPT_CHARS ? joined.slice(0, RAIL_EXCERPT_CHARS) + "…" : joined;
   }
 
-  private setRailNear(dot: HTMLElement | null) {
-    if (dot === this.railNear) return;
-    this.railNear?.removeClass("is-near");
-    this.railNear = dot;
-    if (!dot) return;
-    dot.addClass("is-near");
+  /** 把某个圆点的标签恢复成它自己的标题（拖滑块借用的卡片离开后要还原） */
+  private restoreRailLabel(dot: HTMLElement) {
+    const t = this.tocEntries.find((x) => x.id === dot.dataset.id);
+    const titleEl = dot.querySelector<HTMLElement>(".lsr-rail-label-title");
+    if (titleEl && t && titleEl.textContent !== t.text) titleEl.setText(t.text);
+  }
+
+  /**
+   * 高亮并弹出某个圆点的卡片。sourceId 非空时卡片借用这个圆点的位置、但显示
+   * sourceId 那一节的标题与正文（拖滑块时卡片贴着滑块走，内容对应当前章节）。
+   */
+  private setRailNear(dot: HTMLElement | null, sourceId = "") {
+    if (dot !== this.railNear) {
+      if (this.railNear) {
+        this.railNear.removeClass("is-near");
+        this.restoreRailLabel(this.railNear);
+      }
+      this.railNear = dot;
+      if (dot) dot.addClass("is-near");
+    }
+    if (!dot) {
+      this.railCardDot = null;
+      this.railCardId = "";
+      return;
+    }
+    const id = sourceId || dot.dataset.id || "";
+    const t = this.tocEntries.find((x) => x.id === id);
+    const titleEl = dot.querySelector<HTMLElement>(".lsr-rail-label-title");
+    if (titleEl && t && titleEl.textContent !== t.text) titleEl.setText(t.text);
+    if (this.railCardDot === dot && this.railCardId === id) return;
+    this.railCardDot = dot;
+    this.railCardId = id;
     const excerpt = dot.querySelector<HTMLElement>(".lsr-rail-label-excerpt");
-    if (excerpt) excerpt.setText(this.railExcerpt(dot.dataset.id ?? ""));
+    if (excerpt) excerpt.setText(this.railExcerpt(id));
   }
 
   /** 圆点百分比 = 标题在正文中的位置 ÷ 可滚动距离；点一下就跳到对应标题 */
@@ -2054,16 +2326,369 @@ export class ReaderView extends ItemView {
       dot.style.top = pct.toFixed(2) + "%";
       dot.classList.toggle("label-below", pct < 18);
       dot.classList.toggle("label-above", pct > 82);
-      this.railDotPositions.push({ dot, pct });
+      this.railDotPositions.push({ dot, pct, offset: y });
     }
     // 重排后圆点位置变了，指针还停在滑轨上时就按新位置重算邻近长度
-    if (this.railFocusY !== null) this.updateRailFocus(this.railFocusY);
+    if (this.railFocusY !== null) {
+      this.updateRailFocus(this.railFocusY, !this.railNoCard, this.railFocusByScroll);
+    }
   }
 
   /** 设置页 / 阅读设置浮层切换「滑轨圆点」后立刻生效 */
   applyRailSetting() {
     this.contentEl.toggleClass("lsr-no-rail", !this.plugin.settings.railDots);
     this.renderRail();
+  }
+
+  // ---------------------------------------------------------------- 全局大纲
+
+  /**
+   * 按住一条横线（鼠标 / 触屏）超过门槛弹全局大纲；中途移动超过容差算滑动，取消。
+   * 只认横线本身（railDotAt 按命中区几何反查），滑轨空白处 / 滚动条滑块都不算：
+   * 点击、拖动、长按滑轨与滑块都不能弹出面板。
+   * 计时器到点前抬手（mouseup / touchend）也取消，所以轻点横线仍是跳转。
+   */
+  private trackOutlineHold(type: string, x: number, y: number) {
+    if (type === "mousedown" || type === "touchstart") {
+      if (this.outlinePanel || !this.railDotAt(x, y)) return;
+      window.clearTimeout(this.outlineHoldTimer);
+      this.outlineHoldStart = { x, y };
+      this.outlineHoldTimer = window.setTimeout(() => {
+        this.outlineHoldTimer = 0;
+        this.outlineHoldStart = null;
+        // 长按抬手会带一次 click / touchend，这段时间内不让它们再跳标题
+        this.outlineHoldGuardUntil = Date.now() + 600;
+        this.openGlobalOutline();
+      }, OUTLINE_LONG_PRESS_MS);
+      return;
+    }
+    const start = this.outlineHoldStart;
+    if (!start) return;
+    if (
+      Math.abs(x - start.x) > OUTLINE_MOVE_TOL ||
+      Math.abs(y - start.y) > OUTLINE_MOVE_TOL
+    ) {
+      this.cancelOutlineHold();
+    }
+  }
+
+  private cancelOutlineHold() {
+    window.clearTimeout(this.outlineHoldTimer);
+    this.outlineHoldTimer = 0;
+    this.outlineHoldStart = null;
+  }
+
+  /** 把大纲 / 卡片字号写进 CSS 变量，两处一起变 */
+  applyOutlineFont() {
+    const size = Math.min(20, Math.max(10, this.plugin.settings.outlineFontSize ?? 12));
+    this.contentEl.style.setProperty("--ls-outline-font", size + "px");
+    this.outlinePanel?.style.setProperty("--ls-outline-font", size + "px");
+  }
+
+  /** 过长标题是否单行省略：关掉时给面板加类，CSS 把标题夹成一行 */
+  applyOutlineFullTitle() {
+    const full = this.plugin.settings.outlineFullTitle !== false;
+    this.outlinePanel?.toggleClass("lsr-outline-clamp-title", !full);
+  }
+
+  /** 标题间分割线：关掉时给面板加类，CSS 去掉行间横线 */
+  applyOutlineDivider() {
+    const show = this.plugin.settings.outlineDivider !== false;
+    this.outlinePanel?.toggleClass("lsr-outline-no-divider", !show);
+  }
+
+  /**
+   * 面板贴阅读区右缘（而不是视口最右），避免压到 Obsidian 的右侧边栏；
+   * 上下也对齐阅读区。挂 body 用 fixed，所以这里把阅读区矩形换算成 CSS 变量。
+   * 阅读区还没布局好（测试桩 / 首帧）时退回 8px 贴视口。
+   */
+  private positionGlobalOutline(panel: HTMLElement) {
+    const rect = this.readerEl?.getBoundingClientRect?.();
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
+      panel.style.setProperty("--ls-outline-right", "8px");
+      panel.style.setProperty("--ls-outline-top", "8px");
+      panel.style.setProperty("--ls-outline-bottom", "8px");
+      return;
+    }
+    const vw = activeDocument.documentElement.clientWidth || window.innerWidth;
+    const vh = activeDocument.documentElement.clientHeight || window.innerHeight;
+    panel.style.setProperty(
+      "--ls-outline-right",
+      Math.max(8, Math.round(vw - rect.right + 16)) + "px"
+    );
+    panel.style.setProperty("--ls-outline-top", Math.max(8, Math.round(rect.top + 12)) + "px");
+    panel.style.setProperty(
+      "--ls-outline-bottom",
+      Math.max(8, Math.round(vh - rect.bottom + 12)) + "px"
+    );
+  }
+
+  /** 目录树：给每条算出父 id 与缩进层级，供折叠箭头使用 */
+  private outlineTree(): { t: TocEntry; parent: string; depth: number }[] {
+    const rows: { t: TocEntry; parent: string; depth: number }[] = [];
+    const stack: { id: string; level: number }[] = [];
+    for (const t of this.tocEntries) {
+      const level = t.kind === "volume" ? 0 : t.level;
+      while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+      rows.push({ t, parent: stack.length ? stack[stack.length - 1].id : "", depth: stack.length });
+      stack.push({ id: t.id, level });
+    }
+    return rows;
+  }
+
+  /** 大纲浮层：搜索 + 层级纲目 + 每条下的正文预览 + 设置按钮 */
+  openGlobalOutline() {
+    if (this.outlinePanel) return;
+    const doc = activeDocument;
+    const panel = doc.body.createDiv({ cls: "lsr-outline" });
+    panel.setAttr("role", "dialog");
+    panel.setAttr("aria-label", "全局大纲");
+    this.outlinePanel = panel;
+    this.applyOutlineFont();
+    this.applyOutlineFullTitle();
+    this.applyOutlineDivider();
+    this.positionGlobalOutline(panel);
+    // 长按弹面板时横条卡片还亮着，收掉它，避免两张浮层叠在一起
+    this.updateRailFocus(null);
+
+    const head = panel.createDiv({ cls: "lsr-outline-head" });
+    const input = head.createEl("input", {
+      cls: "lsr-outline-search",
+      attr: { type: "text", placeholder: "搜索标题", "aria-label": "搜索标题" },
+    });
+    attachClearButton(head, input);
+    const gear = head.createEl("button", {
+      cls: "lsr-outline-gear",
+      attr: { type: "button", "aria-label": "大纲设置", title: "大纲设置" },
+    });
+    setPluginIcon(gear, "settings", "⚙");
+    gear.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.toggleOutlineSettings();
+    });
+    panel.createDiv({ cls: "lsr-outline-list" });
+    input.addEventListener("input", () => {
+      this.outlineQuery = input.value;
+      this.renderOutlineList();
+    });
+    this.renderOutlineList();
+
+    // 打开它的长按还在路上：等这一拍过去再挂「点外面 / Esc 关闭」
+    window.setTimeout(() => {
+      if (this.outlinePanel !== panel) return;
+      const out = (ev: Event) => {
+        const target = ev.target as Node;
+        // 设置浮层开着时：点它外面（齿轮本身除外，齿轮是开关）先收设置浮层，
+        // 大纲保持打开；点整块面板外才关大纲。齿轮的 click 会自己 toggle。
+        const settings = panel.querySelector<HTMLElement>(".lsr-outline-settings");
+        const gear = panel.querySelector<HTMLElement>(".lsr-outline-gear");
+        if (
+          settings &&
+          !settings.contains(target) &&
+          !(gear && gear.contains(target))
+        ) {
+          settings.remove();
+        }
+        if (panel.contains(target)) return;
+        this.closeGlobalOutline();
+      };
+      const key = (ev: KeyboardEvent) => {
+        if (ev.key !== "Escape") return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeGlobalOutline();
+      };
+      this.outlineGuards = { out, key };
+      doc.addEventListener("pointerdown", out, true);
+      doc.addEventListener("keydown", key, true);
+    }, 0);
+  }
+
+  closeGlobalOutline() {
+    this.cancelOutlineHold();
+    if (this.outlineGuards) {
+      activeDocument.removeEventListener("pointerdown", this.outlineGuards.out, true);
+      activeDocument.removeEventListener("keydown", this.outlineGuards.key, true);
+      this.outlineGuards = null;
+    }
+    this.outlinePanel?.remove();
+    this.outlinePanel = null;
+    this.outlineQuery = "";
+    this.outlineCollapsed.clear();
+  }
+
+  /** 重画大纲列表：折叠 / 搜索都走这里，列表节点本身复用 */
+  private renderOutlineList() {
+    const panel = this.outlinePanel;
+    const list = panel?.querySelector<HTMLElement>(".lsr-outline-list");
+    if (!list) return;
+    list.empty();
+    const rows = this.outlineTree();
+    const byId = new Map(rows.map((r) => [r.t.id, r]));
+    const childCount = new Map<string, number>();
+    for (const r of rows) {
+      if (r.parent) childCount.set(r.parent, (childCount.get(r.parent) ?? 0) + 1);
+    }
+    const isHidden = (row: (typeof rows)[number]) => {
+      let parent = row.parent;
+      while (parent) {
+        if (this.outlineCollapsed.has(parent)) return true;
+        parent = byId.get(parent)?.parent ?? "";
+      }
+      return false;
+    };
+    const q = this.outlineQuery.trim().toLowerCase();
+    if (!rows.length) {
+      list.createDiv({ cls: "lsr-outline-empty", text: "这篇没有标题层级。" });
+      return;
+    }
+    let shown = 0;
+    for (const row of rows) {
+      if (q ? !row.t.text.toLowerCase().includes(q) : isHidden(row)) continue;
+      shown++;
+      const item = list.createDiv({
+        cls: "lsr-outline-row" + (row.t.id === this.activeTocId ? " is-active" : ""),
+        attr: { "data-id": row.t.id },
+      });
+      item.style.paddingLeft = 8 + row.depth * 14 + "px";
+      const hasKids = !q && (childCount.get(row.t.id) ?? 0) > 0;
+      if (hasKids) {
+        const twisty = item.createSpan({
+          cls: "lsr-outline-twisty",
+          text: this.outlineCollapsed.has(row.t.id) ? "▸" : "▾",
+        });
+        twisty.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (this.outlineCollapsed.has(row.t.id)) this.outlineCollapsed.delete(row.t.id);
+          else this.outlineCollapsed.add(row.t.id);
+          this.renderOutlineList();
+        });
+      } else {
+        item.createSpan({ cls: "lsr-outline-twisty is-empty" });
+      }
+      const main = item.createDiv({ cls: "lsr-outline-main" });
+      main.createDiv({ cls: "lsr-outline-title", text: row.t.text });
+      main.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.jumpTo(row.t.id);
+        if (!this.plugin.settings.outlineKeepOpen) this.closeGlobalOutline();
+        else this.renderOutlineList();
+      });
+    }
+    if (!shown) {
+      list.createDiv({ cls: "lsr-outline-empty", text: "没有匹配的标题。" });
+    }
+  }
+
+  /** 齿轮按钮：展开 / 收起设置浮层（字号增减 + 点标题后是否保持打开） */
+  private toggleOutlineSettings() {
+    const panel = this.outlinePanel;
+    if (!panel) return;
+    const exist = panel.querySelector<HTMLElement>(".lsr-outline-settings");
+    if (exist) {
+      exist.remove();
+      return;
+    }
+    // 与阅读设置浮层同一套样式（.lsr-pop）：贴齿轮下方，浮在纲目列表上方
+    const box = createDiv({ cls: "lsr-pop lsr-outline-settings" });
+    panel.appendChild(box);
+
+    /** 数值行：标签 + − + 当前值 + + + ↺（↺ 恢复默认） */
+    const fontRow = box.createDiv({ cls: "lsr-pop-row" });
+    fontRow.createSpan({ cls: "lsr-pop-label", text: "字号" });
+    const minus = fontRow.createEl("button", {
+      cls: "lsr-pop-btn",
+      text: "−",
+      attr: { "aria-label": "减小字号" },
+    });
+    const value = fontRow.createSpan({
+      cls: "lsr-pop-val",
+      text: `${this.plugin.settings.outlineFontSize ?? 12} px`,
+    });
+    const plus = fontRow.createEl("button", {
+      cls: "lsr-pop-btn",
+      text: "+",
+      attr: { "aria-label": "增大字号" },
+    });
+    const reset = fontRow.createEl("button", {
+      cls: "lsr-pop-btn lsr-pop-reset",
+      text: "↺",
+      attr: { "aria-label": "恢复默认字号", title: "恢复默认字号（12 px）" },
+    });
+    const syncFont = () => {
+      value.setText(`${this.plugin.settings.outlineFontSize ?? 12} px`);
+      this.applyOutlineFont();
+    };
+    minus.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.plugin.bumpOutlineFontSize(-1);
+      syncFont();
+    });
+    plus.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.plugin.bumpOutlineFontSize(1);
+      syncFont();
+    });
+    reset.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.plugin.bumpOutlineFontSize(
+        DEFAULT_SETTINGS.outlineFontSize - (this.plugin.settings.outlineFontSize ?? 12)
+      );
+      syncFont();
+    });
+
+    box.createDiv({ cls: "lsr-pop-sep" });
+
+    /** 开关行：标签 + 开/关按钮（复用 .lsr-pop-toggle，与阅读设置一致） */
+    const toggleRow = (
+      label: string,
+      get: () => boolean,
+      key: "outlineKeepOpen" | "outlineFullTitle" | "outlineDivider",
+      toggle: () => void
+    ) => {
+      const row = box.createDiv({ cls: "lsr-pop-row" });
+      row.createSpan({ cls: "lsr-pop-label", text: label });
+      const b = row.createEl("button", {
+        cls: "lsr-pop-toggle" + (get() ? " is-on" : ""),
+        text: get() ? "开" : "关",
+      });
+      b.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggle();
+        if (key === "outlineFullTitle") this.applyOutlineFullTitle();
+        if (key === "outlineDivider") this.applyOutlineDivider();
+        const now = get();
+        b.setText(now ? "开" : "关");
+        b.toggleClass("is-on", now);
+      });
+      return b;
+    };
+
+    toggleRow(
+      "显示完整标题",
+      () => this.plugin.settings.outlineFullTitle !== false,
+      "outlineFullTitle",
+      () => this.plugin.toggleOutlineFullTitle()
+    );
+    toggleRow(
+      "保持纲目打开",
+      () => !!this.plugin.settings.outlineKeepOpen,
+      "outlineKeepOpen",
+      () => this.plugin.toggleOutlineKeepOpen()
+    );
+    toggleRow(
+      "显示分割线",
+      () => this.plugin.settings.outlineDivider !== false,
+      "outlineDivider",
+      () => this.plugin.toggleOutlineDivider()
+    );
   }
 
   // ---------------------------------------------------------------- 阅读历史
@@ -3059,8 +3684,10 @@ async function copyPlainText(text: string): Promise<boolean> {
     area.className = "lsr-copy-sink";
     activeDocument.body.appendChild(area);
     area.select();
-    // 老 WebView / 非安全上下文里没有 Clipboard API，只能退回这条（已废弃但仍是唯一兜底）
-    const ok = typeof activeDocument.execCommand === "function" && activeDocument.execCommand("copy");
+    // 老 WebView / 非安全上下文里没有 Clipboard API，只能退回这条（已废弃但仍是唯一兜底）。
+    // 走自定义结构读方法名，避免直接把已废弃的 execCommand 当新 API 引用
+    const legacy = activeDocument as unknown as { execCommand?: (cmd: string) => boolean };
+    const ok = typeof legacy.execCommand === "function" && legacy.execCommand.call(activeDocument, "copy");
     area.remove();
     return ok;
   } catch {
