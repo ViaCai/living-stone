@@ -69,8 +69,9 @@
 - **目录**：左上角按钮开合；开合时正文不会跳位置。
 - **阅读设置**（工具栏里的 A 图标）：字号、行距、段距、版心宽度、不限制行宽、首行缩进两字、显示行号，每一项后面都有 ↺ 单独恢复默认。
 - **行号**只显示在左边，不会被复制进文字里。
-- **滑轨纲目**：正文右侧每个标题一条横杠，平时是短灰线；鼠标靠近或手指贴着右缘滑动时，附近的横杠按距离渐长、变粗，最近的一条浮出标题和正文预览，点横杠即跳到对应章节。触屏的命中距离跟着横杠长度变化，横杠够不到正文右缘时至少伸到正文右缘；按住或拖动滚动条滑块时，卡片显示当前正在读的章节。滑轨开关在「阅读设置」和插件设置里都有。
-- **全局大纲**：长按一条横杠（鼠标左键或触屏按住约 0.45 秒）弹出贴阅读区右缘的纲目面板，支持按标题搜索、折叠层级、点标题跳转；点面板外或按 Esc 关闭。面板右上角齿轮里可调字号、点标题后保持纲目打开、显示完整标题、标题间分割线，点设置弹窗以外会收起设置。拖滑轨、按滑块或长按滑轨空白处不会弹出面板。
+- **滑轨纲目**：正文右侧每个标题一条横杠，平时是短灰线；鼠标靠近或手指贴着右缘滑动时，附近的横杠按距离渐长、变粗，最近的一条浮出标题和正文预览，同一时刻只浮出一张卡片，点横杠即跳到卡片显示的那一节。触屏的命中距离跟着横杠长度变化，横杠够不到正文右缘时至少伸到正文右缘；按住或拖动滚动条滑块时，卡片显示当前正在读的章节；触屏在横条区滑动后抬手，落点还在横条或拉长横条围成的曲线范围内才跳转。滑轨开关在「阅读设置」和插件设置里都有。
+- **全局大纲**：长按一条横杠（鼠标左键或触屏按住约 0.45 秒）弹出纲目面板，面板出现在最长横条的左侧并随横条伸缩让位；鼠标或手指沿横条滑动时，面板纲目跟着高亮并滚动到对应条目，面板打开时不再显示标题卡片。支持按标题搜索、折叠层级、点标题跳转；点面板外或按 Esc 关闭。面板右上角齿轮里可调字号、点标题后保持纲目打开、显示完整标题、标题间分割线，点设置弹窗以外会收起设置。拖滑轨、按滑块或长按滑轨空白处不会弹出面板。
+- **正文链接与媒体**：正文里的双链、内链可以直接点击跳转（`Ctrl`/`⌘` 点击在新标签页打开），悬停时沿用 Obsidian 的页面预览；`![[音频]]`、`![[视频]]` 等嵌入带播放控件，点一下就能播放；宽表格只在表格内部横向滚动，不会把阅读区撑出横向滚动条。
 - **进度与历史**：「阅读历史」里是最近读过的书，保留多少本可以设（5–200）；每本书读到哪儿都自动记住，下次打开直接续上。点历史里的旧书只是回到它读到的地方，不会把它顶到列表最前面。
 - **划词工具条**：选中正文后上方浮出小工具条——**复制**（得到去掉标记的干净正文）、**高亮**（`==`）、**删除线**（`~~`）、**加粗**（`**`）。后三种直接写回原 md 文件，用别的编辑器打开也看得见；对同一段再点一次同样的格式就是取消。
 - **在书库中显示当前文件**：工具栏里的文件夹图标，点一下就在左侧书库里展开并高亮正在读的这本。
@@ -176,7 +177,8 @@ gh release create 1.0.0 --title "Living Stone 1.0.0" --notes-file CHANGELOG.md \
 - **“Reading now” shelf** — pin books to a shelf at the top of the sidebar; covers use the book's first image, or a text preview when there is none.
 - **Reader in a tab** — table of contents, font size, line height, paragraph spacing, content width, first-line indent and line numbers, each resettable on its own.
 - **Progress and history** — remembers where you stopped in every book and keeps a configurable list of recently read books.
-- **Scroll rail outline** — each heading gets a bar on the right rail; bars near the mouse or finger lengthen and thicken, and the nearest one shows a card with its title and a text excerpt. Click or tap a bar to jump to that heading; hold or drag the scrollbar thumb to see the section currently being read. Long-press a bar to open a searchable, collapsible outline panel with font-size, keep-open, full-title and divider settings; click outside it or press Esc to close. Holding or dragging the rail/thumb never opens the panel.
+- **Scroll rail outline** — each heading gets a bar on the right rail; bars near the mouse or finger lengthen and thicken, and only one nearest bar shows a card with its title and a text excerpt. Click or tap a bar to jump to the heading shown on the card; hold or drag the scrollbar thumb to see the section currently being read; a touch swipe across the bars jumps only when you lift your finger inside the rail band or the curved profile of the lengthened bars. Long-press a bar to open a searchable, collapsible outline panel that sits to the left of the rail and shifts with the bars; sliding along the bars moves the highlighted entry and scrolls the list to it, and the title card is hidden while the panel is open. The settings popover offers font size, keep-open, full-title and divider options; click outside it or press Esc to close. Holding or dragging the rail/thumb never opens the panel.
+- **Links and media** — wikilinks and internal links in the reader can be clicked directly (`Ctrl`/`⌘`-click opens in a new tab) and show Obsidian's page preview on hover; audio/video embeds come with playback controls, and wide tables scroll horizontally inside the table instead of adding a horizontal scrollbar to the reader.
 - **Share** — send one `.md` file, or pack a whole folder into a zip.
 - **Multiple libraries and ignore lists** — add several root folders, rename and reorder them from the sidebar; ignore folders or single books and restore them later.
 - **Onboarding** — a four-step interactive tour opens automatically on first install and can be replayed from the settings.

@@ -1412,6 +1412,8 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow-y: auto;
+  /* 横向永不出现滚动条：宽表格在表格内部横向滚动，避免整块阅读区底部冒出横条 */
+  overflow-x: hidden;
   scroll-behavior: smooth;
   user-select: text;
   -webkit-user-select: text;
@@ -1564,17 +1566,10 @@
   line-height: 1.6;
 }
 
-/* 卡片只在两种情况下显示：鼠标真 hover，或 JS 按指针/触点算出的 is-near。
-   触屏的 :hover 是粘滞的（手指离开还留着），会和 is-near 一起冒出两个卡片；
-   触屏设备没有真 hover（hover:none），只认 is-near，卡片就唯一了。 */
-@media (hover: hover) {
-  .lsr-rail-dot:hover .lsr-rail-line,
-  .lsr-rail-dot:focus-within .lsr-rail-line,
-  .lsr-rail-dot:hover .lsr-rail-label,
-  .lsr-rail-dot:focus-within .lsr-rail-label {
-    opacity: 1;
-  }
-}
+/* 卡片的显隐只由 JS 维护的唯一一个 is-near 决定。
+   以前同时靠 :hover 显示：指针停在两条横线之间时，:hover 可能落在一条的点上、
+   JS 算出的最近横线又是另一条，于是两张卡片一起亮。鼠标和触屏共用同一套
+   JS 判定后，任何时刻都只有最近的那一张卡片。 */
 .lsr-rail-dot.is-near .lsr-rail-line,
 .lsr-rail-dot.is-near .lsr-rail-label {
   opacity: 1;
@@ -1598,10 +1593,11 @@
 }
 
 /* ---------------------------------------------------------------- 全局大纲
-   长按横条区弹出：照 gogoga outline 贴在阅读区右缘（不是视口最右，避免压住
-   Obsidian 右侧边栏），上下也对齐阅读区。top/right/bottom 由 JS 按阅读区矩形
-   换算成 CSS 变量，取不到布局时退回 8px 贴视口。挂在 body 上（不在阅读区
-   overflow 里），点面板外或 Esc 关闭。字号统一读 --ls-outline-font，与横条卡片同步。 */
+   长按横条区弹出：照 gogoga outline 放在横条左侧（不压横条、不挡右侧滚动条）。
+   右边缘跟着最长横条的左端走：横条拉长时面板左移让位、缩回时右移回去；
+   上下对齐阅读区。top/right/bottom 由 JS 按阅读区与滑轨几何换算成 CSS 变量，
+   取不到布局时退回 8px 贴视口。挂在 body 上（不在阅读区 overflow 里），
+   点面板外或 Esc 关闭。字号统一读 --ls-outline-font，与横条卡片同步。 */
 .lsr-outline {
   position: fixed;
   top: var(--ls-outline-top, 8px);
@@ -1619,6 +1615,13 @@
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3);
   font-size: var(--ls-outline-font, 12px);
   line-height: 1.5;
+  /* 横条 90ms 伸缩，面板同步滑移，别一闪一闪地跳 */
+  transition: right 90ms ease-out;
+}
+/* 打开瞬间禁用过渡：面板直接出现在该在的位置，不从最右边滑过来；
+   下一帧 JS 去掉这个类后，横条伸缩时面板才跟着左右让位 */
+.lsr-outline.lsr-outline-enter {
+  transition: none;
 }
 
 .lsr-outline-head {
@@ -1782,17 +1785,21 @@
 /* 正文 */
 
 .lsr .lsr-body {
+  box-sizing: border-box;
   width: 100%;
   max-width: var(--lsr-width);
+  min-width: 0;
   padding: 0 22px 140px;
   font-size: var(--lsr-font);
   line-height: var(--lsr-lh);
   color: var(--text-normal);
+  overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
   /* 尽量减少 iOS 长按 callout；选区本身保持原生，三端拖选行为一致 */
   -webkit-touch-callout: none;
-  cursor: text;
+  /* 阅读区保持箭头指针（仍可拖选文本），只有链接等可点元素才显示手型 */
+  cursor: default;
 }
 
 .lsr .lsr-body p {
@@ -1918,7 +1925,20 @@
   border-radius: 6px;
 }
 
+/* 宽表格（如主日事项里的多列表格）只在自己的框内横向滚动，不把整块阅读区撑出
+   横向滚动条：外层 el-table 包一层滚动，表格自身也允许收缩并横向滚动兜底。 */
+.lsr .lsr-body .el-table {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
 .lsr .lsr-body table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
   margin: 1em 0;
   border-collapse: collapse;
   font-size: 0.94em;
@@ -1928,6 +1948,28 @@
 .lsr .lsr-body td {
   border: 1px solid var(--background-modifier-border);
   padding: 5px 9px;
+}
+
+/* 音频 / 视频 / 嵌入块同样不超出正文宽度 */
+.lsr .lsr-body audio,
+.lsr .lsr-body video,
+.lsr .lsr-body iframe,
+.lsr .lsr-body .internal-embed {
+  max-width: 100%;
+}
+
+/* 阅读区自己补全的媒体嵌入：给控件留出上下间距，音频播放器铺满正文宽度 */
+.lsr .lsr-body .lsr-media-embed {
+  display: block;
+  margin: 1em 0;
+}
+
+.lsr .lsr-body audio.lsr-media {
+  width: 100%;
+}
+
+.lsr .lsr-body video.lsr-media {
+  height: auto;
 }
 
 /* 本文检索高亮 */

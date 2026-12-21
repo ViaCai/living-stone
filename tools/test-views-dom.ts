@@ -3259,6 +3259,121 @@ async function testDebugLogOff() {
   }
 }
 
+// ============================================================ 1e-2. 阅读区双链与媒体嵌入
+async function testReaderLinksAndMedia() {
+  const library = mkLibrary(PATHS);
+  const book = library.books[0];
+  const settings = mkSettings();
+  (library as any).read = async () => "# 第一章\n\n正文。";
+  const plugin: any = {
+    settings,
+    library,
+    rememberRecent: () => {},
+    saveSettings: async () => {},
+    bumpFont: () => {},
+    bumpLineHeight: () => {},
+    bumpParagraphGap: () => {},
+    toggleIndent: () => {},
+    resetTypographyValue: () => {},
+  };
+  const app: any = mkApp(PATHS);
+  const opened: any[] = [];
+  app.workspace.openLinkText = (target: string, source: string, newLeaf: boolean) => {
+    opened.push([target, source, newLeaf]);
+  };
+  const hovered: any[] = [];
+  app.workspace.trigger = (name: string, payload: any) => {
+    if (name === "hover-link") hovered.push(payload);
+  };
+  const audioFile = { path: "附件/录音.mp3", extension: "mp3" };
+  const videoFile = { path: "附件/短片.mp4", extension: "mp4" };
+  app.metadataCache.getFirstLinkpathDest = (target: string) =>
+    target === "录音.mp3" ? audioFile : target === "短片.mp4" ? videoFile : null;
+  app.vault.getResourcePath = (file: any) => `app://local/${file.path}`;
+
+  const view: any = new ReaderView({ app } as any, plugin);
+  (document.body as any).appendChild(view.contentEl);
+  await view.openBook(book);
+  const body: any = view.contentEl.querySelector(".lsr-body");
+
+  // 双链点击：跳转目标 + 源文件路径；Ctrl 点击新标签打开
+  const link = document.createElement("a");
+  link.className = "internal-link";
+  link.setAttribute("data-href", "另一篇笔记");
+  link.setAttribute("href", "另一篇笔记");
+  link.textContent = "另一篇";
+  body.appendChild(link);
+  link.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  check(
+    "阅读区点击双链打开目标笔记（带当前源文件）",
+    opened.length === 1 &&
+      opened[0][0] === "另一篇笔记" &&
+      opened[0][1] === book.path &&
+      opened[0][2] === false,
+    JSON.stringify(opened)
+  );
+  link.dispatchEvent(
+    new window.MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true })
+  );
+  check(
+    "Ctrl 点击双链在新标签打开",
+    opened.length === 2 && opened[1][2] === true,
+    JSON.stringify(opened)
+  );
+
+  // 悬停双链：交给 Obsidian 核心的页面预览（hover-link 事件）
+  link.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true, relatedTarget: null }));
+  check(
+    "悬停双链触发页面预览（带目标、源文件与预览宿主）",
+    hovered.length === 1 &&
+      hovered[0].source === "preview" &&
+      hovered[0].linktext === "另一篇笔记" &&
+      hovered[0].sourcePath === book.path &&
+      hovered[0].hoverParent === view &&
+      hovered[0].targetEl === link,
+    JSON.stringify({ source: hovered[0]?.source, link: hovered[0]?.linktext })
+  );
+
+  // 音频 / 视频嵌入：空壳补成可播放的媒体元素，相对地址解析为 vault 资源
+  const audioEmbed = document.createElement("div");
+  audioEmbed.className = "internal-embed media-embed audio-embed";
+  audioEmbed.setAttribute("src", "录音.mp3");
+  body.appendChild(audioEmbed);
+  const videoEmbed = document.createElement("div");
+  videoEmbed.className = "internal-embed media-embed video-embed";
+  videoEmbed.setAttribute("src", "短片.mp4");
+  body.appendChild(videoEmbed);
+  const rawAudio = document.createElement("audio");
+  rawAudio.setAttribute("src", "录音.mp3");
+  body.appendChild(rawAudio);
+  (view as any).decorateBody(body);
+
+  const audioEl = audioEmbed.querySelector("audio") as any;
+  const videoEl = videoEmbed.querySelector("video") as any;
+  check(
+    "阅读区音频嵌入补成可播放的 audio（带 controls 与资源地址）",
+    !!audioEl &&
+      audioEl.hasAttribute("controls") &&
+      audioEl.getAttribute("src") === "app://local/附件/录音.mp3",
+    audioEl?.outerHTML
+  );
+  check(
+    "阅读区视频嵌入补成可播放的 video（带 controls 与资源地址）",
+    !!videoEl &&
+      videoEl.hasAttribute("controls") &&
+      videoEl.getAttribute("src") === "app://local/附件/短片.mp4",
+    videoEl?.outerHTML
+  );
+  check(
+    "直接渲染的音频相对地址也解析成 vault 资源地址并带 controls",
+    rawAudio.getAttribute("src") === "app://local/附件/录音.mp3" &&
+      rawAudio.hasAttribute("controls"),
+    rawAudio.outerHTML
+  );
+
+  view.contentEl.remove();
+}
+
 // ============================================================ 1f. 限宽与行号
 async function testReaderLayout() {
   const library = mkLibrary(PATHS);
@@ -3533,6 +3648,32 @@ function testToolbarCss() {
   };
   const brief = (t: string) => t.slice(0, 110);
 
+  // 宽表格 / 嵌入块不能把阅读区撑出横向滚动条（如含多列表格的主日事项文档）
+  const readerScrollRule = ruleOf(".lsr-reader");
+  const bodyBoxRule = ruleOf(".lsr .lsr-body");
+  const tableRule = ruleOf(".lsr .lsr-body table");
+  const elTableRule = ruleOf(".lsr .lsr-body .el-table");
+  check(
+    "阅读区禁止横向滚动条，宽表格只在表格内部横向滚动",
+    readerScrollRule.includes("overflow-x: hidden;") &&
+      bodyBoxRule.includes("box-sizing: border-box;") &&
+      bodyBoxRule.includes("min-width: 0;") &&
+      elTableRule.includes("max-width: 100%;") &&
+      elTableRule.includes("overflow-x: auto;") &&
+      tableRule.includes("max-width: 100%;") &&
+      tableRule.includes("overflow-x: auto;"),
+    brief(readerScrollRule) + brief(tableRule)
+  );
+
+  // 阅读区正文保持箭头指针，不能变成文本选择的 I 型光标（仍可拖选）
+  check(
+    "阅读区正文鼠标为箭头而非文本选择光标",
+    bodyBoxRule.includes("cursor: default;") &&
+      bodyBoxRule.includes("user-select: text;") &&
+      !bodyBoxRule.includes("cursor: text;"),
+    brief(bodyBoxRule)
+  );
+
   // 窄屏要把检索框整体移到第二行，所以必须允许 wrap；换行时机交给 flex-basis
   const topRule = ruleOf(".lsr-top");
   check(
@@ -3612,13 +3753,15 @@ function testToolbarCss() {
       railPointRule.includes("touch-action: none;"),
     brief(railPointRule)
   );
-  // 触屏 :hover 粘滞会和 is-near 叠出两个卡片：hover 只在真 hover 设备生效，触屏只认 is-near
+  // 卡片显隐只认 JS 维护的唯一 is-near：:hover 不能再单独把另一张卡片亮出来，
+  // 否则指针停在两条横线之间时（hover 落一条、JS 最近的是另一条）会同时出现两张。
   check(
-    "卡片显隐：hover 放进 hover 媒体查询，触屏只认 is-near（不出两个卡片）",
-    css.includes("@media (hover: hover)") &&
-      /@media \(hover: hover\)\s*\{[^}]*\.lsr-rail-dot:hover \.lsr-rail-label/.test(css) &&
+    "卡片只认唯一的 is-near，不再用 :hover 显示（横线之间不会冒两张卡片）",
+    !css.includes(".lsr-rail-dot:hover .lsr-rail-label") &&
+      !css.includes(".lsr-rail-dot:focus-within .lsr-rail-label") &&
+      !css.includes("@media (hover: hover)") &&
       ruleOf(".lsr-rail-dot.is-near .lsr-rail-label").includes("opacity: 1;"),
-    brief(css.slice(css.indexOf("@media (hover: hover)")))
+    brief(css.slice(css.indexOf("卡片的显隐只由 JS")))
   );
   // 密集横线时滑块按不住：rail 和圆点命中区盖住了最右的滚动条。让 rail 整体左移、命中区右侧不扩。
   check(
@@ -3686,11 +3829,13 @@ function testToolbarCss() {
     return css.slice(open, css.indexOf("}", open) + 1);
   };
   check(
-    "全局大纲面板贴阅读区右缘（top/right/bottom 读 CSS 变量），字号与卡片同一变量",
+    "全局大纲面板放横条左侧、位置读 CSS 变量并跟随横条滑移，字号与卡片同一变量",
     ruleOf(".lsr-outline").includes("position: fixed;") &&
       ruleOf(".lsr-outline").includes("top: var(--ls-outline-top") &&
       ruleOf(".lsr-outline").includes("right: var(--ls-outline-right") &&
       ruleOf(".lsr-outline").includes("bottom: var(--ls-outline-bottom") &&
+      ruleOf(".lsr-outline").includes("transition: right 90ms ease-out;") &&
+      exactRule(".lsr-outline.lsr-outline-enter").includes("transition: none;") &&
       ruleOf(".lsr-outline").includes("font-size: var(--ls-outline-font") &&
       exactRule(".lsr-outline-title").includes("var(--ls-outline-font"),
     brief(ruleOf(".lsr-outline"))
@@ -4827,8 +4972,12 @@ async function testReadingFeatures() {
   moveTo(592, 450);
   check(
     "停在两个圆点之间也显示最近的一节，横线按距离渐长",
-    dots[1].classList.contains("is-near") && railW(dots[1]) > railW(dots[0]) && railW(dots[1]) < 46,
-    `${railW(dots[0])} → ${railW(dots[1])}`
+    dots[1].classList.contains("is-near") &&
+      !dots[0].classList.contains("is-near") &&
+      dots.filter((d: any) => d.classList.contains("is-near")).length === 1 &&
+      railW(dots[1]) > railW(dots[0]) &&
+      railW(dots[1]) < 46,
+    `${dots.map((d: any) => d.className).join(" | ")} / ${railW(dots[0])} → ${railW(dots[1])}`
   );
   // 高斯衰减（不是线性）：离焦点约 50px 时已快速缩到接近基础长度，
   // 若退化成线性（1-50/130）这里会是 ~35px，明显偏长
@@ -5090,6 +5239,86 @@ async function testReadingFeatures() {
   check("点圆点跳转到对应标题", dots[1].classList.contains("is-active"));
   check("圆点与目录高亮同步", tocItems[1].classList.contains("is-active"));
 
+  // 标题密集处相邻横线的命中区会重叠：点到的 DOM 圆点可能是下一条，
+  // 但卡片显示的是离指针最近的上一条。跳转必须认卡片显示的那条。
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+  moveTo(578, 495);
+  check(
+    "重叠处的卡片显示离指针最近的横条",
+    dots[1].classList.contains("is-near") && !dots[0].classList.contains("is-near"),
+    dots.map((d: any) => d.className).join(" | ")
+  );
+  view.railTouchClickGuardUntil = 0;
+  dots[0].dispatchEvent(
+    new (window as any).MouseEvent("click", {
+      clientX: 578,
+      clientY: 495,
+      bubbles: true,
+      cancelable: true,
+    })
+  );
+  check(
+    "横条重叠时点击跳卡片显示的那条，不跳到盖在上面的相邻横条",
+    view.activeTocId === ids[1] &&
+      dots[1].classList.contains("is-active") &&
+      !dots[0].classList.contains("is-active"),
+    `active=${view.activeTocId} / ${dots.map((d: any) => d.className).join(" | ")}`
+  );
+
+  // 跳到没有正文的标题时，紧邻的下一条标题也会落进视口顶部 80px 判定带：
+  // 点横条跳转同样要锁住高亮，蓝色横条留在点的那条上，手动滚动后再恢复跟随。
+  const denseRailH0: any = body.querySelector("#" + ids[0]);
+  const denseRailH1: any = body.querySelector("#" + ids[1]);
+  const origDenseRail0 = denseRailH0.getBoundingClientRect;
+  const origDenseRail1 = denseRailH1.getBoundingClientRect;
+  denseRailH0.getBoundingClientRect = () => ({
+    top: 1000 - reader.scrollTop,
+    bottom: 1060 - reader.scrollTop,
+    left: 0,
+    right: 600,
+    width: 600,
+    height: 60,
+  });
+  denseRailH1.getBoundingClientRect = () => ({
+    top: 1060 - reader.scrollTop,
+    bottom: 1120 - reader.scrollTop,
+    left: 0,
+    right: 600,
+    width: 600,
+    height: 60,
+  });
+  reader.scrollTop = 0;
+  view.layoutRail();
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+  view.railTouchClickGuardUntil = 0;
+  dots[0].dispatchEvent(
+    new (window as any).MouseEvent("click", {
+      clientX: 592,
+      clientY: 5,
+      bubbles: true,
+      cancelable: true,
+    })
+  );
+  reader.scrollTop = 988; // 1000 - 12：落点，下级标题此时在 +72px 处
+  reader.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+  check(
+    "点横条跳到无正文的标题后，滚动不会把蓝色高亮抢到紧邻的下一节",
+    view.activeTocId === ids[0] &&
+      dots[0].classList.contains("is-active") &&
+      !dots[1].classList.contains("is-active"),
+    `active=${view.activeTocId} / ${dots.map((d: any) => d.className).join(" | ")}`
+  );
+  denseRailH0.getBoundingClientRect = origDenseRail0;
+  denseRailH1.getBoundingClientRect = origDenseRail1;
+  reader.scrollTop = 0;
+  view.clearTocJumpPin();
+  view.layoutRail();
+  view.activeTocId = ids[0];
+  view.renderTocActive();
+  moveTo(200, 500);
+
   // 指针/手指压在横线上时发生滚动（滚轮或滑块）：保留指针/手指触发的卡片，
   // 不让滑块焦点把 is-near 挪走，否则 hover 卡片 + 滑块卡片会同时出现两张。
   moveTo(578, 495);
@@ -5247,15 +5476,37 @@ async function testReadingFeatures() {
   mouseAt("mousedown", 578, 500);
   await hold(480);
   check("鼠标长按横条区弹出全局大纲", !!outlineEl(), outlineEl()?.className);
+  const vw = activeDocument.documentElement.clientWidth || window.innerWidth;
+  const outlineRightVar = () => Number.parseFloat(outlineEl()?.style.getPropertyValue("--ls-outline-right") || "0");
+  const outlineRightX = () => vw - outlineRightVar();
+  const maxRailW = () => Math.max(...liveDots().map((d: any) => railW(d)));
   check(
-    "大纲面板贴阅读区右缘：位置读 CSS 变量（有布局回退值）",
+    "大纲面板贴在横条左侧：右缘让开最长横条，不压住滑轨",
     !!outlineEl()?.style.getPropertyValue("--ls-outline-right") &&
       !!outlineEl()?.style.getPropertyValue("--ls-outline-top") &&
-      !!outlineEl()?.style.getPropertyValue("--ls-outline-bottom"),
+      !!outlineEl()?.style.getPropertyValue("--ls-outline-bottom") &&
+      outlineRightX() <= 588 - 2 - maxRailW() - 11,
     `right=${outlineEl()?.style.getPropertyValue("--ls-outline-right")} top=${
       outlineEl()?.style.getPropertyValue("--ls-outline-top")
-    }`
+    } rightX=${outlineRightX()} maxW=${maxRailW()}`
   );
+  check(
+    "打开全局大纲时收起标题和内容卡片，只保留横条伸缩",
+    railTrack.classList.contains("lsr-rail-no-card") &&
+      liveDots()[1]?.classList.contains("is-near"),
+    `noCard=${railTrack.classList.contains("lsr-rail-no-card")}`
+  );
+  check(
+    "长按打开大纲时高亮并滚到对应横条的纲目",
+    outlineEl()?.querySelector(".lsr-outline-row.is-active")?.getAttribute("data-id") === ids[1],
+    outlineEl()?.querySelector(".lsr-outline-row.is-active")?.textContent
+  );
+  // 面板开着时在横条/滑块上按下不算点外面，大纲不能关
+  await hold(0);
+  railMain.dispatchEvent(
+    new (window as any).MouseEvent("pointerdown", { clientX: 578, clientY: 500, bubbles: true })
+  );
+  check("面板开着时在横条上按下不关闭大纲", !!outlineEl());
   mouseAt("mouseup", 578, 500);
   check(
     "大纲面板有搜索框、设置齿轮与层级纲目",
@@ -5269,6 +5520,105 @@ async function testReadingFeatures() {
     (outlineEl()?.querySelector(".lsr-outline-title")?.textContent || "") === tocItems[0]?.textContent &&
       !outlineEl()?.querySelector(".lsr-outline-excerpt"),
     outlineEl()?.querySelector(".lsr-outline-row")?.textContent
+  );
+  // 指针沿横条滑动：纲目高亮跟着换、列表跟着滚到对应条目；横条伸缩时面板左右让位
+  const outlineRows = () =>
+    Array.from(outlineEl()?.querySelectorAll(".lsr-outline-row") || []) as any[];
+  const activeOutlineId = () =>
+    outlineRows().find((r) => r.classList.contains("is-active"))?.dataset.id || "";
+  const outList: any = outlineEl()?.querySelector(".lsr-outline-list");
+  if (outList) {
+    Object.defineProperty(outList, "clientHeight", { value: 100, configurable: true });
+    Object.defineProperty(outList, "scrollHeight", { value: 300, configurable: true });
+    outList.getBoundingClientRect = () => ({
+      top: 0,
+      bottom: 100,
+      left: 0,
+      right: 240,
+      width: 240,
+      height: 100,
+    });
+    outlineRows().forEach((r: any, i: number) => {
+      r.getBoundingClientRect = () => ({
+        top: i * 120 - outList.scrollTop,
+        bottom: i * 120 + 40 - outList.scrollTop,
+        left: 0,
+        right: 240,
+        width: 240,
+        height: 40,
+      });
+    });
+  }
+  const focusedPanelX = outlineRightX();
+  moveTo(578, 6);
+  check(
+    "指针滑到另一条横条时，大纲纲目跟着高亮并滚到对应位置",
+    activeOutlineId() === ids[0] &&
+      outList?.scrollTop === 0 &&
+      railTrack.classList.contains("lsr-rail-no-card"),
+    `active=${activeOutlineId()} scrollTop=${outList?.scrollTop}`
+  );
+  moveTo(578, 500);
+  check(
+    "指针继续滑回下方横条，纲目跟着换回并按最小距离滚进可视区",
+    activeOutlineId() === ids[1] &&
+      outList?.scrollTop === 68 &&
+      !liveDots()[0]?.classList.contains("is-near") &&
+      liveDots()[1]?.classList.contains("is-near"),
+    `active=${activeOutlineId()} scrollTop=${outList?.scrollTop}`
+  );
+  check(
+    "面板开着时滑动横条仍不显示标题与内容卡片",
+    railTrack.classList.contains("lsr-rail-no-card"),
+    `noCard=${railTrack.classList.contains("lsr-rail-no-card")}`
+  );
+  // 相邻纲目都在可视区里时，切换高亮不滚动列表（以前每次都居中，整列纲目跟着上下挪）
+  if (outList) {
+    Object.defineProperty(outList, "clientHeight", { value: 300, configurable: true });
+    Object.defineProperty(outList, "scrollHeight", { value: 600, configurable: true });
+    outList.getBoundingClientRect = () => ({
+      top: 0,
+      bottom: 300,
+      left: 0,
+      right: 240,
+      width: 240,
+      height: 300,
+    });
+    outList.scrollTop = 0;
+    moveTo(578, 6);
+    const afterFirstVisible = outList.scrollTop;
+    moveTo(578, 500);
+    check(
+      "相邻纲目都在可视区内时切换高亮不滚动列表，面板不闪",
+      afterFirstVisible === 0 &&
+        outList.scrollTop === 0 &&
+        activeOutlineId() === ids[1],
+      `scrollTop=${outList.scrollTop} active=${activeOutlineId()}`
+    );
+    Object.defineProperty(outList, "clientHeight", { value: 100, configurable: true });
+    Object.defineProperty(outList, "scrollHeight", { value: 300, configurable: true });
+    outList.getBoundingClientRect = () => ({
+      top: 0,
+      bottom: 100,
+      left: 0,
+      right: 240,
+      width: 240,
+      height: 100,
+    });
+  }
+  moveTo(578, 300);
+  const shortRailPanelX = outlineRightX();
+  check(
+    "横条缩回时全局大纲跟着右移回原位",
+    shortRailPanelX > focusedPanelX + 20,
+    `focused=${focusedPanelX} short=${shortRailPanelX}`
+  );
+  moveTo(578, 500);
+  check(
+    "横条拉长时全局大纲跟着左移让位，始终停在横条左侧",
+    outlineRightX() < shortRailPanelX - 20 &&
+      outlineRightX() <= 588 - 2 - maxRailW() - 11,
+    `short=${shortRailPanelX} focused=${outlineRightX()} maxW=${maxRailW()}`
   );
   // 点标题跳转，默认收起面板
   const outlineScrolls: number[] = [];
@@ -5337,9 +5687,11 @@ async function testReadingFeatures() {
   );
   reader.scrollTo = origScrollTo;
 
-  // 点面板外关闭
-  activeDocument.dispatchEvent(new (window as any).MouseEvent("pointerdown", { bubbles: true }));
-  check("点面板外关闭全局大纲", !outlineEl());
+  // 点面板外（正文区，不是横条/滑块）关闭
+  railMain.dispatchEvent(
+    new (window as any).MouseEvent("pointerdown", { clientX: 200, clientY: 500, bubbles: true })
+  );
+  check("点面板外（正文区）关闭全局大纲", !outlineEl());
 
   // 触屏长按滑轨空白处 / 滚动条滑块同样不弹
   touchAt("touchstart", 578, 300, railMain);
@@ -5351,8 +5703,27 @@ async function testReadingFeatures() {
   check("触屏长按滚动条滑块不弹全局大纲", !outlineEl());
   touchAt("touchend", 592, 500, railMain);
   view.openGlobalOutline();
+  check(
+    "大纲打开瞬间禁用过渡，直接出现在最终位置（不从最右边滑过来）",
+    outlineEl()?.classList.contains("lsr-outline-enter")
+  );
   await hold(0);
   check("直接打开大纲用于设置测试", !!outlineEl());
+  // 触屏在横条上滑动（不按滑块）：面板保持打开，纲目跟着手指滑到对应条目，卡片不弹出
+  railMain.dispatchEvent(
+    new (window as any).MouseEvent("pointerdown", { clientX: 578, clientY: 500, bubbles: true })
+  );
+  touchAt("touchstart", 578, 500, railMain);
+  touchAt("touchmove", 578, 6, railMain);
+  check(
+    "触屏沿横条滑动时大纲纲目跟着滑到对应位置且不收起",
+    !!outlineEl() &&
+      activeOutlineId() === ids[0] &&
+      railTrack.classList.contains("lsr-rail-no-card"),
+    `active=${activeOutlineId()} noCard=${railTrack.classList.contains("lsr-rail-no-card")}`
+  );
+  touchAt("touchcancel", 578, 6, railMain);
+  check("触屏滑动结束后面板保持打开", !!outlineEl());
   // 搜索按标题筛，折叠箭头收起下级（当前两个标题同为一级，用 id 直接验证折叠集合）
   const search: any = outlineEl().querySelector(".lsr-outline-search");
   search.value = String(tocItems[1].textContent).slice(0, 3);
@@ -5475,6 +5846,55 @@ async function testReadingFeatures() {
     outlineScrolls.length === 1 && !!outlineEl(),
     `scrollTo=${outlineScrolls.join(",")}`
   );
+
+  // 点大纲里的大标题，跳转落点把它放在视口顶部 +12px，紧随其后的下级标题也在
+  // 80px 判定带内：平滑滚动不能把高亮抢到下级标题；手动滚动后才恢复跟随。
+  moveTo(200, 500);
+  const denseH0: any = body.querySelector("#" + ids[0]);
+  const denseH1: any = body.querySelector("#" + ids[1]);
+  const origDense0 = denseH0.getBoundingClientRect;
+  const origDense1 = denseH1.getBoundingClientRect;
+  denseH0.getBoundingClientRect = () => ({
+    top: 1000 - reader.scrollTop,
+    bottom: 1060 - reader.scrollTop,
+    left: 0,
+    right: 600,
+    width: 600,
+    height: 60,
+  });
+  denseH1.getBoundingClientRect = () => ({
+    top: 1060 - reader.scrollTop,
+    bottom: 1120 - reader.scrollTop,
+    left: 0,
+    right: 600,
+    width: 600,
+    height: 60,
+  });
+  reader.scrollTop = 0;
+  view.layoutRail();
+  outlineScrolls.length = 0;
+  (outlineEl().querySelectorAll(".lsr-outline-main")[0] as any).click();
+  reader.scrollTop = 988; // 1000 - 12：跳转落点，下级标题此时在 +72px 处
+  reader.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+  check(
+    "点大纲标题跳转后，平滑滚动不会把高亮抢到紧邻的下级标题",
+    activeOutlineId() === ids[0] && view.activeTocId === ids[0],
+    `outline=${activeOutlineId()} active=${view.activeTocId}`,
+  );
+  await hold(300);
+  reader.scrollTop = 1100;
+  reader.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+  check(
+    "跳转停稳后的手动滚动恢复按当前章节高亮",
+    activeOutlineId() === ids[1],
+    `outline=${activeOutlineId()} active=${view.activeTocId}`
+  );
+  denseH0.getBoundingClientRect = origDense0;
+  denseH1.getBoundingClientRect = origDense1;
+  reader.scrollTop = 0;
+  view.layoutRail();
+  view.activeTocId = ids[0];
+  view.renderTocActive();
   reader.scrollTo = origScrollTo2;
   plugin.settings.outlineKeepOpen = false;
   plugin.settings.outlineFontSize = beforeFont;
@@ -5641,9 +6061,9 @@ async function testReadingFeatures() {
   const css = fs.readFileSync("styles.css", "utf8");
   check(
     "样式里圆点与历史浮层都在",
-    css.includes(".lsr-rail-dot") &&
+      css.includes(".lsr-rail-dot") &&
       css.includes(".lsr-rail-dot.is-active") &&
-      css.includes(".lsr-rail-dot:hover") &&
+      css.includes(".lsr-rail-dot.is-near") &&
       css.includes(".lsr-rail-point") &&
       css.includes(".lsr-rail-line") &&
       css.includes(".lsr-rail-label") &&
@@ -7455,6 +7875,7 @@ function testMobileBottomInset() {
   await testEmptyDirs();
   await testRootLevelBooks();
   await testLibPanel();
+  await testReaderLinksAndMedia();
   await testReaderLayout();
   testMobileBottomInset();
   await testTocAnchor();
