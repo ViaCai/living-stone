@@ -73,6 +73,8 @@ const OUTLINE_MOVE_TOL = 8;
 /** 大纲点标题后的平滑滚动停多久算「跳转结束」：之后的滚动事件才视为用户手动滚的 */
 const TOC_JUMP_SETTLE_MS = 240;
 
+/** 阅读区里可直接显示的图片扩展名 */
+const IMAGE_EMBED_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp", "avif"]);
 /** 阅读区里可直接播放的嵌入媒体扩展名 */
 const AUDIO_EMBED_EXTS = new Set([
   "mp3", "m4a", "wav", "ogg", "oga", "flac", "aac", "opus", "weba",
@@ -101,15 +103,24 @@ function readViewState(raw: unknown): {
   context?: string;
   mark?: string;
   line?: number;
+  fromHistory?: boolean;
 } {
   if (!raw || typeof raw !== "object") return {};
-  const s = raw as { path?: unknown; query?: unknown; context?: unknown; mark?: unknown; line?: unknown };
+  const s = raw as {
+    path?: unknown;
+    query?: unknown;
+    context?: unknown;
+    mark?: unknown;
+    line?: unknown;
+    fromHistory?: unknown;
+  };
   return {
     path: typeof s.path === "string" ? s.path : undefined,
     query: typeof s.query === "string" ? s.query : undefined,
     context: typeof s.context === "string" ? s.context : undefined,
     mark: typeof s.mark === "string" ? s.mark : undefined,
     line: typeof s.line === "number" && Number.isFinite(s.line) ? s.line : undefined,
+    fromHistory: s.fromHistory === true,
   };
 }
 
@@ -177,6 +188,10 @@ export class ReaderView extends ItemView {
   private railFocusY: number | null = null;
   /** 当前焦点横线的命中长度：跟着线长伸缩，线够不到正文右缘时至少伸到正文右缘 */
   private railFocusWidth = RAIL_LINE_BASE;
+  /** 上次写进 --rail-avail-w 的值：值没变就不写，避免每次 mousemove 让整排圆点重算样式 */
+  private railAvailW = "";
+  /** 此刻被拉长（is-prox）的圆点：指针离开后只复位这几个，不再整排重写 123 个点 */
+  private railProx = new Set<HTMLElement>();
   /** 指针/手指此刻是否停在滑轨带里：滚动时用它决定跟滑块还是跟指针 */
   private railPointerActive = false;
   /** 指针/手指最后一次的视口坐标：滚动时判断它是否正压在横线上，优先保留它那张卡片 */
@@ -420,6 +435,7 @@ export class ReaderView extends ItemView {
           context: s.context,
           mark: s.mark,
           line: s.line,
+          fromHistory: s.fromHistory,
         });
       else {
         // 索引还没建好（插件刚启动）时先记下来，onOpen / 索引就绪后再补
@@ -450,11 +466,18 @@ export class ReaderView extends ItemView {
     context?: string;
     mark?: string;
     line?: number;
+    fromHistory?: boolean;
   }) {
     if (!s.path) return;
     const book = this.resolveBook(s.path);
     if (!book) return;
-    await this.openBook(book, { query: s.query, context: s.context, mark: s.mark, line: s.line });
+    await this.openBook(book, {
+      query: s.query,
+      context: s.context,
+      mark: s.mark,
+      line: s.line,
+      fromHistory: s.fromHistory,
+    });
   }
 
   // ---------------------------------------------------------------- 打开
@@ -475,6 +498,8 @@ export class ReaderView extends ItemView {
     // 同一篇已经开着：不重读、不重渲染。搜索结果连续点同一本的不同命中处时，
     // 原来每次都走完整重载（几 MB 的文档要等很久），这里只换定位与高亮。
     if (this.currentBook?.path === book.path && this.prepared && !this.loading) {
+      // 从书库等入口点到当前这本：不重载，但历史照样要更新成最新一次阅读
+      this.plugin.rememberRecent(book.path, { keepOrder: !!opts.fromHistory });
       if (opts.mark) {
         this.jumpMark = decodeMarkTarget(opts.mark);
         if (this.jumpToMarkTarget()) return;
@@ -569,7 +594,7 @@ export class ReaderView extends ItemView {
     dlog(
       `prepare 完成 正文 ${this.prepared.text.length} 字 / 目录 ${this.prepared.toc.length} 节 / 轻量渲染=${this.largeDoc}`
     );
-    this.plugin.rememberRecent(book.path);
+    this.plugin.rememberRecent(book.path, { keepOrder: !!opts.fromHistory });
     // 书库侧栏的「当前这本」高亮跟着切（切书不一定触发 active-leaf-change）
     this.plugin.markCurrentBook?.();
     // 用户切书了：取消上一轮预热，改暖「正在阅读」里的下一本
@@ -1854,6 +1879,7 @@ export class ReaderView extends ItemView {
     this.railCardDot = null;
     this.railCardId = "";
     this.railDotPositions = [];
+    this.railProx.clear();
     this.railFocusY = null;
     this.railFocusByScroll = false;
     this.clearTocJumpPin();
@@ -1863,6 +1889,9 @@ export class ReaderView extends ItemView {
       return;
     }
     rail.removeClass("lsr-hidden");
+    // 基础命中长度只量一次：此前每个圆点各调一次 railHitWidth → 每点一次
+    // getBoundingClientRect + getComputedStyle，标题多的书连渲染都慢
+    const baseHit = this.railHitWidth(RAIL_LINE_BASE);
     for (const t of toc) {
       // 不写 aria-label / title：Obsidian 会把它变成额外的黑色标题气泡，
       // 和纲目卡片叠成两个提示。用 aria-labelledby 指向卡片里的标题，
@@ -1877,7 +1906,7 @@ export class ReaderView extends ItemView {
       // 按高斯正常拉长（最长 46px），允许画到文字上方。命中区跟随线长；线还不够长时，
       // 命中区至少延伸到正文右缘，保证空白间隙也能触发。
       dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
-      dot.style.setProperty("--rail-hit-w", this.railHitWidth(RAIL_LINE_BASE) + "px");
+      dot.style.setProperty("--rail-hit-w", baseHit + "px");
       dot.style.setProperty("--rail-h", RAIL_LINE_H_BASE + "px");
       dot.style.setProperty(
         "--rail-label-w",
@@ -2071,7 +2100,9 @@ export class ReaderView extends ItemView {
    * 注意：横线与命中区都可以画到文字上方，不受这个边界约束。
    */
   private railTextRight(): number {
-    const body = this.readerEl?.querySelector<HTMLElement>(".lsr-body");
+    const body = this.bodyEl?.isConnected
+      ? this.bodyEl
+      : this.readerEl?.querySelector<HTMLElement>(".lsr-body");
     if (!body || !body.isConnected) return -Infinity;
     const r = body.getBoundingClientRect();
     if (!r.width) return -Infinity;
@@ -2274,6 +2305,20 @@ export class ReaderView extends ItemView {
     return nearest;
   }
 
+  /**
+   * 只把跟上次不同的长度写进内联样式：鼠标每动一帧都会重算一遍，整排重复 setProperty
+   * 会让浏览器把全部圆点的样式重新算一次，标题多的书在滑轨上扫两下就卡。
+   */
+  private applyRailDotSize(dot: HTMLElement, w: number, h: number, hit: number) {
+    const wS = w + "px";
+    const hS = h + "px";
+    const hitS = hit + "px";
+    if (dot.style.getPropertyValue("--rail-w") !== wS) dot.style.setProperty("--rail-w", wS);
+    if (dot.style.getPropertyValue("--rail-hit-w") !== hitS)
+      dot.style.setProperty("--rail-hit-w", hitS);
+    if (dot.style.getPropertyValue("--rail-h") !== hS) dot.style.setProperty("--rail-h", hS);
+  }
+
   /** 按离指针的远近重画横线长度：近处拉长变亮，最近的一条弹出纲目预览 */
   private updateRailFocus(y: number | null, showCard = true, byScroll = false) {
     const rail = this.railEl;
@@ -2281,22 +2326,27 @@ export class ReaderView extends ItemView {
     // 全局大纲面板打开时只保留横线伸缩，标题与正文卡片统一收起
     this.railNoCard = !showCard || !!this.outlinePanel;
     rail.toggleClass("lsr-rail-no-card", this.railNoCard);
-    // 窄窗口里卡片不能按标题字数硬撑宽度：留出横线 + 两侧余量后按可用宽度收窄
+    // 窄窗口里卡片不能按标题字数硬撑宽度：留出横线 + 两侧余量后按可用宽度收窄。
+    // 值没变就不重写：改这个变量会让全部 123 个圆点卡片宽度重算。
     const hostWidth = rail.parentElement?.clientWidth ?? window.innerWidth;
-    rail.style.setProperty(
-      "--rail-avail-w",
-      Math.max(160, hostWidth - RAIL_LINE_MAX - 24) + "px"
-    );
+    const availW = Math.max(160, hostWidth - RAIL_LINE_MAX - 24) + "px";
+    if (availW !== this.railAvailW) {
+      this.railAvailW = availW;
+      rail.style.setProperty("--rail-avail-w", availW);
+    }
+    // 正文右缘到滑轨的距离每帧只量一次：以前每个圆点各调一次 railHitWidth，
+    // 每次都要 getBoundingClientRect + getComputedStyle，123 个标题就是 123 次强制样式计算
+    const gap = this.railTextGap();
+    const baseHit = Math.max(RAIL_LINE_BASE, gap);
     if (y === null || !this.railDotPositions.length) {
       this.railFocusY = null;
       this.railFocusByScroll = false;
-      this.railFocusWidth = this.railHitWidth(RAIL_LINE_BASE);
-      for (const { dot } of this.railDotPositions) {
-        dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
-        dot.style.setProperty("--rail-hit-w", this.railHitWidth(RAIL_LINE_BASE) + "px");
-        dot.style.setProperty("--rail-h", RAIL_LINE_H_BASE + "px");
+      this.railFocusWidth = baseHit;
+      for (const dot of this.railProx) {
+        this.applyRailDotSize(dot, RAIL_LINE_BASE, RAIL_LINE_H_BASE, baseHit);
         dot.removeClass("is-prox");
       }
+      this.railProx.clear();
       this.setRailNear(null);
       if (this.outlinePanel) this.positionGlobalOutline(this.outlinePanel);
       return;
@@ -2308,34 +2358,37 @@ export class ReaderView extends ItemView {
     const height = railRect.height || rail.clientHeight || 1;
     let nearest: HTMLElement | null = null;
     let nearestDist = Infinity;
+    let nearestHit = baseHit;
     for (const { dot, pct } of this.railDotPositions) {
       const dist = Math.abs(localY - (pct / 100) * height);
       if (dist < nearestDist) {
         nearestDist = dist;
         nearest = dot;
+        nearestHit = baseHit;
       }
       if (dist <= RAIL_FOCUS_RADIUS) {
         // 高斯钟形衰减：焦点附近饱满、离远快速缩回基础长度，和 gogoga outline 一致。
         // 线性衰减会让十几条横杠一起渐变，拖出一条长长的渐变链，不是那个效果。
         const factor = Math.exp(-(dist * dist) / (2 * RAIL_FOCUS_SIGMA * RAIL_FOCUS_SIGMA));
         const width = RAIL_LINE_BASE + (RAIL_LINE_MAX - RAIL_LINE_BASE) * factor;
-        const height = RAIL_LINE_H_BASE + (RAIL_LINE_H_MAX - RAIL_LINE_H_BASE) * factor;
+        const lineH = RAIL_LINE_H_BASE + (RAIL_LINE_H_MAX - RAIL_LINE_H_BASE) * factor;
         // 线长按高斯原样（可到 46px）；命中区与线等长，线够不到正文右缘时才延伸过去
-        dot.style.setProperty("--rail-w", Math.round(width) + "px");
-        dot.style.setProperty("--rail-hit-w", Math.round(this.railHitWidth(width)) + "px");
-        dot.style.setProperty("--rail-h", Math.round(height) + "px");
-        dot.addClass("is-prox");
-      } else {
-        dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
-        dot.style.setProperty("--rail-hit-w", this.railHitWidth(RAIL_LINE_BASE) + "px");
-        dot.style.setProperty("--rail-h", RAIL_LINE_H_BASE + "px");
+        const w = Math.round(width);
+        const hit = Math.round(Math.max(width, gap));
+        this.applyRailDotSize(dot, w, Math.round(lineH), hit);
+        if (!this.railProx.has(dot)) {
+          this.railProx.add(dot);
+          dot.addClass("is-prox");
+        }
+        if (dist === nearestDist) nearestHit = hit;
+      } else if (this.railProx.delete(dot)) {
+        // 只复位刚从焦点带滑出去的那几个点，不再把其余 100 多个点每帧重写一遍
+        this.applyRailDotSize(dot, RAIL_LINE_BASE, RAIL_LINE_H_BASE, baseHit);
         dot.removeClass("is-prox");
       }
     }
     // 判定带宽度跟着最近那条横线的命中长度走：线长带宽、线短带窄
-    this.railFocusWidth = nearest
-      ? Number.parseFloat(nearest.style.getPropertyValue("--rail-hit-w")) || this.railHitWidth(RAIL_LINE_BASE)
-      : this.railHitWidth(RAIL_LINE_BASE);
+    this.railFocusWidth = nearest ? nearestHit : baseHit;
     // 卡片挂在滑块附近那条横线上，但内容按当前章节取：正在读第二节时就不会提前
     // 显示第三节标题；普通悬停/按压横线仍显示那条横线自己的标题
     const sourceId =
@@ -2446,7 +2499,9 @@ export class ReaderView extends ItemView {
     const total = reader.scrollHeight || 1;
     this.railDims = `${reader.scrollHeight}|${reader.clientHeight}`;
     const readerTop = reader.getBoundingClientRect().top;
-    this.railDotPositions = [];
+    // 先量完所有标题的位置，再统一写回：原来写一次 top 又量下一个标题，
+    // 几十上百个圆点时每次写入都要等浏览器重新布局，开书和调宽窗口都会卡
+    const next: { dot: HTMLElement; pct: number; offset: number }[] = [];
     for (const dot of dots) {
       const id = dot.dataset.id ?? "";
       const el = reader.querySelector<HTMLElement>("#" + id);
@@ -2454,11 +2509,19 @@ export class ReaderView extends ItemView {
       const y = el.getBoundingClientRect().top - readerTop + reader.scrollTop;
       const ratio = maxScroll > 1 ? y / maxScroll : y / total;
       const pct = Math.min(99.4, Math.max(0.6, ratio * 100));
-      dot.style.top = pct.toFixed(2) + "%";
-      dot.classList.toggle("label-below", pct < 18);
-      dot.classList.toggle("label-above", pct > 82);
-      this.railDotPositions.push({ dot, pct, offset: y });
+      next.push({ dot, pct, offset: y });
     }
+    const baseHit = this.railHitWidth(RAIL_LINE_BASE);
+    for (const item of next) {
+      item.dot.style.top = item.pct.toFixed(2) + "%";
+      item.dot.classList.toggle("label-below", item.pct < 18);
+      item.dot.classList.toggle("label-above", item.pct > 82);
+      // 重排后命中长度可能变了，统一回到基础长度，焦点由下面的 updateRailFocus 重算
+      this.applyRailDotSize(item.dot, RAIL_LINE_BASE, RAIL_LINE_H_BASE, baseHit);
+      item.dot.removeClass("is-prox");
+    }
+    this.railProx.clear();
+    this.railDotPositions = next;
     // 重排后圆点位置变了，指针还停在滑轨上时就按新位置重算邻近长度
     if (this.railFocusY !== null) {
       this.updateRailFocus(this.railFocusY, !this.railNoCard, this.railFocusByScroll);
@@ -3021,7 +3084,7 @@ export class ReaderView extends ItemView {
       const openAnother = () => {
         fired = true;
         pop.remove();
-        void this.plugin.openInNewTab?.(book, {});
+        void this.plugin.openInNewTab?.(book, { fromHistory: true });
       };
       item.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
@@ -3052,7 +3115,7 @@ export class ReaderView extends ItemView {
           return;
         }
         pop.remove();
-        void this.plugin.activateReader?.(book, {});
+        void this.plugin.activateReader?.(book, { fromHistory: true });
       });
     }
 
@@ -3097,7 +3160,7 @@ export class ReaderView extends ItemView {
       items.push({
         icon: "external-link",
         label: "在新标签页打开",
-        onClick: () => void this.plugin.openInNewTab(book),
+        onClick: () => void this.plugin.openInNewTab(book, { fromHistory: true }),
       });
     }
     items.push({
@@ -3601,21 +3664,21 @@ export class ReaderView extends ItemView {
   }
 
   /**
-   * 把 MarkdownRenderer 画出来的音频 / 视频嵌入补成真正可播放的媒体元素。
-   * 自定义视图没有 Obsidian 阅读视图里的内嵌加载器，渲染结果往往只是
-   * 一个带 src 的 .internal-embed 空壳；这里按 vault 资源地址重建 audio / video，
-   * 并给已经渲染出的媒体补上 controls / 解析相对路径。
+   * 把阅读区里的嵌入图片 / 音频 / 视频补成真正可见、可播放的元素。
+   *
+   * 两条来源：
+   *  1. 轻量渲染（大文档）输出的 `.lsr-embed` 占位块，只有目标路径；
+   *  2. MarkdownRenderer 画出的 `.internal-embed` 空壳（自定义视图没有阅读视图的
+   *     内嵌加载器，图片、音频、视频都可能只是一个空 div / 未解析的相对地址）。
+   * 顺手把正文里相对路径的 <img> 也解析成 vault 资源地址。
    */
   private enhanceBodyEmbeds(body: HTMLElement) {
     const sourcePath = this.currentBook?.path ?? "";
-    const resolveMediaSrc = (raw: string): string => {
-      const target = raw.split("|")[0].split("#")[0].trim();
-      if (!target) return "";
-      if (MEDIA_SCHEME_RE.test(target)) return target;
-      const file = this.app.metadataCache?.getFirstLinkpathDest?.(target, sourcePath);
-      if (file && typeof this.app.vault?.getResourcePath === "function") {
+    const resourceOf = (file: { path?: string } | null | undefined): string => {
+      if (!file) return "";
+      if (typeof this.app.vault?.getResourcePath === "function") {
         try {
-          const src = this.app.vault.getResourcePath(file);
+          const src = this.app.vault.getResourcePath(file as never);
           if (src) return src;
         } catch {
           /* 退回适配器解析 */
@@ -3624,20 +3687,66 @@ export class ReaderView extends ItemView {
       const adapter = this.app.vault?.adapter as
         | { getResourcePath?: (path: string) => string }
         | undefined;
-      if (typeof adapter?.getResourcePath === "function") {
+      if (file.path && typeof adapter?.getResourcePath === "function") {
         try {
-          return adapter.getResourcePath(target) || "";
+          return adapter.getResourcePath(file.path) || "";
         } catch {
-          /* 找不到资源就不改 src，保留原始地址 */
+          /* 找不到资源就返回空 */
         }
       }
       return "";
     };
-    const mediaKind = (raw: string): "audio" | "video" | "" => {
+    const resolveMediaSrc = (raw: string): string => {
+      const target = raw.split("|")[0].split("#")[0].trim();
+      if (!target) return "";
+      if (MEDIA_SCHEME_RE.test(target)) return target;
+      let decoded = target;
+      try {
+        decoded = decodeURIComponent(target);
+      } catch {
+        /* 不是合法编码就按原样找 */
+      }
+      const tries = decoded !== target ? [target, decoded] : [target];
+      for (const t of tries) {
+        const file = this.app.metadataCache?.getFirstLinkpathDest?.(t, sourcePath);
+        const src = resourceOf(file);
+        if (src) return src;
+      }
+      // Markdown 里常见的相对写法（../images/x.jpg）：按当前书所在目录拼出 vault 路径
+      const dir = sourcePath.includes("/") ? sourcePath.slice(0, sourcePath.lastIndexOf("/")) : "";
+      const baseParts = dir ? dir.split("/") : [];
+      const adapter = this.app.vault?.adapter as
+        | { getResourcePath?: (path: string) => string }
+        | undefined;
+      for (const t of tries) {
+        const parts = t.startsWith("/") ? [] : baseParts.slice();
+        for (const seg of t.split("/")) {
+          if (!seg || seg === ".") continue;
+          if (seg === "..") parts.pop();
+          else parts.push(seg);
+        }
+        const rel = parts.join("/");
+        if (!rel) continue;
+        const abs = this.app.vault?.getAbstractFileByPath?.(rel);
+        const src = resourceOf(abs);
+        if (src) return src;
+        if (typeof adapter?.getResourcePath === "function") {
+          try {
+            const got = adapter.getResourcePath(rel);
+            if (got) return got;
+          } catch {
+            /* 继续尝试下一个候选 */
+          }
+        }
+      }
+      return "";
+    };
+    const mediaKind = (raw: string): "audio" | "video" | "image" | "" => {
       const target = raw.split("|")[0].split("#")[0].split("?")[0].trim();
       const dot = target.lastIndexOf(".");
       if (dot < 0) return "";
       const ext = target.slice(dot + 1).toLowerCase();
+      if (IMAGE_EMBED_EXTS.has(ext)) return "image";
       if (AUDIO_EMBED_EXTS.has(ext)) return "audio";
       if (VIDEO_EMBED_EXTS.has(ext)) return "video";
       return "";
@@ -3651,14 +3760,46 @@ export class ReaderView extends ItemView {
       media.classList.add("lsr-media");
     };
 
-    // 1. 嵌入容器：空壳或只带相对路径的子媒体都补全
+    // 1. 嵌入容器：轻量渲染占位块 + MarkdownRenderer 空壳，图片 / 音视频一并补全
     const embeds = Array.from(
-      body.querySelectorAll<HTMLElement>(".internal-embed, .media-embed, .file-embed")
+      body.querySelectorAll<HTMLElement>(".lsr-embed, .internal-embed, .media-embed, .file-embed")
     );
     for (const el of embeds) {
-      const raw = (el.getAttribute("src") || el.getAttribute("data-src") || "").trim();
+      const raw = (
+        el.getAttribute("data-lsr-embed") ||
+        el.getAttribute("src") ||
+        el.getAttribute("data-src") ||
+        ""
+      ).trim();
+      const alias = (el.getAttribute("data-lsr-embed-alias") || "").trim();
       const kind = mediaKind(raw);
       if (!kind) continue;
+      if (kind === "image") {
+        let img = el.querySelector<HTMLImageElement>("img");
+        if (!img) {
+          const src = resolveMediaSrc(raw);
+          if (!src) continue;
+          img = el.ownerDocument.createElement("img");
+          img.setAttribute("src", src);
+          const base = raw.split("|")[0].split("#")[0].split("/").pop() ?? "";
+          const alt = alias && !/^(?:\d+|\d+x\d+)$/.test(alias) ? alias : base;
+          img.setAttribute("alt", alt);
+          // `![[图.jpg|300]]` 的别名是像素宽度；`![[图.jpg|说明]]` 的别名当 alt
+          if (/^\d+$/.test(alias)) img.style.setProperty("width", `${alias}px`);
+          el.appendChild(img);
+        } else {
+          const current = img.getAttribute("src") || "";
+          if (!current || !MEDIA_SCHEME_RE.test(current)) {
+            const src = resolveMediaSrc(current || raw);
+            if (src) img.setAttribute("src", src);
+          }
+          if (alias && !img.getAttribute("alt")) {
+            img.setAttribute("alt", /^(?:\d+|\d+x\d+)$/.test(alias) ? baseName(raw) : alias);
+          }
+        }
+        el.classList.add("lsr-image-embed");
+        continue;
+      }
       const existing = el.querySelector<HTMLMediaElement>("audio, video");
       if (existing) {
         ensureControls(existing);
@@ -3690,6 +3831,20 @@ export class ReaderView extends ItemView {
         const src = resolveMediaSrc(raw);
         if (src) media.setAttribute("src", src);
       }
+    }
+
+    // 3. 普通 <img>（![说明](相对路径)）：相对地址 / URL 编码同样解析成 vault 资源
+    const images = Array.from(body.querySelectorAll<HTMLImageElement>("img"));
+    for (const img of images) {
+      const raw = (img.getAttribute("src") || "").trim();
+      if (raw && !MEDIA_SCHEME_RE.test(raw)) {
+        const src = resolveMediaSrc(raw);
+        if (src) img.setAttribute("src", src);
+      }
+    }
+
+    function baseName(raw: string): string {
+      return raw.split("|")[0].split("#")[0].split("/").pop() ?? "";
     }
   }
 

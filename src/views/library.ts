@@ -45,10 +45,10 @@ interface RootGroup {
 
 /** 展平后的行：树逻辑上全展开，DOM 里只保留视口附近的一小段 */
 type FlatRow =
-  | { kind: "lib"; depth: number; group: RootGroup }
-  | { kind: "dir"; depth: number; node: TreeNode; rootPath: string; rootIndex: number }
-  | { kind: "empty"; depth: number; node: TreeNode; rootPath: string; rootIndex: number }
-  | { kind: "book"; depth: number; book: BookMeta };
+  | { kind: "lib"; depth: number; group: RootGroup; folder: number }
+  | { kind: "dir"; depth: number; node: TreeNode; rootPath: string; rootIndex: number; folder: number }
+  | { kind: "empty"; depth: number; node: TreeNode; rootPath: string; rootIndex: number; folder: number }
+  | { kind: "book"; depth: number; book: BookMeta; folder: number };
 
 /** 正在阅读书架上的条目：普通书是 md，文件夹整夹算一本 */
 interface NowEntry {
@@ -155,12 +155,22 @@ export class LibrarySidebarView extends ItemView {
   private treeWindowEl: HTMLElement | null = null;
   /** 撑出总滚动高度的占位层；展开/折叠后要跟着行数改高度 */
   private spacerEl: HTMLElement | null = null;
+  /** 吸顶文件夹条的插槽与按钮；滚进某个文件夹的书中间时把所属文件夹钉在树顶部，点一下折叠 */
+  private pinSlotEl: HTMLElement | null = null;
+  private pinEl: HTMLButtonElement | null = null;
+  /** 当前吸顶的是哪一行 / 哪个键；行号或键变了才重建条里的文字 */
+  private pinSig = "";
+  private pinTarget: { index: number; key: string } | null = null;
+  /** 折叠后落位的那一下先不弹吸顶条，免得父文件夹盖住刚折叠好的这一行 */
+  private pinMutedTop = -1;
   private ignoredEl: HTMLElement | null = null;
   private treeScrollRaf = 0;
   /** 行元素 → 行数据，事件委托时按它找到对应的书/目录 */
   private rowData = new WeakMap<HTMLElement, FlatRow | { kind: "flat-book"; book: BookMeta }>();
   /** 长按状态放在容器上，滚动重建行时不会残留旧监听器 */
-  private press = { row: null as HTMLElement | null, timer: 0, fired: false, x: 0, y: 0 };
+  private press = { row: null as HTMLElement | null, timer: 0, fired: false, moved: false, x: 0, y: 0 };
+  /** 手指滑动 / 列表滚动后，个别移动端 WebView 仍会补发一次 click：这一下不能当成点书 */
+  private suppressClick = false;
   private treeEl: HTMLElement | null = null;
   /** 「已忽略」区块是否展开：默认折叠，只留一行计数，点开才列出被拿掉的目录 */
   private ignoreOpen = false;
@@ -470,25 +480,31 @@ export class LibrarySidebarView extends ItemView {
     }
     this.press.row = null;
     this.press.fired = false;
+    this.press.moved = false;
+    this.suppressClick = false;
   }
 
-  /** 按展开态把当前可见的树摊平成行；只算数据，不建 DOM */
+  /** 按展开态把当前可见的树摊平成行；只算数据，不建 DOM。folder 记所属目录 / 书库行的下标 */
   private flattenTreeRows(): FlatRow[] {
     const out: FlatRow[] = [];
-    const walk = (node: TreeNode, depth: number, rootPath: string, rootIndex: number) => {
+    const walk = (node: TreeNode, depth: number, rootPath: string, rootIndex: number, parent: number) => {
       const empty = node.count === 0 && node.children.length === 0 && node.books.length === 0;
-      out.push(empty
-        ? { kind: "empty", depth, node, rootPath, rootIndex }
-        : { kind: "dir", depth, node, rootPath, rootIndex });
+      const self = out.length;
+      out.push(
+        empty
+          ? { kind: "empty", depth, node, rootPath, rootIndex, folder: parent }
+          : { kind: "dir", depth, node, rootPath, rootIndex, folder: parent }
+      );
       if (empty || !this.expanded.has(node.rel)) return;
-      for (const child of node.children) walk(child, depth + 1, rootPath, rootIndex);
-      for (const book of node.books) out.push({ kind: "book", depth, book });
+      for (const child of node.children) walk(child, depth + 1, rootPath, rootIndex, self);
+      for (const book of node.books) out.push({ kind: "book", depth, book, folder: self });
     };
     for (const g of this.rootGroups()) {
-      out.push({ kind: "lib", depth: 0, group: g });
+      const self = out.length;
+      out.push({ kind: "lib", depth: 0, group: g, folder: -1 });
       if (!this.expanded.has(g.key)) continue;
-      for (const child of g.tree.children) walk(child, 1, g.path, g.index);
-      for (const book of g.tree.books) out.push({ kind: "book", depth: 0, book });
+      for (const child of g.tree.children) walk(child, 1, g.path, g.index, self);
+      for (const book of g.tree.books) out.push({ kind: "book", depth: 0, book, folder: self });
     }
     return out;
   }
@@ -1548,7 +1564,24 @@ export class LibrarySidebarView extends ItemView {
         const link = coverLink(raw);
         if (link) {
           const file = this.app.metadataCache.getFirstLinkpathDest(link, book.path);
-          if (file) info.img = this.app.vault.adapter.getResourcePath(file.path);
+          if (file) {
+            // 优先用 vault.getResourcePath：移动端 / 桌面端都会给出可用的 app:// 资源地址；
+            // adapter 兜底给旧版本或测试桩用
+            try {
+              if (typeof this.app.vault.getResourcePath === "function") {
+                info.img = this.app.vault.getResourcePath(file);
+              }
+            } catch {
+              /* 退回适配器解析 */
+            }
+            if (!info.img) {
+              try {
+                info.img = this.app.vault.adapter.getResourcePath(file.path);
+              } catch {
+                /* 找不到资源就按文字封面显示 */
+              }
+            }
+          }
         }
         if (!info.img) info.preview = plainPreview(raw);
       } catch {
@@ -1598,6 +1631,7 @@ export class LibrarySidebarView extends ItemView {
     const total = this.flatRows.length;
     if (!total) {
       win.replaceChildren();
+      this.updatePin(-1);
       return;
     }
     const start = Math.max(0, Math.floor(tree.scrollTop / ROW_H) - OVERSCAN);
@@ -1608,6 +1642,76 @@ export class LibrarySidebarView extends ItemView {
     // 刚定位过的行：窗口重画后按行号把高亮贴回去
     const pending = this.revealRow;
     if (pending && Date.now() < pending.until) this.markRevealRow(pending.index);
+    this.updatePin(Math.max(0, Math.min(total - 1, Math.floor(tree.scrollTop / ROW_H))));
+  }
+
+  /**
+   * 目录树吸顶条：视口最上面一行属于某个书库 / 文件夹（书、子文件夹、空文件夹都算）时，
+   * 把它钉在树顶部——各个书库和文件夹都能吸顶。
+   * 它自己那行已经滚到视口上面才显示；点一下折叠它并回到它的位置。
+   */
+  private updatePin(first: number) {
+    const slot = this.pinSlotEl;
+    const pin = this.pinEl;
+    if (!slot || !pin) return;
+    const tree = this.treeEl;
+    const hide = () => {
+      this.pinTarget = null;
+      this.pinSig = "";
+      slot.toggleClass("is-shown", false);
+    };
+    // 刚点了吸顶条折叠完：让折叠后的目录行露出来，滚动一下再按常规判断
+    if (tree && this.pinMutedTop >= 0 && tree.scrollTop === this.pinMutedTop) {
+      hide();
+      return;
+    }
+    this.pinMutedTop = -1;
+    const row = first >= 0 ? this.flatRows[first] : undefined;
+    const ownerIdx = row ? row.folder : -1;
+    const owner = ownerIdx >= 0 && ownerIdx < first ? this.flatRows[ownerIdx] : undefined;
+    // 书库行和文件夹行都能吸顶
+    if (!owner || (owner.kind !== "dir" && owner.kind !== "lib")) {
+      hide();
+      return;
+    }
+    const key = owner.kind === "lib" ? owner.group.key : owner.node.rel;
+    const name = owner.kind === "lib" ? owner.group.name : owner.node.name;
+    const count = owner.kind === "lib" ? owner.group.tree.count : owner.node.count;
+    this.pinTarget = { index: ownerIdx, key };
+    slot.toggleClass("is-shown", true);
+    const sig = `${ownerIdx}|${key}`;
+    if (this.pinSig !== sig) {
+      this.pinSig = sig;
+      pin.empty();
+      const caret = pin.createSpan({ cls: "lsb-caret is-open" });
+      setPluginIcon(caret, "chevron-right", "▸");
+      pin.createSpan({ cls: "lsb-pin-name", text: name });
+      pin.createSpan({ cls: "lsb-pin-count", text: String(count) });
+    }
+    const full =
+      owner.kind === "lib"
+        ? owner.group.path || owner.group.name
+        : key.split("/").filter(Boolean).join(" / ") || name;
+    pin.setAttr("aria-label", `折叠「${full}」`);
+    pin.setAttr("title", `点击折叠「${full}」`);
+  }
+
+  /** 点吸顶条：折叠它并把这行滚到视口顶部，让折叠结果直接看得见 */
+  private collapsePinned() {
+    const target = this.pinTarget;
+    if (!target || !this.expanded.has(target.key)) return;
+    this.expanded.delete(target.key);
+    void this.persistExpanded();
+    this.flatRows = this.flattenTreeRows();
+    this.syncTreeHeight();
+    const tree = this.treeEl;
+    if (tree) {
+      const last = Math.max(0, this.flatRows.length - 1);
+      tree.scrollTop = Math.max(0, Math.min(target.index, last) * ROW_H);
+      this.scrollMemo.tree = tree.scrollTop;
+      this.pinMutedTop = tree.scrollTop;
+    }
+    this.renderTreeWindow();
   }
 
   private createFlatRow(row: FlatRow, index: number): HTMLElement {
@@ -1723,9 +1827,20 @@ export class LibrarySidebarView extends ItemView {
 
   /** 滚动 + 点击全部委托在容器上；虚拟行随滚随建，不保留旧监听器 */
   private bindTreeEvents(tree: HTMLElement) {
+    const clearTimer = () => {
+      if (this.press.timer) window.clearTimeout(this.press.timer);
+      this.press.timer = 0;
+    };
+
     tree.addEventListener(
       "scroll",
       () => {
+        // 手指还按着时列表开始滚动 = 用户在滑列表，不是长按 / 点选：
+        // 取消长按计时并标成滑动，松手后若补发 click 也不会误切书
+        if (this.press.row) {
+          this.press.moved = true;
+          clearTimer();
+        }
         if (this.treeScrollRaf) return;
         this.treeScrollRaf = window.requestAnimationFrame(() => {
           this.treeScrollRaf = 0;
@@ -1743,30 +1858,47 @@ export class LibrarySidebarView extends ItemView {
       const book = this.library.byPath.get(row.getAttribute("data-path") ?? "");
       return book ? { row, book } : null;
     };
-    const clearTimer = () => {
-      if (this.press.timer) window.clearTimeout(this.press.timer);
-      this.press.timer = 0;
-    };
 
     tree.addEventListener("pointerdown", (e: PointerEvent) => {
       // 右键交给 contextmenu 弹「更多」，别让右键按住 450ms 误触「另开标签页」
       if (e.button !== 0) return;
+      this.suppressClick = false;
       const hit = bookFrom(e);
-      if (!hit) return;
+      if (!hit) {
+        clearTimer();
+        this.press.row = null;
+        return;
+      }
       clearTimer();
-      this.press = { row: hit.row, timer: 0, fired: false, x: e.clientX, y: e.clientY };
+      this.press = { row: hit.row, timer: 0, fired: false, moved: false, x: e.clientX, y: e.clientY };
       this.press.timer = window.setTimeout(() => {
         this.press.timer = 0;
+        if (this.press.moved) return;
         this.press.fired = true;
         void this.plugin.openInNewTab(hit.book);
       }, 450);
     });
     tree.addEventListener("pointermove", (e: PointerEvent) => {
-      if (this.press.timer && Math.abs(e.clientX - this.press.x) + Math.abs(e.clientY - this.press.y) > 10) clearTimer();
+      if (!this.press.row) return;
+      if (Math.abs(e.clientX - this.press.x) + Math.abs(e.clientY - this.press.y) > 8) {
+        this.press.moved = true;
+        clearTimer();
+      }
     });
-    tree.addEventListener("pointerup", clearTimer);
-    tree.addEventListener("pointercancel", clearTimer);
-    tree.addEventListener("pointerleave", clearTimer);
+    tree.addEventListener("pointerup", () => {
+      if (this.press.row && this.press.moved) this.suppressClick = true;
+      clearTimer();
+      this.press.row = null;
+    });
+    tree.addEventListener("pointercancel", () => {
+      if (this.press.row) this.suppressClick = true;
+      clearTimer();
+      this.press.row = null;
+    });
+    tree.addEventListener("pointerleave", () => {
+      if (this.press.row) this.press.moved = true;
+      clearTimer();
+    });
     tree.addEventListener("contextmenu", (e: MouseEvent) => {
       const t = e.target as HTMLElement | null;
       if (!t || t.closest("button")) return;
@@ -1791,13 +1923,18 @@ export class LibrarySidebarView extends ItemView {
       if (!open) return;
       e.preventDefault();
       clearTimer();
-      this.press = { row: null, timer: 0, fired: false, x: 0, y: 0 };
+      this.press = { row: null, timer: 0, fired: false, moved: false, x: 0, y: 0 };
       open();
     });
 
     tree.addEventListener("click", (e: MouseEvent) => {
       const t = e.target as HTMLElement | null;
       if (!t) return;
+      // 滑动 / 滚动收尾时补发的 click：直接吞掉，别把书切走、也别弹菜单
+      if (this.suppressClick) {
+        this.suppressClick = false;
+        return;
+      }
       const btn = t.closest("button") as HTMLElement | null;
       if (btn) {
         e.preventDefault();
@@ -1852,6 +1989,11 @@ export class LibrarySidebarView extends ItemView {
     this.flatRows = [];
     this.treeWindowEl = null;
     this.spacerEl = null;
+    this.pinSlotEl = null;
+    this.pinEl = null;
+    this.pinSig = "";
+    this.pinTarget = null;
+    this.pinMutedTop = -1;
 
     // 还没配置任何书库：跟「有书库但里面没文档」是两回事，别让人以为是路径写错
     if (!(this.plugin.settings.dataRoots ?? []).length) {
@@ -1894,6 +2036,17 @@ export class LibrarySidebarView extends ItemView {
       return;
     }
     this.flatRows = this.flattenTreeRows();
+    const pinSlot = box.createDiv({ cls: "lsb-pin-slot" });
+    const pinBtn = pinSlot.createEl("button", { cls: "lsb-pin", attr: { type: "button" } });
+    pinBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.collapsePinned();
+    });
+    this.pinSlotEl = pinSlot;
+    this.pinEl = pinBtn;
+    this.pinSig = "";
+    this.pinTarget = null;
     const spacer = box.createDiv({ cls: "lsb-virtual-spacer" });
     this.spacerEl = spacer;
     this.treeWindowEl = spacer.createDiv({ cls: "lsb-window" });

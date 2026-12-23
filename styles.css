@@ -633,6 +633,84 @@
   min-height: 0;
   overflow-y: auto;
   padding: 0 6px 60px;
+  /* 触屏滑动时别让系统叠一层点按高亮跟着手指跑 */
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 吸顶文件夹条：滚进某个文件夹的内容中间时，把所属文件夹钉在树顶部，点一下折叠它。
+   高度不写死：跟文件夹行同一字号，名字长了自动换行、条高随内容撑开 */
+.lsb-pin-slot {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  height: 0;
+  display: none;
+  pointer-events: none;
+}
+
+.lsb-pin-slot.is-shown {
+  display: block;
+}
+
+.lsb-pin.lsb-pin {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 28px;
+  height: auto;
+  margin: 0;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 0 0 6px 6px;
+  background-color: var(--background-secondary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  color: var(--text-normal);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+@media (hover: hover) {
+  .lsb-pin.lsb-pin:hover {
+    background-image: linear-gradient(var(--background-modifier-hover), var(--background-modifier-hover));
+  }
+
+  .lsb-pin.lsb-pin:hover .lsb-caret {
+    color: var(--text-normal);
+  }
+}
+
+.lsb-pin .lsb-caret {
+  color: var(--text-muted);
+}
+
+.lsb-pin-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.lsb-pin-count {
+  flex: 0 0 auto;
+  align-self: center;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 标记子页：全库的高亮 / 加粗 / 删除线 / 下划线 */
@@ -701,9 +779,11 @@
   cursor: pointer;
 }
 
-.lsb-mark-book:hover {
-  background: var(--background-modifier-hover);
-  color: var(--text-normal);
+@media (hover: hover) {
+  .lsb-mark-book:hover {
+    background: var(--background-modifier-hover);
+    color: var(--text-normal);
+  }
 }
 
 .lsb-mark-book-name {
@@ -729,8 +809,10 @@
   cursor: pointer;
 }
 
-.lsb-mark-row:hover {
-  background: var(--background-modifier-hover);
+@media (hover: hover) {
+  .lsb-mark-row:hover {
+    background: var(--background-modifier-hover);
+  }
 }
 
 .lsb-mark-pick {
@@ -908,8 +990,11 @@
   user-select: none;
 }
 
-.lsb-dir:hover {
-  background: var(--background-modifier-hover);
+/* 触屏没有真正的悬停：指头划过 / 滑动时 :hover 会跟着跑，只给鼠标设备 */
+@media (hover: hover) {
+  .lsb-dir:hover {
+    background: var(--background-modifier-hover);
+  }
 }
 
 /* 没有 Markdown 的空文件夹：只展示结构，不做成可点开的样子 */
@@ -1031,8 +1116,10 @@
   line-height: 1.5;
 }
 
-.lsb-book:hover {
-  background: var(--background-modifier-hover);
+@media (hover: hover) {
+  .lsb-book:hover {
+    background: var(--background-modifier-hover);
+  }
 }
 
 .lsb-book.is-open {
@@ -1053,8 +1140,10 @@
   font-weight: 600;
 }
 
-.lsb-book:active {
-  background: var(--background-modifier-active-hover);
+@media (hover: hover) {
+  .lsb-book:active {
+    background: var(--background-modifier-active-hover);
+  }
 }
 
 .lsb-book-icon {
@@ -1954,7 +2043,15 @@
 .lsr .lsr-body audio,
 .lsr .lsr-body video,
 .lsr .lsr-body iframe,
-.lsr .lsr-body .internal-embed {
+.lsr .lsr-body .internal-embed,
+.lsr .lsr-body .lsr-embed {
+  max-width: 100%;
+}
+
+/* 轻量渲染的嵌入占位块 / 原生回填的图片嵌入：图片本身沿用上面的 img 规则 */
+.lsr .lsr-body .lsr-embed,
+.lsr .lsr-body .lsr-image-embed {
+  display: block;
   max-width: 100%;
 }
 
@@ -3314,8 +3411,10 @@
   border-bottom: 1px solid var(--background-modifier-border-hover);
 }
 
-.lss-hit:hover {
-  background: var(--background-modifier-hover);
+@media (hover: hover) {
+  .lss-hit:hover {
+    background: var(--background-modifier-hover);
+  }
 }
 
 .lss-hit.is-open {
@@ -4623,17 +4722,19 @@
   align-self: center;
 }
 
-.lsb-dir:hover .lsb-dir-more,
-.lsb-book:hover .lsb-book-more {
-  opacity: 1;
-  color: var(--text-normal);
-}
+@media (hover: hover) {
+  .lsb-dir:hover .lsb-dir-more,
+  .lsb-book:hover .lsb-book-more {
+    opacity: 1;
+    color: var(--text-normal);
+  }
 
-.lsb-dir-more:hover,
-.lsb-book-more:hover {
-  opacity: 1;
-  color: var(--text-normal);
-  background: var(--background-modifier-hover);
+  .lsb-dir-more:hover,
+  .lsb-book-more:hover {
+    opacity: 1;
+    color: var(--text-normal);
+    background: var(--background-modifier-hover);
+  }
 }
 
 .lsb-dir-more .svg-icon,

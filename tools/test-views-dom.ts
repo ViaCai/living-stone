@@ -28,6 +28,16 @@ import { crc32, zipStore } from "../src/zip";
 import { deliverFiles, packZip, safeName } from "../src/share";
 import { OnboardingModal, onboardingSeenBefore } from "../src/onboarding";
 import {
+  decodeHistory,
+  decodeIndex,
+  decodeReadingNow,
+  encodeHistory,
+  encodeIndex,
+  encodeReadingNow,
+  fileDataStore,
+  settingsForDisk,
+} from "../src/persist";
+import {
   decodeMarkTarget,
   encodeMarkTarget,
   noteKinds,
@@ -1191,7 +1201,7 @@ async function testMultiBookOpening() {
   check("长按在新标签页打开", plugin.newTabOpened?.path === "书库/01 圣经/出埃及记.md", plugin.newTabOpened?.path);
   check("长按后不会再触发单击切换", plugin.opened === null);
 
-  // 手指滑动视为滚动，取消长按
+  // 手指滑动视为滚动：取消长按，松手后若 WebView 还补发 click 也不能切书 / 开菜单
   plugin.newTabOpened = null;
   plugin.opened = null;
   pointer(genesis, "pointerdown");
@@ -1199,11 +1209,29 @@ async function testMultiBookOpening() {
   await new Promise((r) => window.setTimeout(r, 480));
   pointer(genesis, "pointerup");
   genesis.click();
-  check("滑动取消长按，仍是单击切换", plugin.newTabOpened === null && plugin.opened?.path === "书库/01 圣经/创世记.md");
+  check("滑动取消长按，松手后补发的 click 不切书", plugin.newTabOpened === null && plugin.opened === null);
+  // 重新点一下（新的手势）仍正常切换
+  pointer(genesis, "pointerdown");
+  pointer(genesis, "pointerup");
+  genesis.click();
+  check("滑动后重新轻点仍能切书", plugin.newTabOpened === null && plugin.opened?.path === "书库/01 圣经/创世记.md");
+
+  // 手指按住时列表开始滚动：长按计时作废，滚动后紧接的 click 也不切书
+  plugin.newTabOpened = null;
+  plugin.opened = null;
+  const treeEl = view.contentEl.querySelector(".lsb-tree") as any;
+  pointer(genesis, "pointerdown");
+  treeEl.dispatchEvent(new window.Event("scroll"));
+  await new Promise((r) => window.setTimeout(r, 480));
+  pointer(treeEl, "pointerup");
+  const reRow = view.contentEl.querySelector('.lsb-book[data-path="书库/01 圣经/创世记.md"]') as any;
+  reRow.click();
+  check("滚动中不触发长按、滚动后的 click 不切书", plugin.newTabOpened === null && plugin.opened === null);
 
   // 右键 = 行末「更多」按钮，不再另开标签页
   plugin.newTabOpened = null;
-  exodus.dispatchEvent(new window.Event("contextmenu", { bubbles: true, cancelable: true }));
+  const exodusNow = view.contentEl.querySelector('.lsb-book[data-path="书库/01 圣经/出埃及记.md"]') as any;
+  exodusNow.dispatchEvent(new window.Event("contextmenu", { bubbles: true, cancelable: true }));
   const cmMenu = document.querySelector(".ls-pop") as any;
   check(
     "右键弹出书行的更多菜单",
@@ -3287,9 +3315,17 @@ async function testReaderLinksAndMedia() {
   };
   const audioFile = { path: "附件/录音.mp3", extension: "mp3" };
   const videoFile = { path: "附件/短片.mp4", extension: "mp4" };
-  app.metadataCache.getFirstLinkpathDest = (target: string) =>
-    target === "录音.mp3" ? audioFile : target === "短片.mp4" ? videoFile : null;
+  const imageFile = { path: "附件/图片/封面图.png", extension: "png" };
+  const relImagePath = "书库/01 圣经/和合本圣经/和合本圣经新约/images/a.jpg";
+  const relImage = { path: relImagePath, extension: "jpg" };
+  app.metadataCache.getFirstLinkpathDest = (target: string) => {
+    if (target === "录音.mp3") return audioFile;
+    if (target === "短片.mp4") return videoFile;
+    if (target === "封面图.png") return imageFile;
+    return null;
+  };
   app.vault.getResourcePath = (file: any) => `app://local/${file.path}`;
+  app.vault.getAbstractFileByPath = (p: string) => (p === relImagePath ? relImage : null);
 
   const view: any = new ReaderView({ app } as any, plugin);
   (document.body as any).appendChild(view.contentEl);
@@ -3346,6 +3382,21 @@ async function testReaderLinksAndMedia() {
   const rawAudio = document.createElement("audio");
   rawAudio.setAttribute("src", "录音.mp3");
   body.appendChild(rawAudio);
+  // 轻量渲染的封面占位块
+  const coverEmbed = document.createElement("div");
+  coverEmbed.className = "lsr-embed";
+  coverEmbed.setAttribute("data-lsr-embed", "封面图.png");
+  body.appendChild(coverEmbed);
+  // MarkdownRenderer 留下的图片嵌入空壳
+  const imageShell = document.createElement("div");
+  imageShell.className = "internal-embed media-embed image-embed";
+  imageShell.setAttribute("src", "封面图.png");
+  body.appendChild(imageShell);
+  // 带相对路径的普通 <img>
+  const rawImg = document.createElement("img");
+  rawImg.setAttribute("src", "images/a.jpg");
+  rawImg.setAttribute("alt", "插图");
+  body.appendChild(rawImg);
   (view as any).decorateBody(body);
 
   const audioEl = audioEmbed.querySelector("audio") as any;
@@ -3369,6 +3420,25 @@ async function testReaderLinksAndMedia() {
     rawAudio.getAttribute("src") === "app://local/附件/录音.mp3" &&
       rawAudio.hasAttribute("controls"),
     rawAudio.outerHTML
+  );
+  const coverImg = coverEmbed.querySelector("img") as any;
+  check(
+    "轻量渲染的封面占位补成真实 img（vault 资源地址）",
+    !!coverImg && coverImg.getAttribute("src") === "app://local/附件/图片/封面图.png",
+    coverEmbed.outerHTML
+  );
+  const shellImg = imageShell.querySelector("img") as any;
+  check(
+    "原生图片嵌入空壳同样补成 img",
+    !!shellImg && shellImg.getAttribute("src") === "app://local/附件/图片/封面图.png",
+    imageShell.outerHTML
+  );
+  check(
+    "封面别名作 alt、其余图片相对路径也解析成资源地址",
+    coverImg?.getAttribute("alt") === "封面图.png" &&
+      rawImg.getAttribute("src") === `app://local/${relImagePath}` &&
+      rawImg.getAttribute("alt") === "插图",
+    rawImg.outerHTML
   );
 
   view.contentEl.remove();
@@ -3757,9 +3827,9 @@ function testToolbarCss() {
   // 否则指针停在两条横线之间时（hover 落一条、JS 最近的是另一条）会同时出现两张。
   check(
     "卡片只认唯一的 is-near，不再用 :hover 显示（横线之间不会冒两张卡片）",
-    !css.includes(".lsr-rail-dot:hover .lsr-rail-label") &&
-      !css.includes(".lsr-rail-dot:focus-within .lsr-rail-label") &&
-      !css.includes("@media (hover: hover)") &&
+    !css.includes(".lsr-rail-dot:hover") &&
+      !css.includes(".lsr-rail-dot:focus-within") &&
+      !/\.lsr-rail-dot[^{}]*:hover[^{]*\.lsr-rail-label/.test(css) &&
       ruleOf(".lsr-rail-dot.is-near .lsr-rail-label").includes("opacity: 1;"),
     brief(css.slice(css.indexOf("卡片的显隐只由 JS")))
   );
@@ -4724,7 +4794,9 @@ async function testReadingFeatures() {
     settings: mkSettings(),
     library,
     history: [],
-    rememberRecent(path: string) {
+    recentCalls: [] as Array<{ path: string; opts: any }>,
+    rememberRecent(path: string, opts: any = {}) {
+      this.recentCalls.push({ path, opts });
       this.rememberReading(path, { at: Date.now() });
     },
     getReading(path: string) {
@@ -4776,11 +4848,13 @@ async function testReadingFeatures() {
     toggleStatusField(field: string) {
       this.settings[field] = !this.settings[field];
     },
-    activateReader(b: any) {
+    activateReader(b: any, opts?: any) {
       this.opened = b;
+      this.openedOpts = opts;
     },
-    openInNewTab(b: any) {
+    openInNewTab(b: any, opts?: any) {
       this.newTabOpened = b;
+      this.newTabOpts = opts;
     },
     revealedCurrent: 0,
     revealCurrentInLibrary() {
@@ -4797,6 +4871,11 @@ async function testReadingFeatures() {
   const view: any = new ReaderView({ app: mkApp(PATHS) } as any, plugin);
   (document.body as any).appendChild(view.contentEl);
   await view.openBook(book);
+  check(
+    "从书库等入口打开走默认路径（会更新历史顺序）",
+    plugin.recentCalls.length === 1 && plugin.recentCalls[0].opts.keepOrder === false,
+    JSON.stringify(plugin.recentCalls)
+  );
 
   const btnByLabel = (label: string) =>
     (Array.from(view.contentEl.querySelectorAll(".lsr-btn")) as any[]).find(
@@ -5961,6 +6040,11 @@ async function testReadingFeatures() {
   );
   items[1].click();
   check("点历史条目会打开对应书", plugin.opened?.path === other.path);
+  check(
+    "从历史点开标记了 fromHistory（不改历史顺序与时间）",
+    plugin.openedOpts?.fromHistory === true,
+    JSON.stringify(plugin.openedOpts)
+  );
 
   // 右键历史条目 = 行末「更多」，长按仍是另开标签页
   plugin.newTabOpened = null;
@@ -6027,13 +6111,13 @@ async function testReadingFeatures() {
   check("最近阅读置顶", p.history[0].path === "y.md");
   p.rememberReading("z.md", {});
   const beforeAt = p.getReading("x.md").at;
-  p.rememberRecent("x.md");
+  p.rememberRecent("x.md", { keepOrder: true });
   check(
     "从历史点开旧书不会把条目顶到第一",
     p.history.map((r: any) => r.path).join(",") === "z.md,y.md,x.md",
     p.history.map((r: any) => r.path).join(",")
   );
-  check("点开旧书不改它的「上次阅读」时间", p.getReading("x.md").at === beforeAt);
+  check("从历史点开旧书不改它的「上次阅读」时间", p.getReading("x.md").at === beforeAt);
   p.rememberReading("z.md", { scroll: 400, at: Date.now() }, { keepOrder: true });
   check(
     "滚动保存进度不会重排阅读历史",
@@ -6044,6 +6128,24 @@ async function testReadingFeatures() {
   p.rememberReading("z.md", { scroll: 500, at: Date.now() }, { keepOrder: true });
   check("滚动保存进度不改「上次阅读」时间", p.getReading("z.md").at === zAt);
   check("滚动保存进度仍然更新位置", p.getReading("z.md").scroll === 500);
+  // 从书库 / 其它入口打开一本已经在历史里的书：要顶到第一条并刷新时间
+  p.getReading("x.md").at = 1000;
+  p.rememberRecent("x.md");
+  check(
+    "从书库等入口打开历史里已有的书会顶到第一",
+    p.history.map((r: any) => r.path).join(",") === "x.md,z.md,y.md",
+    p.history.map((r: any) => r.path).join(",")
+  );
+  check("从书库等入口打开会刷新「上次阅读」时间", p.getReading("x.md").at > 1000);
+  // 已经是第一条的书再点一次：顺序不变，但时间仍更新
+  p.getReading("x.md").at = 2000;
+  p.rememberRecent("x.md");
+  check(
+    "点开本来就在第一的历史记录仍会刷新时间且不重复",
+    p.history.map((r: any) => r.path).join(",") === "x.md,z.md,y.md" &&
+      p.getReading("x.md").at > 2000 &&
+      p.history.length === 3
+  );
   p.clearHistory();
   check("插件可清空历史", p.history.length === 0);
 
@@ -6275,6 +6377,8 @@ async function testFolderAsBookInShelf() {
   const paths = Array.from({ length: 10 }, (_, i) => `书库/大部头/${String(i + 1).padStart(2, "0")}.md`)
     // 第二个分类留着当展开/折叠的锚点：折了它，列表仍有足够长的行
     .concat(Array.from({ length: 10 }, (_, i) => `书库/小部头/${String(i + 1).padStart(2, "0")}.md`))
+    // 再放一个未展开的子文件夹：视口第一行是它时，吸顶条仍应是外层「小部头」
+    .concat(["书库/小部头/子目录/01.md"])
     .concat(["书库/其他.md"]);
   const folderPath = "书库/大部头";
   const ui = mkIgnorePlugin(paths, {}, [folderPath]);
@@ -6375,6 +6479,97 @@ async function testFolderAsBookInShelf() {
     "展开后占位层高度长回来",
     totalRows() === rowsExpanded && heightOf() === totalRows() * 38,
     `${totalRows()} 行 / ${heightOf()}px`
+  );
+
+  // 吸顶文件夹条：滚进某个文件夹的书中间时把所属文件夹钉在树顶，点一下折叠它
+  const pinSlot = () => view.contentEl.querySelector(".lsb-pin-slot") as any;
+  const pinBtn = () => view.contentEl.querySelector(".lsb-pin") as any;
+  const rowsNow = () => view.flatRows as any[];
+  const idxOf = (pred: (r: any) => boolean) => rowsNow().findIndex(pred);
+  const smallDirIdx = idxOf((r) => r.kind === "dir" && r.node.name === "小部头");
+  const smallBookIdx = idxOf((r) => r.kind === "book" && r.book.path.includes("/小部头/"));
+
+  tree3.scrollTop = 0;
+  view.renderTreeWindow();
+  check(
+    "列表在最上面时不显示吸顶条",
+    !!pinSlot() && !pinSlot().classList.contains("is-shown")
+  );
+
+  tree3.scrollTop = smallDirIdx * 38;
+  view.renderTreeWindow();
+  check(
+    "顶部是书库下的文件夹行时，吸顶条显示所属书库",
+    pinSlot().classList.contains("is-shown") && (pinBtn()?.textContent || "").includes("书库"),
+    pinBtn()?.textContent
+  );
+
+  tree3.scrollTop = smallBookIdx * 38;
+  view.renderTreeWindow();
+  check(
+    "滚进文件夹的书中间时所属文件夹吸顶",
+    pinSlot().classList.contains("is-shown") &&
+      (pinBtn()?.textContent || "").includes("小部头") &&
+      (pinBtn()?.getAttribute("title") || "").includes("点击折叠"),
+    `${pinBtn()?.textContent} / ${pinBtn()?.getAttribute("title")}`
+  );
+
+  const childDirIdx = idxOf((r) => r.kind === "dir" && r.node.rel === "小部头/子目录");
+  tree3.scrollTop = childDirIdx * 38;
+  view.renderTreeWindow();
+  check(
+    "顶部是没收起的子文件夹行时，吸顶条仍显示外层文件夹",
+    pinSlot().classList.contains("is-shown") && (pinBtn()?.textContent || "").includes("小部头"),
+    `${pinBtn()?.textContent} / child=${childDirIdx}`
+  );
+
+  const otherBookIdx = idxOf((r) => r.kind === "book" && r.book.path === "书库/其他.md");
+  tree3.scrollTop = otherBookIdx * 38;
+  view.renderTreeWindow();
+  check(
+    "滚到书库直属的书时吸顶条换成书库",
+    pinSlot().classList.contains("is-shown") &&
+      (pinBtn()?.textContent || "").includes("书库") &&
+      !(pinBtn()?.textContent || "").includes("小部头"),
+    pinBtn()?.textContent
+  );
+
+  tree3.scrollTop = smallBookIdx * 38;
+  view.renderTreeWindow();
+  pinBtn().click();
+  check(
+    "点吸顶条折叠该文件夹并把文件夹行滚到顶部",
+    !pinSlot().classList.contains("is-shown") &&
+      !rowsNow().some((r) => r.kind === "book" && r.book.path.includes("/小部头/")) &&
+      tree3.scrollTop === smallDirIdx * 38,
+    `${tree3.scrollTop} / ${smallDirIdx * 38}`
+  );
+  check("点吸顶条折叠的是它指向的文件夹", !view.expanded.has("小部头"), [...view.expanded].join("|"));
+
+  tree3.scrollTop = smallDirIdx * 38 + 1;
+  view.renderTreeWindow();
+  check(
+    "滚进书库内部时书库行也能吸顶",
+    pinSlot().classList.contains("is-shown") && (pinBtn()?.textContent || "").includes("书库"),
+    pinBtn()?.textContent
+  );
+  pinBtn().click();
+  check(
+    "点书库吸顶条折叠整个书库",
+    !pinSlot().classList.contains("is-shown") &&
+      !view.expanded.has("@root:0") &&
+      rowsNow().length === 1,
+    `${rowsNow().length} / ${[...view.expanded].join("|")}`
+  );
+
+  const pinRule =
+    fs.readFileSync("styles.css", "utf8").match(/\.lsb-pin\.lsb-pin\s*\{[^}]*\}/)?.[0] ?? "";
+  check(
+    "吸顶条高度随文件夹名自适应（不再写死固定高度）",
+    pinRule.includes("height: auto") &&
+      pinRule.includes("min-height: 28px") &&
+      !pinRule.split("min-height: 28px").join("").includes("height: 28px"),
+    pinRule.slice(0, 120)
   );
 
   view.contentEl.remove();
@@ -7398,6 +7593,18 @@ function testTocUnescape() {
     e.toc[0]?.text === "字面*星号*说明(己)",
     e.toc[0]?.text ?? "无目录"
   );
+
+  // 电子书站夹带的广告块：不是书的内容，还会用 [文字](url) 把大书挤去慢速原生渲染
+  const ad = prepare(
+    "正文一。\n\n# 读累了记得休息一会哦~\n\n**公众号：古德猫宁李**\n\n+ 电子书搜索下载\n\n**网站：**[沉金书屋 https://www.chenjin5.com](https://www.chenjin5.com)\n\n### \u00a0 \u00a0 本书由布克书屋整理，**[www.bukebook.cn](https://www.bukebook.cn)** \u00a0提供最新最全的优质电子书下载\n\n正文二。\n",
+    { exists: () => false }
+  );
+  check(
+    "电子书站广告行不进正文",
+    ad.text === "正文一。\n\n正文二。\n",
+    JSON.stringify(ad.text)
+  );
+  check("去掉广告后链接不再阻断轻量渲染", canRenderPlain(ad.text));
 }
 
 
@@ -7424,6 +7631,32 @@ function testPlainRenderEligibility() {
   const host = document.createElement("div");
   renderPlain("神的居所\\`都出于享受。", host);
   check("转义反引号显示为字面反引号", host.textContent === "神的居所`都出于享受。", host.textContent ?? "");
+
+  // 圣经背景注释类书籍里 `\*词` 是转写的词条星号：要显示成字面 *，别留反斜杠，更别当强调
+  const escHost = document.createElement("div");
+  renderPlain("（\\*努斯〔Nuzi〕、\\*马里〔Mari〕）\n\n**粗体里的 \\*\\* 星号**", escHost);
+  const escPs = Array.from(escHost.querySelectorAll("p")) as any[];
+  check(
+    "转义星号显示为字面星号、不被当强调",
+    escPs[0]?.textContent === "（*努斯〔Nuzi〕、*马里〔Mari〕）" &&
+      escPs[1]?.innerHTML === "<strong>粗体里的 ** 星号</strong>",
+    escPs.map((p) => p.outerHTML).join(" | ")
+  );
+
+  // 独占一行的图片 / 媒体嵌入：轻量渲染不能再整行丢掉（封面、插图、音频）
+  const mediaHost = document.createElement("div");
+  renderPlain("![[封面图.png]]\n\n正文一段。\n\n![插图](images/a.jpg)\n\n![[0101.mp3]]", mediaHost);
+  const embeds = Array.from(mediaHost.querySelectorAll(".lsr-embed")) as any[];
+  check(
+    "轻量渲染保留封面 / 插图 / 音频嵌入占位",
+    embeds.length === 3 &&
+      embeds[0].getAttribute("data-lsr-embed") === "封面图.png" &&
+      embeds[1].getAttribute("data-lsr-embed") === "images/a.jpg" &&
+      embeds[1].getAttribute("data-lsr-embed-alias") === "插图" &&
+      embeds[2].getAttribute("data-lsr-embed") === "0101.mp3",
+    embeds.map((e) => e.outerHTML).join(" | ")
+  );
+  check("占位块不占正文文字", mediaHost.textContent === "正文一段。", mediaHost.textContent ?? "");
 }
 
 async function testRenderCache() {
@@ -7913,6 +8146,139 @@ function testMobileBottomInset() {
   testPlainRenderEligibility();
   await testRenderCache();
   testIcons();
+  // ============================================================ 拆分落盘：data.json 设置 / 历史 / 正在阅读 / 索引
+async function testSplitPersistence() {
+  const rec = (path: string, at: number): any => ({
+    path,
+    at,
+    scroll: 100,
+    maxScroll: 200,
+    headingDy: 5,
+    heading: "第一章",
+  });
+  const history = [rec("书库/甲.md", 1000), rec("书库/乙.md", 2000)];
+  const historyText = encodeHistory(history);
+  const historyBag = JSON.parse(historyText);
+  check(
+    "历史记录文件带版本号且保留进度字段",
+    historyBag.version === 1 && historyBag.records.length === 2 && historyBag.records[0].headingDy === 5
+  );
+  check(
+    "历史记录解码还原",
+    JSON.stringify(decodeHistory(historyText)) === JSON.stringify(history),
+    JSON.stringify(decodeHistory(historyText))
+  );
+  check(
+    "坏历史记录文件按没有处理",
+    decodeHistory("{oops") === null && decodeHistory('{"version":1}') === null
+  );
+  check(
+    "正在阅读列表编码解码保留顺序",
+    JSON.stringify(decodeReadingNow(encodeReadingNow(["a.md", "b.md"]))) === JSON.stringify(["a.md", "b.md"])
+  );
+  check("坏正在阅读文件按没有处理", decodeReadingNow("[]") === null);
+
+  const settings: any = {
+    ...DEFAULT_SETTINGS,
+    dataRoots: ["书库"],
+    readingNow: ["书库/甲.md"],
+  };
+  const disk: any = settingsForDisk(settings);
+  check(
+    "data.json 设置里不再包含正在阅读（单独落盘）",
+    !("readingNow" in disk) && disk.dataRoots[0] === "书库" && settings.readingNow[0] === "书库/甲.md"
+  );
+
+  const index = {
+    version: 3,
+    root: "书库",
+    roots: ["书库"],
+    books: [
+      { path: "书库/甲.md", rel: "甲.md", cat: "", group: "", title: "甲", size: 1, mtime: 2 },
+    ],
+    ignore: [],
+    ignoreBooks: [],
+  };
+  check(
+    "书目索引编码解码完整",
+    JSON.stringify(decodeIndex(encodeIndex(index as any))) === JSON.stringify(index)
+  );
+
+  const files = new Map<string, string>();
+  const writes: string[] = [];
+  const adapter = {
+    exists: async (p: string) => files.has(p),
+    read: async (p: string) => files.get(p)!,
+    write: async (p: string, data: string) => {
+      writes.push(p);
+      files.set(p, data);
+    },
+  };
+  const store = fileDataStore(adapter, ".obsidian/plugins/living-stone");
+  const empty = await store.load();
+  check(
+    "没有独立数据文件时读出为空",
+    empty.history === null && empty.readingNow === null && empty.index === null
+  );
+  await store.writeHistory(history);
+  await store.writeReadingNow(["书库/甲.md"]);
+  await store.writeIndex(index as any);
+  check(
+    "分别写进 history / reading-now / library-index 三个文件",
+    writes.length === 3 &&
+      [...files.keys()].sort().join("|") ===
+        [
+          ".obsidian/plugins/living-stone/history.json",
+          ".obsidian/plugins/living-stone/library-index.json",
+          ".obsidian/plugins/living-stone/reading-now.json",
+        ]
+          .sort()
+          .join("|"),
+    writes.join(",")
+  );
+  const loaded = await store.load();
+  check(
+    "重新读取三个文件都能还原",
+    loaded.history?.[1]?.path === "书库/乙.md" &&
+      loaded.readingNow?.[0] === "书库/甲.md" &&
+      loaded.index?.books?.length === 1
+  );
+  const before = writes.length;
+  await store.writeHistory(history);
+  await store.writeIndex(index as any);
+  check("内容没变时不重复写盘", writes.length === before, `${writes.length - before} 次`);
+  await store.writeHistory([rec("书库/甲.md", 3000)]);
+  check(
+    "内容变化后只重写对应文件",
+    writes.length === before + 1 && writes[writes.length - 1].endsWith("history.json"),
+    writes.slice(before).join(",")
+  );
+
+  const broken = fileDataStore(
+    {
+      exists: async () => true,
+      read: async () => "not json",
+      write: async () => {
+        throw new Error("disk full");
+      },
+    },
+    "dir"
+  );
+  const bad = await broken.load();
+  check(
+    "损坏的独立文件不阻断启动",
+    bad.history === null && bad.readingNow === null && bad.index === null
+  );
+  let threw = false;
+  try {
+    await broken.writeHistory(history);
+  } catch {
+    threw = true;
+  }
+  check("写盘失败只警告不抛异常", !threw);
+}
+
+  await testSplitPersistence();
   console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
   process.exit(fails === 0 ? 0 : 1);
 })();

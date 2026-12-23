@@ -36,6 +36,7 @@ import { fileMarksCache } from "./marks-cache";
 import { IdbRenderCache, type RenderCache } from "./render-cache";
 import { CacheWarmer } from "./warm-cache";
 import { noteKinds } from "./annotate";
+import { fileDataStore, settingsForDisk, type SplitDataStore } from "./persist";
 
 /**
  * 运行时探测视图能力用的小接口。
@@ -88,6 +89,8 @@ export interface OpenOptions {
   heading?: string;
   /** 跳到某一处标记（`encodeMarkTarget` 压成的字符串，侧栏「标记」页用） */
   mark?: string;
+  /** 从阅读历史点开：不改历史顺序与「上次阅读」时间；其它入口都会把这本书顶到最前 */
+  fromHistory?: boolean;
 }
 
 interface Persisted {
@@ -116,6 +119,10 @@ export default class LivingStonePlugin extends Plugin {
   /** 最近用过（或正在看）的阅读器标签页；多标签时单击书行切到这里 */
   private lastReaderLeaf: WorkspaceLeaf | null = null;
   private persisted: Persisted = {};
+  /** 拆分落盘：历史 / 正在阅读 / 书目索引各自一个 json，data.json 只留设置 */
+  private splitStore: SplitDataStore | null = null;
+  /** 上次写进 data.json 的设置文本：没变就不重复写 */
+  private lastSettingsText = "";
   private saveTimer = 0;
   /** 本次会话里已经提示过的新版本，避免重复检查时刷屏 */
   private _updateNoticeShown = "";
@@ -125,6 +132,12 @@ export default class LivingStonePlugin extends Plugin {
     dlog(`插件加载 v${this.manifest.version} manifest=${this.manifest.id}`);
     const data = ((await this.loadData()) ?? {}) as Persisted;
     this.persisted = data;
+    // 拆分后的数据文件：history.json / reading-now.json / library-index.json。
+    // 旧版只有一个 data.json，新文件读不到时下面逐项回退到 data 里的旧字段。
+    this.splitStore = fileDataStore(this.app.vault.adapter, this.pluginDir());
+    const split = await this.splitStore.load();
+    const cachedIndex = split.index ?? data.index;
+    if (cachedIndex) this.persisted.index = cachedIndex;
     this.settings = { ...DEFAULT_SETTINGS, ...(data.settings ?? {}) };
     if (!Array.isArray(this.settings.expanded)) this.settings.expanded = [];
     // 老版本把检索范围存成单个字符串，迁移成多选数组
@@ -158,18 +171,16 @@ export default class LivingStonePlugin extends Plugin {
     if (typeof this.settings.lastVersion !== "string") this.settings.lastVersion = "";
     if (typeof this.settings.lastUpdateCheckAt !== "number") this.settings.lastUpdateCheckAt = 0;
     if (typeof this.settings.dismissedVersion !== "string") this.settings.dismissedVersion = "";
-    // 新手引导：老用户（留过版本记录 / 索引 / 阅读历史）直接算看过，不拦一道；
-    // 真正的新安装才在布局就绪后自动弹一次。
-    if (typeof this.settings.onboardingDone !== "boolean") {
-      this.settings.onboardingDone = onboardingSeenBefore(data);
-    }
     if (!Array.isArray(this.settings.searchScopes)) {
       this.settings.searchScopes = typeof legacyScope === "string" && legacyScope ? [legacyScope] : [];
     }
     if (Array.isArray(legacyScope)) this.settings.searchScopes = legacyScope.filter((s) => typeof s === "string");
     this.recent = Array.isArray(data.recent) ? data.recent : [];
-    // v1 只存了路径，没有位置：迁成空进度记录，历史不至于丢
-    if (Array.isArray(data.reading)) {
+    // 阅读历史与进度：优先读 history.json；旧版仍在 data.json 的 reading / recent 里
+    if (split.history) {
+      this.history = split.history;
+    } else if (Array.isArray(data.reading)) {
+      // v1 只存了路径，没有位置：迁成空进度记录，历史不至于丢
       this.history = data.reading.filter(
         (r): r is ReadingRecord => !!r && typeof r.path === "string"
       );
@@ -184,10 +195,21 @@ export default class LivingStonePlugin extends Plugin {
       }));
     }
     this.recent = this.history.map((r) => r.path);
+    // 新手引导：老用户（留过版本记录 / 索引 / 阅读历史）直接算看过，不拦一道；
+    // 真正的新安装才在布局就绪后自动弹一次。拆分后这些痕迹也可能只在独立文件里。
+    if (typeof this.settings.onboardingDone !== "boolean") {
+      this.settings.onboardingDone = onboardingSeenBefore({
+        ...data,
+        index: cachedIndex,
+        reading: this.history,
+        recent: this.recent,
+      });
+    }
     // 忽略清单必须是数组；老库没有这个字段
     this.settings.ignoreFolders = normalizeIgnore(this.settings.ignoreFolders);
     this.settings.ignoreBooks = normalizeIgnoreBooks(this.settings.ignoreBooks);
-    // 「正在阅读」书架：老库没有，保持加入顺序（不排序，用户看着稳定）
+    // 「正在阅读」书架：优先读 reading-now.json，保持加入顺序（不排序，用户看着稳定）
+    if (split.readingNow) this.settings.readingNow = split.readingNow;
     this.settings.readingNow = normalizeRoots(this.settings.readingNow);
     if (this.settings.coverSize !== "s" && this.settings.coverSize !== "l") this.settings.coverSize = "m";
     // 老版本只有一个 dataRoot：迁移成数组；已有多根时用规范化的那份
@@ -205,10 +227,13 @@ export default class LivingStonePlugin extends Plugin {
     this.library.setIgnoreBooks(this.settings.ignoreBooks);
     // 先用缓存的索引把界面填上：插件 onload 往往早于 vault 扫描完成，
     // 此刻 getFiles() 还是空的，绝不能因为「查不到文件」就把缓存丢掉。
-    if (this.library.canUseCache(data.index, this.settings.dataRoots)) {
-      this.library.loadFrom(data.index!, this.settings.dataRoots);
+    if (this.library.canUseCache(cachedIndex, this.settings.dataRoots)) {
+      this.library.loadFrom(cachedIndex!, this.settings.dataRoots);
       dlog(`用缓存秒开 书目 ${this.library.books.length} 篇`);
     }
+    // 把旧版集中在 data.json 里的历史 / 正在阅读 / 索引迁到独立文件，并写一次精简后的设置。
+    // 必须赶在 ensureIndex 之前：此刻库里只有完整缓存（或空），不会把扫到一半的结果覆盖进去。
+    void this.saveNow();
     this.ensureIndex("onload");
     // IndexedDB 在手机上按 WebView 同源共享；库名 + 配置目录进 DB 名，避免多库互相串索引
     this.searchIndex = new SearchIndex(
@@ -339,12 +364,7 @@ export default class LivingStonePlugin extends Plugin {
     this.cacheWarmer?.cancel();
     this.cacheWarmer = null;
     this.renderCache = null;
-    void this.saveData({
-      settings: this.settings,
-      recent: this.recent,
-      reading: this.history,
-      index: this.library.toRecord(),
-    });
+    void this.saveNow(false);
   }
 
   // ------------------------------------------------------------ 新手引导
@@ -579,6 +599,7 @@ export default class LivingStonePlugin extends Plugin {
           context: opts.context ?? "",
           line: opts.line ?? -1,
           mark: opts.mark ?? "",
+          ...(opts.fromHistory ? { fromHistory: true } : {}),
         }
       : undefined;
     dlog(`mountReader 开始 path=${book?.path ?? "(无)"} leaf.view=${leaf.view?.getViewType?.() ?? "?"}`);
@@ -1334,15 +1355,30 @@ export default class LivingStonePlugin extends Plugin {
     await this.saveSoon();
   }
 
-  private async saveNow() {
+  private async saveNow(queueIndex = true) {
     window.clearTimeout(this.saveTimer);
-    this.queueSearchIndex();
-    await this.saveData({
-      settings: this.settings,
-      recent: this.recent,
-      reading: this.history,
-      index: this.library.toRecord(),
-    });
+    if (queueIndex) this.queueSearchIndex();
+    // data.json 只写设置（正在阅读单独进 reading-now.json）；设置没变不重写
+    const settings = settingsForDisk(this.settings);
+    const settingsText = JSON.stringify(settings);
+    if (settingsText !== this.lastSettingsText) {
+      try {
+        await this.saveData({ settings });
+        this.lastSettingsText = settingsText;
+      } catch (e) {
+        console.warn("[Living Stone] 写入 data.json 失败", e);
+      }
+    }
+    const record = this.library.toRecord();
+    this.persisted.index = record;
+    const store = this.splitStore;
+    if (!store) return;
+    // 各自比较内容，只有变过的那份才真写盘
+    await Promise.all([
+      store.writeHistory(this.history),
+      store.writeReadingNow(normalizeRoots(this.settings.readingNow)),
+      store.writeIndex(record),
+    ]);
   }
 
   private async saveSoon() {
@@ -1397,12 +1433,14 @@ export default class LivingStonePlugin extends Plugin {
   }
 
   /**
-   * 打开一本书时记一笔。已经有的记录保持原位 —— 从阅读历史里点开一本旧书，
-   * 不该把它顶到第一条（那样列表会在眼皮底下重排，也看不出「上次读到哪」）。
+   * 打开一本书时记一笔：默认把这本书顶到历史第一条并更新「上次阅读」时间，
+   * 即使列表里已经有它 —— 从书库 / 检索 / 正在阅读等入口点开都算一次新的阅读。
+   * keepOrder 只给「从阅读历史点开」用：保持原来的顺序与时间，
+   * 否则列表会在眼皮底下重排，也看不出「上次读到哪」。
    * 滚动时 flushProgress 只更新位置，同样不改顺序。
    */
-  rememberRecent(path: string) {
-    if (this.history.some((r) => r.path === path)) return;
+  rememberRecent(path: string, opts: { keepOrder?: boolean } = {}) {
+    if (opts.keepOrder && this.history.some((r) => r.path === path)) return;
     this.rememberReading(path, { at: Date.now() });
   }
 

@@ -682,6 +682,16 @@ function isNavLine(trimmed) {
   if (/\[\[[^\]]*\]\]|\[[^\]]*\]\([^)]*\)/.test(trimmed)) return true;
   return trimmed.split(/[|\s\u3000]+/).filter(Boolean).length >= 2;
 }
+var AD_LINE_RES = [
+  /读累了记得休息一会/,
+  /^(?:\*\*)?公众号[:：]\s*古德猫宁李/,
+  /^\+\s*(?:电子书(?:搜索下载|打包资源分享)|书单分享|书友学习交流|学习资源分享)\s*$/,
+  /沉金书屋|chenjin5\.com/,
+  /布克书屋|bukebook\.cn/
+];
+function isAdLine(trimmed) {
+  return AD_LINE_RES.some((re) => re.test(trimmed));
+}
 var WIKI_EMBED_RE = /^\s*!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]\s*$/;
 var MD_EMBED_RE = /^\s*!\[[^\]]*\]\(([^)]+)\)\s*$/;
 var ESCAPED_PUNCT_RE = /\\([\\`*_{}[\]()#+\-.!>~|])/g;
@@ -721,6 +731,7 @@ function prepare(raw, opts = {}) {
       continue;
     }
     if (isNavLine(trimmed)) continue;
+    if (isAdLine(trimmed)) continue;
     const wiki = WIKI_EMBED_RE.exec(trimmed);
     if (wiki) {
       const target = wiki[1].trim();
@@ -3577,12 +3588,22 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     this.treeWindowEl = null;
     /** 撑出总滚动高度的占位层；展开/折叠后要跟着行数改高度 */
     this.spacerEl = null;
+    /** 吸顶文件夹条的插槽与按钮；滚进某个文件夹的书中间时把所属文件夹钉在树顶部，点一下折叠 */
+    this.pinSlotEl = null;
+    this.pinEl = null;
+    /** 当前吸顶的是哪一行 / 哪个键；行号或键变了才重建条里的文字 */
+    this.pinSig = "";
+    this.pinTarget = null;
+    /** 折叠后落位的那一下先不弹吸顶条，免得父文件夹盖住刚折叠好的这一行 */
+    this.pinMutedTop = -1;
     this.ignoredEl = null;
     this.treeScrollRaf = 0;
     /** 行元素 → 行数据，事件委托时按它找到对应的书/目录 */
     this.rowData = /* @__PURE__ */ new WeakMap();
     /** 长按状态放在容器上，滚动重建行时不会残留旧监听器 */
-    this.press = { row: null, timer: 0, fired: false, x: 0, y: 0 };
+    this.press = { row: null, timer: 0, fired: false, moved: false, x: 0, y: 0 };
+    /** 手指滑动 / 列表滚动后，个别移动端 WebView 仍会补发一次 click：这一下不能当成点书 */
+    this.suppressClick = false;
     this.treeEl = null;
     /** 「已忽略」区块是否展开：默认折叠，只留一行计数，点开才列出被拿掉的目录 */
     this.ignoreOpen = false;
@@ -3856,22 +3877,28 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     }
     this.press.row = null;
     this.press.fired = false;
+    this.press.moved = false;
+    this.suppressClick = false;
   }
-  /** 按展开态把当前可见的树摊平成行；只算数据，不建 DOM */
+  /** 按展开态把当前可见的树摊平成行；只算数据，不建 DOM。folder 记所属目录 / 书库行的下标 */
   flattenTreeRows() {
     const out = [];
-    const walk = (node, depth, rootPath, rootIndex) => {
+    const walk = (node, depth, rootPath, rootIndex, parent) => {
       const empty = node.count === 0 && node.children.length === 0 && node.books.length === 0;
-      out.push(empty ? { kind: "empty", depth, node, rootPath, rootIndex } : { kind: "dir", depth, node, rootPath, rootIndex });
+      const self = out.length;
+      out.push(
+        empty ? { kind: "empty", depth, node, rootPath, rootIndex, folder: parent } : { kind: "dir", depth, node, rootPath, rootIndex, folder: parent }
+      );
       if (empty || !this.expanded.has(node.rel)) return;
-      for (const child of node.children) walk(child, depth + 1, rootPath, rootIndex);
-      for (const book of node.books) out.push({ kind: "book", depth, book });
+      for (const child of node.children) walk(child, depth + 1, rootPath, rootIndex, self);
+      for (const book of node.books) out.push({ kind: "book", depth, book, folder: self });
     };
     for (const g of this.rootGroups()) {
-      out.push({ kind: "lib", depth: 0, group: g });
+      const self = out.length;
+      out.push({ kind: "lib", depth: 0, group: g, folder: -1 });
       if (!this.expanded.has(g.key)) continue;
-      for (const child of g.tree.children) walk(child, 1, g.path, g.index);
-      for (const book of g.tree.books) out.push({ kind: "book", depth: 0, book });
+      for (const child of g.tree.children) walk(child, 1, g.path, g.index, self);
+      for (const book of g.tree.books) out.push({ kind: "book", depth: 0, book, folder: self });
     }
     return out;
   }
@@ -4828,7 +4855,20 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
         const link = coverLink(raw);
         if (link) {
           const file = this.app.metadataCache.getFirstLinkpathDest(link, book.path);
-          if (file) info.img = this.app.vault.adapter.getResourcePath(file.path);
+          if (file) {
+            try {
+              if (typeof this.app.vault.getResourcePath === "function") {
+                info.img = this.app.vault.getResourcePath(file);
+              }
+            } catch (e) {
+            }
+            if (!info.img) {
+              try {
+                info.img = this.app.vault.adapter.getResourcePath(file.path);
+              } catch (e) {
+              }
+            }
+          }
         }
         if (!info.img) info.preview = plainPreview(raw);
       } catch (e) {
@@ -4874,6 +4914,7 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     const total = this.flatRows.length;
     if (!total) {
       win.replaceChildren();
+      this.updatePin(-1);
       return;
     }
     const start = Math.max(0, Math.floor(tree.scrollTop / ROW_H) - OVERSCAN);
@@ -4883,6 +4924,69 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     win.replaceChildren(frag);
     const pending = this.revealRow;
     if (pending && Date.now() < pending.until) this.markRevealRow(pending.index);
+    this.updatePin(Math.max(0, Math.min(total - 1, Math.floor(tree.scrollTop / ROW_H))));
+  }
+  /**
+   * 目录树吸顶条：视口最上面一行属于某个书库 / 文件夹（书、子文件夹、空文件夹都算）时，
+   * 把它钉在树顶部——各个书库和文件夹都能吸顶。
+   * 它自己那行已经滚到视口上面才显示；点一下折叠它并回到它的位置。
+   */
+  updatePin(first) {
+    const slot = this.pinSlotEl;
+    const pin = this.pinEl;
+    if (!slot || !pin) return;
+    const tree = this.treeEl;
+    const hide = () => {
+      this.pinTarget = null;
+      this.pinSig = "";
+      slot.toggleClass("is-shown", false);
+    };
+    if (tree && this.pinMutedTop >= 0 && tree.scrollTop === this.pinMutedTop) {
+      hide();
+      return;
+    }
+    this.pinMutedTop = -1;
+    const row = first >= 0 ? this.flatRows[first] : void 0;
+    const ownerIdx = row ? row.folder : -1;
+    const owner = ownerIdx >= 0 && ownerIdx < first ? this.flatRows[ownerIdx] : void 0;
+    if (!owner || owner.kind !== "dir" && owner.kind !== "lib") {
+      hide();
+      return;
+    }
+    const key = owner.kind === "lib" ? owner.group.key : owner.node.rel;
+    const name = owner.kind === "lib" ? owner.group.name : owner.node.name;
+    const count = owner.kind === "lib" ? owner.group.tree.count : owner.node.count;
+    this.pinTarget = { index: ownerIdx, key };
+    slot.toggleClass("is-shown", true);
+    const sig = `${ownerIdx}|${key}`;
+    if (this.pinSig !== sig) {
+      this.pinSig = sig;
+      pin.empty();
+      const caret = pin.createSpan({ cls: "lsb-caret is-open" });
+      setPluginIcon(caret, "chevron-right", "\u25B8");
+      pin.createSpan({ cls: "lsb-pin-name", text: name });
+      pin.createSpan({ cls: "lsb-pin-count", text: String(count) });
+    }
+    const full = owner.kind === "lib" ? owner.group.path || owner.group.name : key.split("/").filter(Boolean).join(" / ") || name;
+    pin.setAttr("aria-label", `\u6298\u53E0\u300C${full}\u300D`);
+    pin.setAttr("title", `\u70B9\u51FB\u6298\u53E0\u300C${full}\u300D`);
+  }
+  /** 点吸顶条：折叠它并把这行滚到视口顶部，让折叠结果直接看得见 */
+  collapsePinned() {
+    const target = this.pinTarget;
+    if (!target || !this.expanded.has(target.key)) return;
+    this.expanded.delete(target.key);
+    void this.persistExpanded();
+    this.flatRows = this.flattenTreeRows();
+    this.syncTreeHeight();
+    const tree = this.treeEl;
+    if (tree) {
+      const last = Math.max(0, this.flatRows.length - 1);
+      tree.scrollTop = Math.max(0, Math.min(target.index, last) * ROW_H);
+      this.scrollMemo.tree = tree.scrollTop;
+      this.pinMutedTop = tree.scrollTop;
+    }
+    this.renderTreeWindow();
   }
   createFlatRow(row, index) {
     const el = createDiv({ cls: "lsb-vrow" });
@@ -4984,9 +5088,17 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
   }
   /** 滚动 + 点击全部委托在容器上；虚拟行随滚随建，不保留旧监听器 */
   bindTreeEvents(tree) {
+    const clearTimer = () => {
+      if (this.press.timer) window.clearTimeout(this.press.timer);
+      this.press.timer = 0;
+    };
     tree.addEventListener(
       "scroll",
       () => {
+        if (this.press.row) {
+          this.press.moved = true;
+          clearTimer();
+        }
         if (this.treeScrollRaf) return;
         this.treeScrollRaf = window.requestAnimationFrame(() => {
           this.treeScrollRaf = 0;
@@ -5004,28 +5116,45 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
       const book = this.library.byPath.get((_a = row.getAttribute("data-path")) != null ? _a : "");
       return book ? { row, book } : null;
     };
-    const clearTimer = () => {
-      if (this.press.timer) window.clearTimeout(this.press.timer);
-      this.press.timer = 0;
-    };
     tree.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
+      this.suppressClick = false;
       const hit = bookFrom(e);
-      if (!hit) return;
+      if (!hit) {
+        clearTimer();
+        this.press.row = null;
+        return;
+      }
       clearTimer();
-      this.press = { row: hit.row, timer: 0, fired: false, x: e.clientX, y: e.clientY };
+      this.press = { row: hit.row, timer: 0, fired: false, moved: false, x: e.clientX, y: e.clientY };
       this.press.timer = window.setTimeout(() => {
         this.press.timer = 0;
+        if (this.press.moved) return;
         this.press.fired = true;
         void this.plugin.openInNewTab(hit.book);
       }, 450);
     });
     tree.addEventListener("pointermove", (e) => {
-      if (this.press.timer && Math.abs(e.clientX - this.press.x) + Math.abs(e.clientY - this.press.y) > 10) clearTimer();
+      if (!this.press.row) return;
+      if (Math.abs(e.clientX - this.press.x) + Math.abs(e.clientY - this.press.y) > 8) {
+        this.press.moved = true;
+        clearTimer();
+      }
     });
-    tree.addEventListener("pointerup", clearTimer);
-    tree.addEventListener("pointercancel", clearTimer);
-    tree.addEventListener("pointerleave", clearTimer);
+    tree.addEventListener("pointerup", () => {
+      if (this.press.row && this.press.moved) this.suppressClick = true;
+      clearTimer();
+      this.press.row = null;
+    });
+    tree.addEventListener("pointercancel", () => {
+      if (this.press.row) this.suppressClick = true;
+      clearTimer();
+      this.press.row = null;
+    });
+    tree.addEventListener("pointerleave", () => {
+      if (this.press.row) this.press.moved = true;
+      clearTimer();
+    });
     tree.addEventListener("contextmenu", (e) => {
       var _a, _b, _c;
       const t = e.target;
@@ -5050,13 +5179,17 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
       if (!open) return;
       e.preventDefault();
       clearTimer();
-      this.press = { row: null, timer: 0, fired: false, x: 0, y: 0 };
+      this.press = { row: null, timer: 0, fired: false, moved: false, x: 0, y: 0 };
       open();
     });
     tree.addEventListener("click", (e) => {
       var _a;
       const t = e.target;
       if (!t) return;
+      if (this.suppressClick) {
+        this.suppressClick = false;
+        return;
+      }
       const btn = t.closest("button");
       if (btn) {
         e.preventDefault();
@@ -5109,6 +5242,11 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
     this.flatRows = [];
     this.treeWindowEl = null;
     this.spacerEl = null;
+    this.pinSlotEl = null;
+    this.pinEl = null;
+    this.pinSig = "";
+    this.pinTarget = null;
+    this.pinMutedTop = -1;
     if (!((_b = this.plugin.settings.dataRoots) != null ? _b : []).length) {
       const box2 = box.createDiv({ cls: "lsb-empty lsb-empty-nolib" });
       box2.createDiv({ cls: "lsb-empty-title", text: "\u8FD8\u6CA1\u6709\u6DFB\u52A0\u4E66\u5E93" });
@@ -5141,6 +5279,17 @@ var LibrarySidebarView = class extends import_obsidian5.ItemView {
       return;
     }
     this.flatRows = this.flattenTreeRows();
+    const pinSlot = box.createDiv({ cls: "lsb-pin-slot" });
+    const pinBtn = pinSlot.createEl("button", { cls: "lsb-pin", attr: { type: "button" } });
+    pinBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.collapsePinned();
+    });
+    this.pinSlotEl = pinSlot;
+    this.pinEl = pinBtn;
+    this.pinSig = "";
+    this.pinTarget = null;
     const spacer = box.createDiv({ cls: "lsb-virtual-spacer" });
     this.spacerEl = spacer;
     this.treeWindowEl = spacer.createDiv({ cls: "lsb-window" });
@@ -5931,7 +6080,26 @@ var INLINE_TOKENS = [
   { open: "~~", close: "~~", tag: "del" }
 ];
 var UNSUPPORTED_RE = /\[\[|\]\(|\[\^|`|__/;
-var EMBED_LINE_RE = /^\s*!\[\[[^\]]+\]\]\s*$|^\s*!\[[^\]]*\]\([^)]*\)\s*$/;
+var EMBED_LINE_RE = /^\s*(!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)]*\))\s*$/;
+var EMBED_MEDIA_RE = /\.(?:jpe?g|png|webp|gif|svg|bmp|avif|mp3|m4a|wav|ogg|oga|flac|aac|opus|weba|mp4|m4v|webm|ogv|mov|mkv)$/i;
+function parseEmbedLine(line) {
+  const m = EMBED_LINE_RE.exec(line);
+  if (!m) return null;
+  const token = m[1];
+  if (token.startsWith("![[")) {
+    const inner = token.slice(3, -2);
+    const bar = inner.indexOf("|");
+    const target2 = (bar >= 0 ? inner.slice(0, bar) : inner).split("#")[0].trim();
+    const alias = bar >= 0 ? inner.slice(bar + 1).trim() : "";
+    if (!target2 || !EMBED_MEDIA_RE.test(target2)) return null;
+    return { target: target2, alias };
+  }
+  const md = /^!\[([^\]]*)\]\(([^)]*)\)$/.exec(token);
+  if (!md) return null;
+  const target = md[2].trim().replace(/^<|>$/g, "").replace(/\s+["'][^"']*["']\s*$/, "").split("#")[0].trim();
+  if (!target || !EMBED_MEDIA_RE.test(target)) return null;
+  return { target, alias: md[1].trim() };
+}
 var ESCAPED_TICK_RE = /\\`/g;
 function stripLoneTicks(text) {
   let out = "";
@@ -5961,16 +6129,49 @@ function canRenderPlain(text) {
   );
   return !UNSUPPORTED_RE.test(cleaned);
 }
-function appendInline(text, parent) {
+var TEXT_ESCAPE_RE = /[\\`*_{}[\]()#+\-.!>~|]/;
+function appendPlain(parent, raw) {
   var _a;
+  if (!raw) return;
   const doc = (_a = parent.ownerDocument) != null ? _a : activeDocument;
+  if (!raw.includes("\\")) {
+    parent.appendChild(doc.createTextNode(raw));
+    return;
+  }
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "\\" && i + 1 < raw.length && TEXT_ESCAPE_RE.test(raw[i + 1])) {
+      out += raw[i + 1];
+      i++;
+    } else {
+      out += ch;
+    }
+  }
+  parent.appendChild(doc.createTextNode(out));
+}
+function findClose(text, needle, from) {
+  let at = text.indexOf(needle, from);
+  while (at >= 0) {
+    let slashes = 0;
+    for (let j = at - 1; j >= 0 && text[j] === "\\"; j--) slashes++;
+    if (slashes % 2 === 0) return at;
+    at = text.indexOf(needle, at + 1);
+  }
+  return -1;
+}
+function appendInline(text, parent) {
   let i = 0;
   let plainStart = 0;
   while (i < text.length) {
+    if (text[i] === "\\" && i + 1 < text.length && TEXT_ESCAPE_RE.test(text[i + 1])) {
+      i += 2;
+      continue;
+    }
     let best = null;
     for (const token of INLINE_TOKENS) {
       if (!text.startsWith(token.open, i)) continue;
-      const closeAt2 = text.indexOf(token.close, i + token.open.length);
+      const closeAt2 = findClose(text, token.close, i + token.open.length);
       if (closeAt2 < 0) continue;
       if (!best || i < best.at) best = { token, at: i, closeAt: closeAt2 };
     }
@@ -5979,7 +6180,7 @@ function appendInline(text, parent) {
       continue;
     }
     if (best.at > plainStart) {
-      parent.appendChild(doc.createTextNode(text.slice(plainStart, best.at)));
+      appendPlain(parent, text.slice(plainStart, best.at));
     }
     const el = createEl(best.token.tag);
     appendInline(text.slice(best.at + best.token.open.length, best.closeAt), el);
@@ -5988,7 +6189,7 @@ function appendInline(text, parent) {
     plainStart = i;
   }
   if (plainStart < text.length) {
-    parent.appendChild(doc.createTextNode(text.slice(plainStart)));
+    appendPlain(parent, text.slice(plainStart));
   }
 }
 function renderPlain(text, host) {
@@ -5998,7 +6199,17 @@ function renderPlain(text, host) {
   let count = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (!line.trim() || EMBED_LINE_RE.test(line)) continue;
+    if (!line.trim()) continue;
+    const embed = parseEmbedLine(line);
+    if (embed) {
+      const box = createDiv({ cls: "lsr-embed", attr: { "data-lsr-embed": embed.target } });
+      if (embed.alias) box.setAttr("data-lsr-embed-alias", embed.alias);
+      box.dataset.lsrLine = String(i);
+      frag.appendChild(box);
+      count++;
+      continue;
+    }
+    if (EMBED_LINE_RE.test(line)) continue;
     const trimmed = line.trim();
     const h = HEADING_RE.exec(trimmed);
     const level = Math.min(6, Math.max(1, (_a = h == null ? void 0 : h[1].length) != null ? _a : 1));
@@ -6256,6 +6467,7 @@ var RAIL_EXCERPT_CHARS = 140;
 var OUTLINE_LONG_PRESS_MS = 450;
 var OUTLINE_MOVE_TOL = 8;
 var TOC_JUMP_SETTLE_MS = 240;
+var IMAGE_EMBED_EXTS = /* @__PURE__ */ new Set(["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp", "avif"]);
 var AUDIO_EMBED_EXTS = /* @__PURE__ */ new Set([
   "mp3",
   "m4a",
@@ -6285,7 +6497,8 @@ function readViewState(raw) {
     query: typeof s.query === "string" ? s.query : void 0,
     context: typeof s.context === "string" ? s.context : void 0,
     mark: typeof s.mark === "string" ? s.mark : void 0,
-    line: typeof s.line === "number" && Number.isFinite(s.line) ? s.line : void 0
+    line: typeof s.line === "number" && Number.isFinite(s.line) ? s.line : void 0,
+    fromHistory: s.fromHistory === true
   };
 }
 var DEBUG_BADGE = false;
@@ -6344,6 +6557,10 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.railFocusY = null;
     /** 当前焦点横线的命中长度：跟着线长伸缩，线够不到正文右缘时至少伸到正文右缘 */
     this.railFocusWidth = RAIL_LINE_BASE;
+    /** 上次写进 --rail-avail-w 的值：值没变就不写，避免每次 mousemove 让整排圆点重算样式 */
+    this.railAvailW = "";
+    /** 此刻被拉长（is-prox）的圆点：指针离开后只复位这几个，不再整排重写 123 个点 */
+    this.railProx = /* @__PURE__ */ new Set();
     /** 指针/手指此刻是否停在滑轨带里：滚动时用它决定跟滑块还是跟指针 */
     this.railPointerActive = false;
     /** 指针/手指最后一次的视口坐标：滚动时判断它是否正压在横线上，优先保留它那张卡片 */
@@ -6599,7 +6816,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
           query: s.query,
           context: s.context,
           mark: s.mark,
-          line: s.line
+          line: s.line,
+          fromHistory: s.fromHistory
         });
       else {
         this.pendingState = s;
@@ -6626,7 +6844,13 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     if (!s.path) return;
     const book = this.resolveBook(s.path);
     if (!book) return;
-    await this.openBook(book, { query: s.query, context: s.context, mark: s.mark, line: s.line });
+    await this.openBook(book, {
+      query: s.query,
+      context: s.context,
+      mark: s.mark,
+      line: s.line,
+      fromHistory: s.fromHistory
+    });
   }
   // ---------------------------------------------------------------- 打开
   /**
@@ -6644,6 +6868,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       return;
     }
     if (((_a = this.currentBook) == null ? void 0 : _a.path) === book.path && this.prepared && !this.loading) {
+      this.plugin.rememberRecent(book.path, { keepOrder: !!opts.fromHistory });
       if (opts.mark) {
         this.jumpMark = decodeMarkTarget(opts.mark);
         if (this.jumpToMarkTarget()) return;
@@ -6729,7 +6954,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     dlog(
       `prepare \u5B8C\u6210 \u6B63\u6587 ${this.prepared.text.length} \u5B57 / \u76EE\u5F55 ${this.prepared.toc.length} \u8282 / \u8F7B\u91CF\u6E32\u67D3=${this.largeDoc}`
     );
-    this.plugin.rememberRecent(book.path);
+    this.plugin.rememberRecent(book.path, { keepOrder: !!opts.fromHistory });
     (_k = (_j = this.plugin).markCurrentBook) == null ? void 0 : _k.call(_j);
     (_m = (_l = this.plugin).warmNearby) == null ? void 0 : _m.call(_l, book.path);
     this.render();
@@ -7826,6 +8051,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.railCardDot = null;
     this.railCardId = "";
     this.railDotPositions = [];
+    this.railProx.clear();
     this.railFocusY = null;
     this.railFocusByScroll = false;
     this.clearTocJumpPin();
@@ -7835,6 +8061,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       return;
     }
     rail.removeClass("lsr-hidden");
+    const baseHit = this.railHitWidth(RAIL_LINE_BASE);
     for (const t of toc) {
       const titleId = "lsr-rail-label-" + t.id;
       const dot = rail.createDiv({
@@ -7843,7 +8070,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       });
       dot.dataset.id = t.id;
       dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
-      dot.style.setProperty("--rail-hit-w", this.railHitWidth(RAIL_LINE_BASE) + "px");
+      dot.style.setProperty("--rail-hit-w", baseHit + "px");
       dot.style.setProperty("--rail-h", RAIL_LINE_H_BASE + "px");
       dot.style.setProperty(
         "--rail-label-w",
@@ -8003,8 +8230,8 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
    * 注意：横线与命中区都可以画到文字上方，不受这个边界约束。
    */
   railTextRight() {
-    var _a;
-    const body = (_a = this.readerEl) == null ? void 0 : _a.querySelector(".lsr-body");
+    var _a, _b;
+    const body = ((_a = this.bodyEl) == null ? void 0 : _a.isConnected) ? this.bodyEl : (_b = this.readerEl) == null ? void 0 : _b.querySelector(".lsr-body");
     if (!body || !body.isConnected) return -Infinity;
     const r = body.getBoundingClientRect();
     if (!r.width) return -Infinity;
@@ -8182,6 +8409,19 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     }
     return nearest;
   }
+  /**
+   * 只把跟上次不同的长度写进内联样式：鼠标每动一帧都会重算一遍，整排重复 setProperty
+   * 会让浏览器把全部圆点的样式重新算一次，标题多的书在滑轨上扫两下就卡。
+   */
+  applyRailDotSize(dot, w, h, hit) {
+    const wS = w + "px";
+    const hS = h + "px";
+    const hitS = hit + "px";
+    if (dot.style.getPropertyValue("--rail-w") !== wS) dot.style.setProperty("--rail-w", wS);
+    if (dot.style.getPropertyValue("--rail-hit-w") !== hitS)
+      dot.style.setProperty("--rail-hit-w", hitS);
+    if (dot.style.getPropertyValue("--rail-h") !== hS) dot.style.setProperty("--rail-h", hS);
+  }
   /** 按离指针的远近重画横线长度：近处拉长变亮，最近的一条弹出纲目预览 */
   updateRailFocus(y, showCard = true, byScroll = false) {
     var _a, _b, _c, _d, _e;
@@ -8190,20 +8430,22 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     this.railNoCard = !showCard || !!this.outlinePanel;
     rail.toggleClass("lsr-rail-no-card", this.railNoCard);
     const hostWidth = (_b = (_a = rail.parentElement) == null ? void 0 : _a.clientWidth) != null ? _b : window.innerWidth;
-    rail.style.setProperty(
-      "--rail-avail-w",
-      Math.max(160, hostWidth - RAIL_LINE_MAX - 24) + "px"
-    );
+    const availW = Math.max(160, hostWidth - RAIL_LINE_MAX - 24) + "px";
+    if (availW !== this.railAvailW) {
+      this.railAvailW = availW;
+      rail.style.setProperty("--rail-avail-w", availW);
+    }
+    const gap = this.railTextGap();
+    const baseHit = Math.max(RAIL_LINE_BASE, gap);
     if (y === null || !this.railDotPositions.length) {
       this.railFocusY = null;
       this.railFocusByScroll = false;
-      this.railFocusWidth = this.railHitWidth(RAIL_LINE_BASE);
-      for (const { dot } of this.railDotPositions) {
-        dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
-        dot.style.setProperty("--rail-hit-w", this.railHitWidth(RAIL_LINE_BASE) + "px");
-        dot.style.setProperty("--rail-h", RAIL_LINE_H_BASE + "px");
+      this.railFocusWidth = baseHit;
+      for (const dot of this.railProx) {
+        this.applyRailDotSize(dot, RAIL_LINE_BASE, RAIL_LINE_H_BASE, baseHit);
         dot.removeClass("is-prox");
       }
+      this.railProx.clear();
       this.setRailNear(null);
       if (this.outlinePanel) this.positionGlobalOutline(this.outlinePanel);
       return;
@@ -8215,28 +8457,32 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const height = railRect.height || rail.clientHeight || 1;
     let nearest = null;
     let nearestDist = Infinity;
+    let nearestHit = baseHit;
     for (const { dot, pct } of this.railDotPositions) {
       const dist = Math.abs(localY - pct / 100 * height);
       if (dist < nearestDist) {
         nearestDist = dist;
         nearest = dot;
+        nearestHit = baseHit;
       }
       if (dist <= RAIL_FOCUS_RADIUS) {
         const factor = Math.exp(-(dist * dist) / (2 * RAIL_FOCUS_SIGMA * RAIL_FOCUS_SIGMA));
         const width = RAIL_LINE_BASE + (RAIL_LINE_MAX - RAIL_LINE_BASE) * factor;
-        const height2 = RAIL_LINE_H_BASE + (RAIL_LINE_H_MAX - RAIL_LINE_H_BASE) * factor;
-        dot.style.setProperty("--rail-w", Math.round(width) + "px");
-        dot.style.setProperty("--rail-hit-w", Math.round(this.railHitWidth(width)) + "px");
-        dot.style.setProperty("--rail-h", Math.round(height2) + "px");
-        dot.addClass("is-prox");
-      } else {
-        dot.style.setProperty("--rail-w", RAIL_LINE_BASE + "px");
-        dot.style.setProperty("--rail-hit-w", this.railHitWidth(RAIL_LINE_BASE) + "px");
-        dot.style.setProperty("--rail-h", RAIL_LINE_H_BASE + "px");
+        const lineH = RAIL_LINE_H_BASE + (RAIL_LINE_H_MAX - RAIL_LINE_H_BASE) * factor;
+        const w = Math.round(width);
+        const hit = Math.round(Math.max(width, gap));
+        this.applyRailDotSize(dot, w, Math.round(lineH), hit);
+        if (!this.railProx.has(dot)) {
+          this.railProx.add(dot);
+          dot.addClass("is-prox");
+        }
+        if (dist === nearestDist) nearestHit = hit;
+      } else if (this.railProx.delete(dot)) {
+        this.applyRailDotSize(dot, RAIL_LINE_BASE, RAIL_LINE_H_BASE, baseHit);
         dot.removeClass("is-prox");
       }
     }
-    this.railFocusWidth = nearest ? Number.parseFloat(nearest.style.getPropertyValue("--rail-hit-w")) || this.railHitWidth(RAIL_LINE_BASE) : this.railHitWidth(RAIL_LINE_BASE);
+    this.railFocusWidth = nearest ? nearestHit : baseHit;
     const sourceId = byScroll && !this.railNoCard ? (_d = (_c = this.railCurrentDot()) == null ? void 0 : _c.dataset.id) != null ? _d : "" : "";
     this.setRailNear(nearest, sourceId);
     if (this.outlinePanel) {
@@ -8332,7 +8578,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     const total = reader.scrollHeight || 1;
     this.railDims = `${reader.scrollHeight}|${reader.clientHeight}`;
     const readerTop = reader.getBoundingClientRect().top;
-    this.railDotPositions = [];
+    const next = [];
     for (const dot of dots) {
       const id = (_a = dot.dataset.id) != null ? _a : "";
       const el = reader.querySelector("#" + id);
@@ -8340,11 +8586,18 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       const y = el.getBoundingClientRect().top - readerTop + reader.scrollTop;
       const ratio = maxScroll > 1 ? y / maxScroll : y / total;
       const pct = Math.min(99.4, Math.max(0.6, ratio * 100));
-      dot.style.top = pct.toFixed(2) + "%";
-      dot.classList.toggle("label-below", pct < 18);
-      dot.classList.toggle("label-above", pct > 82);
-      this.railDotPositions.push({ dot, pct, offset: y });
+      next.push({ dot, pct, offset: y });
     }
+    const baseHit = this.railHitWidth(RAIL_LINE_BASE);
+    for (const item of next) {
+      item.dot.style.top = item.pct.toFixed(2) + "%";
+      item.dot.classList.toggle("label-below", item.pct < 18);
+      item.dot.classList.toggle("label-above", item.pct > 82);
+      this.applyRailDotSize(item.dot, RAIL_LINE_BASE, RAIL_LINE_H_BASE, baseHit);
+      item.dot.removeClass("is-prox");
+    }
+    this.railProx.clear();
+    this.railDotPositions = next;
     if (this.railFocusY !== null) {
       this.updateRailFocus(this.railFocusY, !this.railNoCard, this.railFocusByScroll);
     }
@@ -8855,7 +9108,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
         var _a2, _b2;
         fired = true;
         pop.remove();
-        void ((_b2 = (_a2 = this.plugin).openInNewTab) == null ? void 0 : _b2.call(_a2, book, {}));
+        void ((_b2 = (_a2 = this.plugin).openInNewTab) == null ? void 0 : _b2.call(_a2, book, { fromHistory: true }));
       };
       item.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
@@ -8887,7 +9140,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
           return;
         }
         pop.remove();
-        void ((_b2 = (_a2 = this.plugin).activateReader) == null ? void 0 : _b2.call(_a2, book, {}));
+        void ((_b2 = (_a2 = this.plugin).activateReader) == null ? void 0 : _b2.call(_a2, book, { fromHistory: true }));
       });
     }
     const foot = pop.createDiv({ cls: "lsr-hist-foot" });
@@ -8926,7 +9179,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       items.push({
         icon: "external-link",
         label: "\u5728\u65B0\u6807\u7B7E\u9875\u6253\u5F00",
-        onClick: () => void this.plugin.openInNewTab(book)
+        onClick: () => void this.plugin.openInNewTab(book, { fromHistory: true })
       });
     }
     items.push({
@@ -9344,32 +9597,73 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     });
   }
   /**
-   * 把 MarkdownRenderer 画出来的音频 / 视频嵌入补成真正可播放的媒体元素。
-   * 自定义视图没有 Obsidian 阅读视图里的内嵌加载器，渲染结果往往只是
-   * 一个带 src 的 .internal-embed 空壳；这里按 vault 资源地址重建 audio / video，
-   * 并给已经渲染出的媒体补上 controls / 解析相对路径。
+   * 把阅读区里的嵌入图片 / 音频 / 视频补成真正可见、可播放的元素。
+   *
+   * 两条来源：
+   *  1. 轻量渲染（大文档）输出的 `.lsr-embed` 占位块，只有目标路径；
+   *  2. MarkdownRenderer 画出的 `.internal-embed` 空壳（自定义视图没有阅读视图的
+   *     内嵌加载器，图片、音频、视频都可能只是一个空 div / 未解析的相对地址）。
+   * 顺手把正文里相对路径的 <img> 也解析成 vault 资源地址。
    */
   enhanceBodyEmbeds(body) {
-    var _a, _b;
+    var _a, _b, _c;
     const sourcePath = (_b = (_a = this.currentBook) == null ? void 0 : _a.path) != null ? _b : "";
-    const resolveMediaSrc = (raw) => {
-      var _a2, _b2, _c, _d;
-      const target = raw.split("|")[0].split("#")[0].trim();
-      if (!target) return "";
-      if (MEDIA_SCHEME_RE.test(target)) return target;
-      const file = (_b2 = (_a2 = this.app.metadataCache) == null ? void 0 : _a2.getFirstLinkpathDest) == null ? void 0 : _b2.call(_a2, target, sourcePath);
-      if (file && typeof ((_c = this.app.vault) == null ? void 0 : _c.getResourcePath) === "function") {
+    const resourceOf = (file) => {
+      var _a2, _b2;
+      if (!file) return "";
+      if (typeof ((_a2 = this.app.vault) == null ? void 0 : _a2.getResourcePath) === "function") {
         try {
           const src = this.app.vault.getResourcePath(file);
           if (src) return src;
         } catch (e) {
         }
       }
-      const adapter = (_d = this.app.vault) == null ? void 0 : _d.adapter;
-      if (typeof (adapter == null ? void 0 : adapter.getResourcePath) === "function") {
+      const adapter = (_b2 = this.app.vault) == null ? void 0 : _b2.adapter;
+      if (file.path && typeof (adapter == null ? void 0 : adapter.getResourcePath) === "function") {
         try {
-          return adapter.getResourcePath(target) || "";
+          return adapter.getResourcePath(file.path) || "";
         } catch (e) {
+        }
+      }
+      return "";
+    };
+    const resolveMediaSrc = (raw) => {
+      var _a2, _b2, _c2, _d, _e;
+      const target = raw.split("|")[0].split("#")[0].trim();
+      if (!target) return "";
+      if (MEDIA_SCHEME_RE.test(target)) return target;
+      let decoded = target;
+      try {
+        decoded = decodeURIComponent(target);
+      } catch (e) {
+      }
+      const tries = decoded !== target ? [target, decoded] : [target];
+      for (const t of tries) {
+        const file = (_b2 = (_a2 = this.app.metadataCache) == null ? void 0 : _a2.getFirstLinkpathDest) == null ? void 0 : _b2.call(_a2, t, sourcePath);
+        const src = resourceOf(file);
+        if (src) return src;
+      }
+      const dir = sourcePath.includes("/") ? sourcePath.slice(0, sourcePath.lastIndexOf("/")) : "";
+      const baseParts = dir ? dir.split("/") : [];
+      const adapter = (_c2 = this.app.vault) == null ? void 0 : _c2.adapter;
+      for (const t of tries) {
+        const parts = t.startsWith("/") ? [] : baseParts.slice();
+        for (const seg of t.split("/")) {
+          if (!seg || seg === ".") continue;
+          if (seg === "..") parts.pop();
+          else parts.push(seg);
+        }
+        const rel = parts.join("/");
+        if (!rel) continue;
+        const abs = (_e = (_d = this.app.vault) == null ? void 0 : _d.getAbstractFileByPath) == null ? void 0 : _e.call(_d, rel);
+        const src = resourceOf(abs);
+        if (src) return src;
+        if (typeof (adapter == null ? void 0 : adapter.getResourcePath) === "function") {
+          try {
+            const got = adapter.getResourcePath(rel);
+            if (got) return got;
+          } catch (e) {
+          }
         }
       }
       return "";
@@ -9379,6 +9673,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       const dot = target.lastIndexOf(".");
       if (dot < 0) return "";
       const ext = target.slice(dot + 1).toLowerCase();
+      if (IMAGE_EMBED_EXTS.has(ext)) return "image";
       if (AUDIO_EMBED_EXTS.has(ext)) return "audio";
       if (VIDEO_EMBED_EXTS.has(ext)) return "video";
       return "";
@@ -9392,12 +9687,38 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       media.classList.add("lsr-media");
     };
     const embeds = Array.from(
-      body.querySelectorAll(".internal-embed, .media-embed, .file-embed")
+      body.querySelectorAll(".lsr-embed, .internal-embed, .media-embed, .file-embed")
     );
     for (const el of embeds) {
-      const raw = (el.getAttribute("src") || el.getAttribute("data-src") || "").trim();
+      const raw = (el.getAttribute("data-lsr-embed") || el.getAttribute("src") || el.getAttribute("data-src") || "").trim();
+      const alias = (el.getAttribute("data-lsr-embed-alias") || "").trim();
       const kind = mediaKind(raw);
       if (!kind) continue;
+      if (kind === "image") {
+        let img = el.querySelector("img");
+        if (!img) {
+          const src2 = resolveMediaSrc(raw);
+          if (!src2) continue;
+          img = el.ownerDocument.createElement("img");
+          img.setAttribute("src", src2);
+          const base = (_c = raw.split("|")[0].split("#")[0].split("/").pop()) != null ? _c : "";
+          const alt = alias && !/^(?:\d+|\d+x\d+)$/.test(alias) ? alias : base;
+          img.setAttribute("alt", alt);
+          if (/^\d+$/.test(alias)) img.style.setProperty("width", `${alias}px`);
+          el.appendChild(img);
+        } else {
+          const current = img.getAttribute("src") || "";
+          if (!current || !MEDIA_SCHEME_RE.test(current)) {
+            const src2 = resolveMediaSrc(current || raw);
+            if (src2) img.setAttribute("src", src2);
+          }
+          if (alias && !img.getAttribute("alt")) {
+            img.setAttribute("alt", /^(?:\d+|\d+x\d+)$/.test(alias) ? baseName(raw) : alias);
+          }
+        }
+        el.classList.add("lsr-image-embed");
+        continue;
+      }
       const existing = el.querySelector("audio, video");
       if (existing) {
         ensureControls(existing);
@@ -9427,6 +9748,18 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
         const src = resolveMediaSrc(raw);
         if (src) media.setAttribute("src", src);
       }
+    }
+    const images = Array.from(body.querySelectorAll("img"));
+    for (const img of images) {
+      const raw = (img.getAttribute("src") || "").trim();
+      if (raw && !MEDIA_SCHEME_RE.test(raw)) {
+        const src = resolveMediaSrc(raw);
+        if (src) img.setAttribute("src", src);
+      }
+    }
+    function baseName(raw) {
+      var _a2;
+      return (_a2 = raw.split("|")[0].split("#")[0].split("/").pop()) != null ? _a2 : "";
     }
   }
   /**
@@ -12347,6 +12680,151 @@ var CacheWarmer = class extends import_obsidian12.Component {
   }
 };
 
+// src/persist.ts
+var HISTORY_FILE = "history.json";
+var READING_NOW_FILE = "reading-now.json";
+var LIBRARY_INDEX_FILE = "library-index.json";
+var HISTORY_VERSION = 1;
+var READING_NOW_VERSION = 1;
+function num(v) {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+function encodeHistory(records) {
+  return JSON.stringify({
+    version: HISTORY_VERSION,
+    records: records.map((r) => ({
+      path: r.path,
+      at: num(r.at),
+      scroll: num(r.scroll),
+      maxScroll: num(r.maxScroll),
+      headingDy: num(r.headingDy),
+      heading: typeof r.heading === "string" ? r.heading : ""
+    }))
+  });
+}
+function decodeHistory(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+  const bag = data;
+  if (!bag || typeof bag !== "object") return null;
+  if (bag.version !== HISTORY_VERSION || !Array.isArray(bag.records)) return null;
+  const out = [];
+  for (const raw of bag.records) {
+    if (!raw || typeof raw !== "object") continue;
+    const r = raw;
+    if (typeof r.path !== "string" || !r.path) continue;
+    out.push({
+      path: r.path,
+      at: num(r.at),
+      scroll: num(r.scroll),
+      maxScroll: num(r.maxScroll),
+      headingDy: num(r.headingDy),
+      heading: typeof r.heading === "string" ? r.heading : ""
+    });
+  }
+  return out;
+}
+function encodeReadingNow(paths) {
+  return JSON.stringify({
+    version: READING_NOW_VERSION,
+    paths: paths.filter((p) => typeof p === "string" && p)
+  });
+}
+function decodeReadingNow(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+  const bag = data;
+  if (!bag || typeof bag !== "object") return null;
+  if (bag.version !== READING_NOW_VERSION || !Array.isArray(bag.paths)) return null;
+  return bag.paths.filter((p) => typeof p === "string" && !!p);
+}
+function encodeIndex(record) {
+  return JSON.stringify(record);
+}
+function decodeIndex(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+  const bag = data;
+  if (!bag || typeof bag !== "object") return null;
+  if (typeof bag.version !== "number" || !Array.isArray(bag.books)) return null;
+  return {
+    version: bag.version,
+    root: typeof bag.root === "string" ? bag.root : "",
+    roots: Array.isArray(bag.roots) ? bag.roots.filter((r) => typeof r === "string") : void 0,
+    books: bag.books.filter(
+      (b) => !!b && typeof b === "object" && typeof b.path === "string"
+    ),
+    ignore: Array.isArray(bag.ignore) ? bag.ignore.filter((s) => typeof s === "string") : [],
+    ignoreBooks: Array.isArray(bag.ignoreBooks) ? bag.ignoreBooks.filter((s) => typeof s === "string") : []
+  };
+}
+function settingsForDisk(settings) {
+  const out = { ...settings };
+  delete out.readingNow;
+  return out;
+}
+function fileDataStore(adapter, dir) {
+  const base = dir.replace(/\/+$/, "");
+  const pathOf = (file) => `${base}/${file}`;
+  const last = /* @__PURE__ */ new Map();
+  const readText = async (file) => {
+    const path = pathOf(file);
+    try {
+      if (!await adapter.exists(path)) return null;
+      const text = await adapter.read(path);
+      last.set(file, text);
+      return text;
+    } catch (e) {
+      console.warn(`[Living Stone] \u8BFB\u53D6 ${file} \u5931\u8D25\uFF0C\u6309\u4E0D\u5B58\u5728\u5904\u7406`, e);
+      return null;
+    }
+  };
+  const writeText = async (file, text) => {
+    if (last.get(file) === text) return;
+    try {
+      await adapter.write(pathOf(file), text);
+      last.set(file, text);
+    } catch (e) {
+      console.warn(`[Living Stone] \u5199\u5165 ${file} \u5931\u8D25\uFF0C\u7A0D\u540E\u91CD\u8BD5`, e);
+    }
+  };
+  return {
+    async load() {
+      const [h, r, i] = await Promise.all([
+        readText(HISTORY_FILE),
+        readText(READING_NOW_FILE),
+        readText(LIBRARY_INDEX_FILE)
+      ]);
+      return {
+        history: h === null ? null : decodeHistory(h),
+        readingNow: r === null ? null : decodeReadingNow(r),
+        index: i === null ? null : decodeIndex(i)
+      };
+    },
+    async writeHistory(records) {
+      await writeText(HISTORY_FILE, encodeHistory(records));
+    },
+    async writeReadingNow(paths) {
+      await writeText(READING_NOW_FILE, encodeReadingNow(paths));
+    },
+    async writeIndex(record) {
+      await writeText(LIBRARY_INDEX_FILE, encodeIndex(record));
+    }
+  };
+}
+
 // src/main.ts
 function readVersion(text) {
   try {
@@ -12375,6 +12853,10 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
     /** 最近用过（或正在看）的阅读器标签页；多标签时单击书行切到这里 */
     this.lastReaderLeaf = null;
     this.persisted = {};
+    /** 拆分落盘：历史 / 正在阅读 / 书目索引各自一个 json，data.json 只留设置 */
+    this.splitStore = null;
+    /** 上次写进 data.json 的设置文本：没变就不重复写 */
+    this.lastSettingsText = "";
     this.saveTimer = 0;
     /** 本次会话里已经提示过的新版本，避免重复检查时刷屏 */
     this._updateNoticeShown = "";
@@ -12401,14 +12883,18 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
     this.readerRefreshTimers = /* @__PURE__ */ new Map();
   }
   async onload() {
-    var _a, _b, _c;
+    var _a, _b, _c, _d;
     initDebug(this);
     dlog(`\u63D2\u4EF6\u52A0\u8F7D v${this.manifest.version} manifest=${this.manifest.id}`);
     const data = (_a = await this.loadData()) != null ? _a : {};
     this.persisted = data;
-    this.settings = { ...DEFAULT_SETTINGS, ...(_b = data.settings) != null ? _b : {} };
+    this.splitStore = fileDataStore(this.app.vault.adapter, this.pluginDir());
+    const split = await this.splitStore.load();
+    const cachedIndex = (_b = split.index) != null ? _b : data.index;
+    if (cachedIndex) this.persisted.index = cachedIndex;
+    this.settings = { ...DEFAULT_SETTINGS, ...(_c = data.settings) != null ? _c : {} };
     if (!Array.isArray(this.settings.expanded)) this.settings.expanded = [];
-    const legacyScope = (_c = data.settings) == null ? void 0 : _c.searchScope;
+    const legacyScope = (_d = data.settings) == null ? void 0 : _d.searchScope;
     if (typeof this.settings.railDots !== "boolean") this.settings.railDots = true;
     if (typeof this.settings.outlineFontSize !== "number" || !Number.isFinite(this.settings.outlineFontSize)) {
       this.settings.outlineFontSize = DEFAULT_SETTINGS.outlineFontSize;
@@ -12434,15 +12920,14 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
     if (typeof this.settings.lastVersion !== "string") this.settings.lastVersion = "";
     if (typeof this.settings.lastUpdateCheckAt !== "number") this.settings.lastUpdateCheckAt = 0;
     if (typeof this.settings.dismissedVersion !== "string") this.settings.dismissedVersion = "";
-    if (typeof this.settings.onboardingDone !== "boolean") {
-      this.settings.onboardingDone = onboardingSeenBefore(data);
-    }
     if (!Array.isArray(this.settings.searchScopes)) {
       this.settings.searchScopes = typeof legacyScope === "string" && legacyScope ? [legacyScope] : [];
     }
     if (Array.isArray(legacyScope)) this.settings.searchScopes = legacyScope.filter((s) => typeof s === "string");
     this.recent = Array.isArray(data.recent) ? data.recent : [];
-    if (Array.isArray(data.reading)) {
+    if (split.history) {
+      this.history = split.history;
+    } else if (Array.isArray(data.reading)) {
       this.history = data.reading.filter(
         (r) => !!r && typeof r.path === "string"
       );
@@ -12457,8 +12942,17 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
       }));
     }
     this.recent = this.history.map((r) => r.path);
+    if (typeof this.settings.onboardingDone !== "boolean") {
+      this.settings.onboardingDone = onboardingSeenBefore({
+        ...data,
+        index: cachedIndex,
+        reading: this.history,
+        recent: this.recent
+      });
+    }
     this.settings.ignoreFolders = normalizeIgnore(this.settings.ignoreFolders);
     this.settings.ignoreBooks = normalizeIgnoreBooks(this.settings.ignoreBooks);
+    if (split.readingNow) this.settings.readingNow = split.readingNow;
     this.settings.readingNow = normalizeRoots(this.settings.readingNow);
     if (this.settings.coverSize !== "s" && this.settings.coverSize !== "l") this.settings.coverSize = "m";
     const legacyRoot = typeof this.settings.dataRoot === "string" ? this.settings.dataRoot : "";
@@ -12471,10 +12965,11 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
     this.library = new Library(this.app);
     this.library.setIgnore(this.settings.ignoreFolders);
     this.library.setIgnoreBooks(this.settings.ignoreBooks);
-    if (this.library.canUseCache(data.index, this.settings.dataRoots)) {
-      this.library.loadFrom(data.index, this.settings.dataRoots);
+    if (this.library.canUseCache(cachedIndex, this.settings.dataRoots)) {
+      this.library.loadFrom(cachedIndex, this.settings.dataRoots);
       dlog(`\u7528\u7F13\u5B58\u79D2\u5F00 \u4E66\u76EE ${this.library.books.length} \u7BC7`);
     }
+    void this.saveNow();
     this.ensureIndex("onload");
     this.searchIndex = new SearchIndex(
       new IdbSearchIndexStore(`${this.app.vault.getName()}|${this.app.vault.configDir}`),
@@ -12583,12 +13078,7 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
     (_b = this.cacheWarmer) == null ? void 0 : _b.cancel();
     this.cacheWarmer = null;
     this.renderCache = null;
-    void this.saveData({
-      settings: this.settings,
-      recent: this.recent,
-      reading: this.history,
-      index: this.library.toRecord()
-    });
+    void this.saveNow(false);
   }
   /** 首次安装自动弹；老用户的 onboardingDone 早已是 true，直接跳过 */
   maybeShowOnboarding() {
@@ -12779,7 +13269,8 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
       query: (_a = opts.query) != null ? _a : "",
       context: (_b = opts.context) != null ? _b : "",
       line: (_c = opts.line) != null ? _c : -1,
-      mark: (_d = opts.mark) != null ? _d : ""
+      mark: (_d = opts.mark) != null ? _d : "",
+      ...opts.fromHistory ? { fromHistory: true } : {}
     } : void 0;
     dlog(`mountReader \u5F00\u59CB path=${(_e = book == null ? void 0 : book.path) != null ? _e : "(\u65E0)"} leaf.view=${(_h = (_g = (_f = leaf.view) == null ? void 0 : _f.getViewType) == null ? void 0 : _g.call(_f)) != null ? _h : "?"}`);
     try {
@@ -13453,15 +13944,28 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
   async saveSettings() {
     await this.saveSoon();
   }
-  async saveNow() {
+  async saveNow(queueIndex = true) {
     window.clearTimeout(this.saveTimer);
-    this.queueSearchIndex();
-    await this.saveData({
-      settings: this.settings,
-      recent: this.recent,
-      reading: this.history,
-      index: this.library.toRecord()
-    });
+    if (queueIndex) this.queueSearchIndex();
+    const settings = settingsForDisk(this.settings);
+    const settingsText = JSON.stringify(settings);
+    if (settingsText !== this.lastSettingsText) {
+      try {
+        await this.saveData({ settings });
+        this.lastSettingsText = settingsText;
+      } catch (e) {
+        console.warn("[Living Stone] \u5199\u5165 data.json \u5931\u8D25", e);
+      }
+    }
+    const record = this.library.toRecord();
+    this.persisted.index = record;
+    const store = this.splitStore;
+    if (!store) return;
+    await Promise.all([
+      store.writeHistory(this.history),
+      store.writeReadingNow(normalizeRoots(this.settings.readingNow)),
+      store.writeIndex(record)
+    ]);
   }
   async saveSoon() {
     window.clearTimeout(this.saveTimer);
@@ -13508,12 +14012,14 @@ var LivingStonePlugin = class extends import_obsidian13.Plugin {
     void this.saveSoon();
   }
   /**
-   * 打开一本书时记一笔。已经有的记录保持原位 —— 从阅读历史里点开一本旧书，
-   * 不该把它顶到第一条（那样列表会在眼皮底下重排，也看不出「上次读到哪」）。
+   * 打开一本书时记一笔：默认把这本书顶到历史第一条并更新「上次阅读」时间，
+   * 即使列表里已经有它 —— 从书库 / 检索 / 正在阅读等入口点开都算一次新的阅读。
+   * keepOrder 只给「从阅读历史点开」用：保持原来的顺序与时间，
+   * 否则列表会在眼皮底下重排，也看不出「上次读到哪」。
    * 滚动时 flushProgress 只更新位置，同样不改顺序。
    */
-  rememberRecent(path) {
-    if (this.history.some((r) => r.path === path)) return;
+  rememberRecent(path, opts = {}) {
+    if (opts.keepOrder && this.history.some((r) => r.path === path)) return;
     this.rememberReading(path, { at: Date.now() });
   }
   /**

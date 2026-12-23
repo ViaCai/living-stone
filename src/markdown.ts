@@ -19,6 +19,18 @@ function isNavLine(trimmed: string): boolean {
   return trimmed.split(/[|\s\u3000]+/).filter(Boolean).length >= 2;
 }
 
+/** 电子书站夹带的广告 / 引流行（转换残留，不是书的内容；还会把大书挤去慢速原生渲染） */
+const AD_LINE_RES = [
+  /读累了记得休息一会/,
+  /^(?:\*\*)?公众号[:：]\s*古德猫宁李/,
+  /^\+\s*(?:电子书(?:搜索下载|打包资源分享)|书单分享|书友学习交流|学习资源分享)\s*$/,
+  /沉金书屋|chenjin5\.com/,
+  /布克书屋|bukebook\.cn/,
+];
+function isAdLine(trimmed: string): boolean {
+  return AD_LINE_RES.some((re) => re.test(trimmed));
+}
+
 const WIKI_EMBED_RE = /^\s*!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]\s*$/;
 const MD_EMBED_RE = /^\s*!\[[^\]]*\]\(([^)]+)\)\s*$/;
 /**
@@ -130,6 +142,7 @@ export function prepare(raw: string, opts: PrepareOptions = {}): Prepared {
     }
 
     if (isNavLine(trimmed)) continue;
+    if (isAdLine(trimmed)) continue;
 
     const wiki = WIKI_EMBED_RE.exec(trimmed);
     if (wiki) {
