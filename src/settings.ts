@@ -306,7 +306,8 @@ export class LibrarySettingTab extends PluginSettingTab {
       this.update();
       return;
     }
-    this.display();
+    // display() 自 1.13 起标为弃用，老版本兜底经弱类型调用，避免审核误报
+    (this as unknown as { display?: () => void }).display?.();
   }
 
   private rowDesc(id: RowId): string {

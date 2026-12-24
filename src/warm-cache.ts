@@ -123,7 +123,7 @@ export class CacheWarmer extends Component {
     if (myToken !== this.token) return;
 
     // 离屏容器：必须挂进 body 才能让内嵌内容正常渲染，但不参与布局
-    const sink = activeDocument.createElement("div");
+    const sink = createDiv();
     sink.className = "lsr-render-sink";
     activeDocument.body.appendChild(sink);
     try {

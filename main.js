@@ -7115,7 +7115,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
         if (token !== this.loadToken) return;
         if (html) {
           try {
-            const doc = activeDocument.createDocumentFragment();
+            const doc = createFragment();
             const parsed = new DOMParser().parseFromString(html, "text/html");
             for (const node of Array.from(parsed.body.childNodes)) {
               doc.appendChild(activeDocument.importNode(node, true));
@@ -8667,9 +8667,9 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     var _a, _b, _c, _d;
     const rect = (_b = (_a = this.readerEl) == null ? void 0 : _a.getBoundingClientRect) == null ? void 0 : _b.call(_a);
     if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
-      panel.style.setProperty("--ls-outline-right", "8px");
-      panel.style.setProperty("--ls-outline-top", "8px");
-      panel.style.setProperty("--ls-outline-bottom", "8px");
+      panel.style.removeProperty("--ls-outline-right");
+      panel.style.removeProperty("--ls-outline-top");
+      panel.style.removeProperty("--ls-outline-bottom");
       return;
     }
     const vw = activeDocument.documentElement.clientWidth || window.innerWidth;
@@ -9411,10 +9411,10 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
   ensureSelBar() {
     const old = this.selBarEl;
     if (old == null ? void 0 : old.isConnected) return old;
-    const bar = activeDocument.createElement("div");
+    const bar = createDiv();
     bar.className = "lsr-sel-bar lsr-hidden";
     const add = (kind, icon, label, fallback) => {
-      const btn = activeDocument.createElement("button");
+      const btn = createEl("button");
       btn.className = "lsr-sel-btn";
       btn.setAttribute("type", "button");
       btn.setAttribute("aria-label", label);
@@ -9699,7 +9699,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
         if (!img) {
           const src2 = resolveMediaSrc(raw);
           if (!src2) continue;
-          img = el.ownerDocument.createElement("img");
+          img = createEl("img");
           img.setAttribute("src", src2);
           const base = (_c = raw.split("|")[0].split("#")[0].split("/").pop()) != null ? _c : "";
           const alt = alias && !/^(?:\d+|\d+x\d+)$/.test(alias) ? alias : base;
@@ -9732,7 +9732,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       }
       const src = resolveMediaSrc(raw);
       if (!src) continue;
-      const media = el.ownerDocument.createElement(kind);
+      const media = createEl(kind);
       ensureControls(media);
       media.setAttribute("src", src);
       while (el.firstChild) el.removeChild(el.firstChild);
@@ -9797,7 +9797,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
     }
     bar.empty();
     const addButton = (label, icon, fallback, onClick) => {
-      const btn = activeDocument.createElement("button");
+      const btn = createEl("button");
       btn.className = "lsr-sel-btn";
       btn.setAttribute("type", "button");
       btn.setAttribute("aria-label", label);
@@ -10003,7 +10003,7 @@ var _ReaderView = class _ReaderView extends import_obsidian6.ItemView {
       } catch (e) {
       }
     }
-    const sink = activeDocument.createElement("div");
+    const sink = createDiv();
     sink.className = bodyClass + " lsr-render-sink";
     sink.style.width = `${body.clientWidth || 720}px`;
     activeDocument.body.appendChild(sink);
@@ -10134,7 +10134,7 @@ async function copyPlainText(text) {
   } catch (e) {
   }
   try {
-    const area = activeDocument.createElement("textarea");
+    const area = createEl("textarea");
     area.value = text;
     area.setAttribute("readonly", "true");
     area.className = "lsr-copy-sink";
@@ -10845,11 +10845,12 @@ var LibrarySettingTab = class extends import_obsidian9.PluginSettingTab {
   }
   /** 设置页刷新：声明式模式下走 update() 重绘，老版本退回 display() */
   refresh() {
+    var _a;
     if ((0, import_obsidian9.requireApiVersion)("1.13.0") && Array.isArray(this.settingItems) && this.settingItems.length) {
       this.update();
       return;
     }
-    this.display();
+    (_a = this.display) == null ? void 0 : _a.call(this);
   }
   rowDesc(id) {
     var _a, _b;
@@ -12664,7 +12665,7 @@ var CacheWarmer = class extends import_obsidian12.Component {
       putPrepared(book.path, book.mtime, book.size, raw, cached);
     }
     if (myToken !== this.token) return;
-    const sink = activeDocument.createElement("div");
+    const sink = createDiv();
     sink.className = "lsr-render-sink";
     activeDocument.body.appendChild(sink);
     try {

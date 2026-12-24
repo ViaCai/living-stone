@@ -5212,8 +5212,8 @@
   color: var(--text-faint);
 }
 
-.ls-onb .is-hidden {
-  display: none !important;
+.ls-onb .is-hidden.is-hidden {
+  display: none;
 }
 
 /* 通用按钮：双类名压过 Obsidian 的 button:not(.clickable-icon) 皮肤 */

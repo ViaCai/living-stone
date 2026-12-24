@@ -796,7 +796,7 @@ export class ReaderView extends ItemView {
         if (token !== this.loadToken) return;
         if (html) {
           try {
-            const doc = activeDocument.createDocumentFragment();
+            const doc = createFragment();
             const parsed = new DOMParser().parseFromString(html, "text/html");
             // 必须先快照 childNodes：importNode 不会从 parsed.body 摘掉原节点，
             // 直接 while(firstChild) 会无限追加、把内存撑爆
@@ -2600,9 +2600,10 @@ export class ReaderView extends ItemView {
   private positionGlobalOutline(panel: HTMLElement) {
     const rect = this.readerEl?.getBoundingClientRect?.();
     if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
-      panel.style.setProperty("--ls-outline-right", "8px");
-      panel.style.setProperty("--ls-outline-top", "8px");
-      panel.style.setProperty("--ls-outline-bottom", "8px");
+      // 退回 CSS 里的默认 8px 贴视口（不写死内联变量）
+      panel.style.removeProperty("--ls-outline-right");
+      panel.style.removeProperty("--ls-outline-top");
+      panel.style.removeProperty("--ls-outline-bottom");
       return;
     }
     const vw = activeDocument.documentElement.clientWidth || window.innerWidth;
@@ -3415,10 +3416,10 @@ export class ReaderView extends ItemView {
   private ensureSelBar(): HTMLElement {
     const old = this.selBarEl;
     if (old?.isConnected) return old;
-    const bar = activeDocument.createElement("div");
+    const bar = createDiv();
     bar.className = "lsr-sel-bar lsr-hidden";
     const add = (kind: FormatKind | "copy", icon: string, label: string, fallback: string) => {
-      const btn = activeDocument.createElement("button");
+      const btn = createEl("button");
       btn.className = "lsr-sel-btn";
       btn.setAttribute("type", "button");
       btn.setAttribute("aria-label", label);
@@ -3779,7 +3780,7 @@ export class ReaderView extends ItemView {
         if (!img) {
           const src = resolveMediaSrc(raw);
           if (!src) continue;
-          img = el.ownerDocument.createElement("img");
+          img = createEl("img");
           img.setAttribute("src", src);
           const base = raw.split("|")[0].split("#")[0].split("/").pop() ?? "";
           const alt = alias && !/^(?:\d+|\d+x\d+)$/.test(alias) ? alias : base;
@@ -3813,7 +3814,7 @@ export class ReaderView extends ItemView {
       }
       const src = resolveMediaSrc(raw);
       if (!src) continue;
-      const media = el.ownerDocument.createElement(kind);
+      const media = createEl(kind);
       ensureControls(media);
       media.setAttribute("src", src);
       while (el.firstChild) el.removeChild(el.firstChild);
@@ -3888,7 +3889,7 @@ export class ReaderView extends ItemView {
     }
     bar.empty();
     const addButton = (label: string, icon: string, fallback: string, onClick: () => void) => {
-      const btn = activeDocument.createElement("button");
+      const btn = createEl("button");
       btn.className = "lsr-sel-btn";
       btn.setAttribute("type", "button");
       btn.setAttribute("aria-label", label);
@@ -4117,7 +4118,7 @@ export class ReaderView extends ItemView {
     }
 
     // 离屏容器：挂进 body 才能正常渲染内嵌内容，但不上屏、不参与布局
-    const sink = activeDocument.createElement("div");
+    const sink = createDiv();
     sink.className = bodyClass + " lsr-render-sink";
     sink.style.width = `${body.clientWidth || 720}px`;
     activeDocument.body.appendChild(sink);
@@ -4243,7 +4244,7 @@ async function copyPlainText(text: string): Promise<boolean> {
     /* 落到下面的兜底 */
   }
   try {
-    const area = activeDocument.createElement("textarea");
+    const area = createEl("textarea");
     area.value = text;
     area.setAttribute("readonly", "true");
     // 样式放 CSS 里（.lsr-copy-sink）：临时离屏、透明，不影响页面
