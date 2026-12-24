@@ -6487,7 +6487,7 @@ var VIDEO_EMBED_EXTS = /* @__PURE__ */ new Set([
   "mov",
   "mkv"
 ]);
-var MEDIA_SCHEME_RE = /^(?:https?:|data:|blob:|app:|file:)/i;
+var MEDIA_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:data|blob|file):)/i;
 var EXTERNAL_LINK_RE = /^(?:https?:|mailto:|obsidian:)/i;
 function readViewState(raw) {
   if (!raw || typeof raw !== "object") return {};

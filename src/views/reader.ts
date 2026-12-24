@@ -82,8 +82,13 @@ const AUDIO_EMBED_EXTS = new Set([
 const VIDEO_EMBED_EXTS = new Set([
   "mp4", "m4v", "webm", "ogv", "mov", "mkv",
 ]);
-/** 已经带协议、不需要再解析成 vault 资源地址的 URL */
-const MEDIA_SCHEME_RE = /^(?:https?:|data:|blob:|app:|file:)/i;
+/**
+ * 已经带协议、不需要再解析成 vault 资源地址的 URL。
+ * 不能只列桌面端的 app: / http(s)：移动端（iOS Capacitor、Android WebView）的资源地址
+ * 可能是 capacitor://、content://、ionic:// 等任意 scheme，一律按原地址放行，
+ * 否则会被当成相对路径二次拼接成坏链接，图片 / 音视频在手机上就不显示。
+ */
+const MEDIA_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:data|blob|file):)/i;
 /** 交给系统浏览器打开的外链协议 */
 const EXTERNAL_LINK_RE = /^(?:https?:|mailto:|obsidian:)/i;
 

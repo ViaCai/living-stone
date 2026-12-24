@@ -3392,11 +3392,24 @@ async function testReaderLinksAndMedia() {
   imageShell.className = "internal-embed media-embed image-embed";
   imageShell.setAttribute("src", "封面图.png");
   body.appendChild(imageShell);
-  // 带相对路径的普通 <img>
+  // 以相对路径写的普通 <img>
   const rawImg = document.createElement("img");
   rawImg.setAttribute("src", "images/a.jpg");
   rawImg.setAttribute("alt", "插图");
   body.appendChild(rawImg);
+  // 移动端（iOS Capacitor / Android WebView）已解析好的资源地址：必须原样保留，不能再当相对路径拼
+  const mobileSrc = "capacitor://localhost/_capacitor_file_/var/mobile/Documents/vault/images/a.jpg";
+  const mobileImg = document.createElement("img");
+  mobileImg.setAttribute("src", mobileSrc);
+  body.appendChild(mobileImg);
+  const androidSrc = "content://com.android.externalstorage.documents/document/primary%3Avault%2Fimages%2Fb.jpg";
+  const androidImg = document.createElement("img");
+  androidImg.setAttribute("src", androidSrc);
+  body.appendChild(androidImg);
+  const mobileShell = document.createElement("div");
+  mobileShell.className = "internal-embed media-embed image-embed";
+  mobileShell.setAttribute("src", mobileSrc);
+  body.appendChild(mobileShell);
   (view as any).decorateBody(body);
 
   const audioEl = audioEmbed.querySelector("audio") as any;
@@ -3439,6 +3452,22 @@ async function testReaderLinksAndMedia() {
       rawImg.getAttribute("src") === `app://local/${relImagePath}` &&
       rawImg.getAttribute("alt") === "插图",
     rawImg.outerHTML
+  );
+  check(
+    "移动端已解析的图片资源地址（capacitor://）原样保留",
+    mobileImg.getAttribute("src") === mobileSrc,
+    mobileImg.outerHTML
+  );
+  check(
+    "安卓 content:// 图片资源地址原样保留",
+    androidImg.getAttribute("src") === androidSrc,
+    androidImg.outerHTML
+  );
+  const mobileShellImg = mobileShell.querySelector("img") as any;
+  check(
+    "移动端图片嵌入空壳直接使用资源地址",
+    !!mobileShellImg && mobileShellImg.getAttribute("src") === mobileSrc,
+    mobileShell.outerHTML
   );
 
   view.contentEl.remove();
