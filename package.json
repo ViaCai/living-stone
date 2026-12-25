@@ -1,6 +1,6 @@
 {
   "name": "living-stone",
-  "version": "1.1.24",
+  "version": "2.0.0",
   "description": "Read EPUB, FB2 and PDF books inside Obsidian, highlight passages and turn them into notes.",
   "main": "main.js",
   "type": "module",
