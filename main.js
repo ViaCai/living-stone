@@ -11157,9 +11157,9 @@ var import_obsidian5 = require("obsidian");
 // src/custom/changelog.js
 var LS_CHANGELOG = [
   {
-    "version": "1.1.24",
+    "version": "2.0.0",
     "date": "2026-12-26",
-    "title": "EPUB 重构版（发布前测试）",
+    "title": "EPUB 重构版",
     "summary": "以 elton-reader 5.0.4（MIT）为基底完全重做为 EPUB 阅读器：原书样式还原、章节独立切换、高亮与笔记、繁简互转，并与 Bible Search and Reader 联动识别经文出处。不保留旧版 Markdown 阅读功能，仍可回退到旧版 1.1.24。",
     "bullets": [
       "完全重做为 EPUB 阅读器：书架、目录、双栏分页与滚动阅读、字号与主题、全文搜索、六色高亮与笔记导出、进度记忆；旧版 Markdown 阅读功能已移除，回退方式见 README 与 docs/UPSTREAM.md",
