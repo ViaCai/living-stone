@@ -12,6 +12,9 @@ export function lsInstallShell(SettingsTab, { zh, en, copy, quick, slides, Onboa
   // 把上游「章节另起一页」开关补上中文标题（原表只有英文标题）
   if (zh) zh["Главы с новой страницы"] = "章节另起一页";
   if (en) en["Главы с новой страницы"] = "Chapters start on a new page";
+  // 升级弹窗沿用上游文案模板，中文映射里的上游品牌改为自有名称
+  if (zh) zh["Book Reader обновлён до {0}"] = "Living Stone 已更新至 {0}";
+  if (zh) zh["Что нового в Book Reader"] = "Living Stone 新功能";
   // 沿用上游 OnboardingModal 的翻页交互与样式，换成 Living Stone 的指南内容
   if (quick) quick.splice(0, quick.length, ...LS_ONBOARD_QUICK);
   if (slides) slides.splice(0, slides.length, ...LS_ONBOARD_SLIDES);

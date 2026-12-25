@@ -14,6 +14,7 @@ import { lsConvertHtml, lsAddConvertMenu, lsConvertBookTitle, lsBookSearchNeedle
 import { lsSetConvertHost } from "./custom/convert-modal.js";
 import { lsCompileEpubCss, lsInlineStyleAttr, lsIsFootnoteAside, lsApplyInkLift, lsIsDarkTheme } from "./custom/epub-style.js";
 import { lsSetEpubNotes, lsSetEpubNoteHost, lsBindEpubNoteDelegation } from "./custom/epub-note.js";
+import { lsCleanLegacyData, LsLegacyUpgradeModal, lsNotifyLegacyCleanup } from "./custom/legacy-cleanup.js";
 // The legacy build, not the modern one. pdf.js 6 calls Promise.withResolvers,
 // URL.parse, Promise.try, Uint8Array.fromBase64 and the new Set methods; the
 // modern build assumes the engine has them. Android System WebView on many
@@ -4079,7 +4080,19 @@ const EltonReader = class extends Plugin {
     // plugin reload from sync writing data.json) could fire the onboarding a
     // second time before the old close-time flag ever hit disk. A per-session
     // guard covers the rest.
-    if (!this.settings.onboarded) {
+    if (this._lsLegacyCleanup) {
+      // 从旧版 Markdown 阅读器升级：已经完成旧数据清理，弹出升级告知，
+      // 明确说明旧数据已清理、旧的 .md 书籍可自行删除，不重复弹新手引导 / 更新说明。
+      this.app.workspace.onLayoutReady(async () => {
+        if (this._wnShown) return;
+        this._wnShown = true;
+        this.settings.onboarded = true;
+        this.settings.lastSeenVersion = this.manifest.version;
+        await this.saveAll();
+        lsNotifyLegacyCleanup(this._lsLegacyCleanup);
+        new LsLegacyUpgradeModal(this.app, this, this._lsLegacyCleanup, OnboardingModal).open();
+      });
+    } else if (!this.settings.onboarded) {
       this.app.workspace.onLayoutReady(async () => {
         if (this.settings.onboarded || this._onbShown) return;
         this._onbShown = true;
@@ -4314,7 +4327,14 @@ const EltonReader = class extends Plugin {
   }
   async loadAll() {
     let _a, _b, _c;
-    const d = await this.loadData();
+    let d = await this.loadData();
+    // Living Stone: 从旧版 Markdown 阅读器升级时不保留旧设置与阅读数据，
+    // 清理旧数据文件并把结果留待升级成功后告知用户（不触碰库里的 .md 书籍）。
+    this._lsLegacyCleanup = await lsCleanLegacyData(this.app, this.manifest.dir, d);
+    if (this._lsLegacyCleanup) {
+      d = null;
+      await this.saveData({});
+    }
     this.settings = { ...DEFAULT, ...(_a = d == null ? void 0 : d.settings) != null ? _a : {} };
     // Overlay whatever THIS device last looked like (no-op unless enabled).
     applyDeviceProfile(this.settings);

@@ -2772,3 +2772,14 @@ body.is-mobile.is-mobile.is-mobile .modal.er-wn2-modal.er-wn3-detail.er-wn3-deta
 .ls-epub-note-body p { margin: 0 0 0.5em; }
 .ls-epub-note-body .er-side-notes { margin: 0; padding: 0; border: none; }
 .ls-epub-note-body .er-side-notes p { padding: 0; margin: 0 0 0.45em; font-size: inherit; opacity: 1; text-align: left; }
+
+/* Living Stone 旧版数据清理与升级告知弹窗 */
+.ls-upgrade-modal { width: min(560px, 92vw); }
+.ls-upgrade-modal .modal-content { max-height: 82vh; overflow-y: auto; }
+.ls-up-title { font-size: 18px; font-weight: 600; margin-bottom: 4px; }
+.ls-up-sub { font-size: 12px; color: var(--text-muted); margin-bottom: 16px; }
+.ls-up-box { padding: 12px 14px; border: 1px solid var(--background-modifier-border); border-radius: 8px; background: var(--background-secondary); margin-bottom: 10px; }
+.ls-up-box p { margin: 6px 0 0; line-height: 1.65; font-size: 0.94em; }
+.ls-up-head { font-size: 14px; font-weight: 600; color: var(--interactive-accent); }
+.ls-up-tip .ls-up-head { color: var(--text-warning, #d98a00); }
+.ls-up-foot { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--background-modifier-border); }

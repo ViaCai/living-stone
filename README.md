@@ -24,7 +24,7 @@
 
 **书架。** 封面、分类与阅读进度一目了然，添加 EPUB 文件夹或直接拖入书籍即可；重命名或移动书籍后，进度、高亮与链接仍然保留。
 
-**更新检查。** 启动后自动检查 GitHub 上的 Living Stone 最新 Release，发现新版本时提示更新；升级后弹出 Living Stone 自己的中文更新说明，设置页「更新内容 → 显示」随时可查看当前说明与完整更新历史。
+**更新检查。** 启动后自动检查 GitHub 上的 Living Stone 最新 Release，发现新版本时提示更新；从旧版 Markdown 阅读器升级后会弹出升级与旧数据清理说明，并提醒旧 `.md` 书籍可自行删除；常规版本升级弹出 Living Stone 自己的中文更新说明，设置页「更新内容 → 显示」随时可查看当前说明与完整更新历史。
 
 ---
 
@@ -42,7 +42,7 @@ Living Stone 尚未收录进 Obsidian 官方社区插件目录，可通过以下
 
 从 [最新 Release](https://github.com/ViaCai/living-stone/releases/latest) 下载 `main.js`、`manifest.json`、`styles.css`，放入 `<仓库>/.obsidian/plugins/living-stone/`，重新加载 Obsidian 并启用插件。
 
-**升级前请备份插件目录，保留已有 `data.json`。** 回滚时只需恢复旧版三个程序文件，无需卸载插件。
+**从旧版 Markdown 阅读器升级时，不保留旧设置与阅读数据**：首次启动会自动清理 `data.json` 中的旧设置以及 `history.json`、`reading-now.json`、`library-index.json`、`marks-cache.json`，并在升级成功后弹窗与通知告知；库里原有的 `.md` 书籍不会被自动删除，新版本也不再读取，可按需自行删除。若计划回退旧版 1.1.24，请先备份插件目录（含 `data.json`）并保留 `.md` 书籍；回退时只需恢复旧版三个程序文件，无需卸载插件。
 
 > 需要使用 BSAR 经文联动时，请同时安装并启用 **Bible Search and Reader**；未安装时，EPUB 阅读、繁简互转、笔记等功能不受影响。
 
@@ -65,7 +65,7 @@ Living Stone 尚未收录进 Obsidian 官方社区插件目录，可通过以下
 
 **当前版本：1.1.24 — EPUB 重构版（发布前测试）**
 
-- 以 elton-reader 5.0.4（MIT）为内核基底，完全重做为 EPUB 阅读器，移除旧版 Markdown 阅读功能；保留三层回退备份（旧版插件备份、`backup/1.1.24` tag、冻结的 `main` 分支）。
+- 以 elton-reader 5.0.4（MIT）为内核基底，完全重做为 EPUB 阅读器，移除旧版 Markdown 阅读功能；升级成功后自动清理旧版设置与阅读数据并弹窗告知，旧 `.md` 书籍可按需自行删除；保留三层回退备份（旧版插件备份、`backup/1.1.24` tag、冻结的 `main` 分支）。
 - 新增 BSAR 经文联动、繁简互转、原书 CSS 与隐藏内容还原、深色主题自适应文字颜色、脚注 / 经文浮层、章节另起一页与滚动模式独立章节切换。
 - 修复经文弹窗书卷章节显示 `NaN`、多处引用只弹第一处、`<sup>` 序号误识别为经文、切书后经文按钮无弹窗等问题。
 - 设置、关于、指南、更新弹窗与品牌外链全部由 Living Stone 接管；自动更新提示与升级说明改为 Living Stone 中文文案与自有更新日志。
