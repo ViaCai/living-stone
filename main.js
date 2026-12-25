@@ -11163,7 +11163,7 @@ var LS_CHANGELOG = [
     "summary": "以 elton-reader 5.0.4（MIT）为基底完全重做为 EPUB 阅读器：原书样式还原、章节独立切换、高亮与笔记、繁简互转，并与 Bible Search and Reader 联动识别经文出处。不保留旧版 Markdown 阅读功能，仍可回退到旧版 1.1.24。",
     "bullets": [
       "完全重做为 EPUB 阅读器：书架、目录、双栏分页与滚动阅读、字号与主题、全文搜索、六色高亮与笔记导出、进度记忆；旧版 Markdown 阅读功能已移除，回退方式见 README 与 docs/UPSTREAM.md",
-      "旧版数据不保留与升级告知：从旧版 Markdown 阅读器升级后，首次启动自动清理旧设置与阅读数据（data.json 旧设置、history.json、reading-now.json、library-index.json、marks-cache.json），并在弹窗中同时展示清理结果、新版更新说明与新版快速使用指导，提醒旧 .md 书籍可自行删除（如需回退旧版请先保留）",
+      "旧版数据不保留与升级告知：从旧版 Markdown 阅读器升级后，首次启动自动清理旧设置与阅读数据（data.json 旧设置、history.json、reading-now.json、library-index.json、marks-cache.json），并以和使用指南相同的翻页方式依次展示清理结果、新版更新说明与逐页使用指导，提醒旧 .md 书籍可自行删除（如需回退旧版请先保留）",
       "BSAR 经文联动：打开 EPUB 时在 bookHtml 阶段一次性扫描「约 3:16」「创世记 1:1」「【太1:5】」等出处，单击弹出经文卡片、双击跳转圣经阅读器；完整还原 BSAR 多处引用与书卷/章节/节号（修复弹窗显示 NaN 与「约一18，三16」只弹第一处），并跳过 <sup> 脚注上标避免把普通数字误判为经文；设置中可分别开关",
       "繁体简体互转：基于 opencc-js 词组级词典，整本显示层转换（繁体→简体 / 简体→繁体）、书名独立转换（默认跟随正文）、划词「更多」菜单即时互转并复制或创建笔记；书架搜索简繁互通；不改动原文件、笔记原文与已存划线",
       "EPUB 原书样式还原：收集整本书 CSS 与内联样式，恢复加粗、彩色重点和 display:none 等隐藏内容；原书中性黑/灰字自动映射为阅读器主题色，深色/棕褐/E-ink 下不再黑字难读，红蓝等重点色保留并随深浅主题自适应亮度，跟随 Obsidian 亮暗变化自动刷新",
@@ -12711,66 +12711,140 @@ async function lsCleanLegacyData(app, pluginDir, data) {
   }
   return { settings: legacySettings, removed };
 }
+var NOTES_PER_PAGE = 4;
 var LsLegacyUpgradeModal = class extends import_obsidian4.Modal {
   constructor(app, plugin, info2, OnboardingModal2) {
     super(app);
     this.plugin = plugin;
     this.info = info2 || { settings: false, removed: [] };
     this.OnboardingModal = OnboardingModal2 || null;
+    this.idx = 0;
+    this.pages = [];
   }
-  onOpen() {
-    this.modalEl.addClass("ls-upgrade-modal");
-    const c2 = this.contentEl;
-    c2.empty();
+  _buildPages() {
     const info2 = this.info;
     const ver = this.plugin && this.plugin.manifest && this.plugin.manifest.version || "";
     const entry = (LS_CHANGELOG || [])[0] || null;
-    c2.createDiv({ cls: "ls-up-title", text: "已升级为 EPUB 阅读器" });
-    c2.createDiv({ cls: "ls-up-sub", text: `${LS_BRAND.name} ${ver} · 旧版 Markdown 阅读功能已移除，数据已重新开始` });
-    const box = c2.createDiv("ls-up-box");
-    box.createDiv({ cls: "ls-up-head", text: "旧版数据已清理" });
-    box.createEl("p", {
-      text: "升级成功后不再保留旧版 Markdown 阅读器的设置与阅读数据，已自动清理 data.json 中的旧设置" + (info2.removed && info2.removed.length ? `，以及 ${info2.removed.join("、")}` : "") + "。这些旧数据不会被新版本读取或恢复。"
-    });
-    box.createEl("p", {
-      text: "旧的 .md 书籍可以自行删除：库里原有的 .md 文件不会被自动删除，新版本也不再读取它们，确认不再需要后可自行删除。若计划回退到旧版 1.1.24，请先保留 .md 书籍与旧版程序 / data.json 备份（见 README 与 docs/UPSTREAM.md）。"
+    const pages = [];
+    pages.push({
+      section: "升级告知 · 旧数据清理",
+      emoji: "🎉",
+      title: "已升级为 EPUB 阅读器",
+      tone: "warn",
+      body: [
+        `${LS_BRAND.name} ${ver} · 旧版 Markdown 阅读功能已移除，数据已重新开始。`,
+        "旧版数据已清理：升级成功后不再保留旧版 Markdown 阅读器的设置与阅读数据，已自动清理 data.json 中的旧设置" + (info2.removed && info2.removed.length ? `，以及 ${info2.removed.join("、")}` : "") + "。这些旧数据不会被新版本读取或恢复。",
+        "旧的 .md 书籍可以自行删除：库里原有的 .md 文件不会被自动删除，新版本也不再读取它们，确认不再需要后可自行删除。若计划回退到旧版 1.1.24，请先保留 .md 书籍与旧版程序 / data.json 备份（见 README 与 docs/UPSTREAM.md）。"
+      ]
     });
     if (entry) {
-      const notes = c2.createDiv("ls-up-sec");
-      const title = notes.createDiv("ls-up-sec-title");
-      title.createSpan({ text: "新版更新说明" });
-      title.createSpan({ cls: "ls-up-sec-ver", text: `${entry.version} · ${entry.title || ""} · ${entry.date || ""}` });
-      if (entry.summary) notes.createEl("p", { cls: "ls-up-desc", text: entry.summary });
-      const list = notes.createEl("ul", { cls: "ls-up-list" });
-      for (const b2 of entry.bullets || []) list.createEl("li", { text: b2 });
-    }
-    const quick = (LS_ONBOARD_QUICK || []).filter((s2) => s2.title !== "开始阅读");
-    if (quick.length) {
-      const guide = c2.createDiv("ls-up-sec");
-      guide.createDiv({ cls: "ls-up-sec-title", text: "新版使用指导" });
-      const list = guide.createEl("ul", { cls: "ls-up-guide" });
-      for (const s2 of quick) {
-        const li = list.createEl("li");
-        li.createDiv({ cls: "ls-up-guide-title", text: `${s2.emoji || "•"} ${s2.title}` });
-        for (const para of s2.body || []) li.createEl("p", { text: para });
-      }
-      guide.createEl("p", {
-        cls: "ls-up-desc",
-        text: "设置入口：Obsidian 齿轮 → Living Stone；完整分步说明见「设置 → 关于 → 插件使用指南」。"
+      const bullets = entry.bullets || [];
+      const chunks = [];
+      for (let i2 = 0; i2 < bullets.length; i2 += NOTES_PER_PAGE) chunks.push(bullets.slice(i2, i2 + NOTES_PER_PAGE));
+      if (!chunks.length) chunks.push([]);
+      chunks.forEach((items, i2) => {
+        pages.push({
+          section: `新版更新说明 · ${i2 + 1} / ${chunks.length}`,
+          emoji: "✨",
+          title: i2 === 0 ? `新版更新说明 · ${entry.version}` : "新版更新说明（续）",
+          body: i2 === 0 && entry.summary ? [entry.summary] : [],
+          list: items,
+          note: i2 === chunks.length - 1 ? "完整更新历史可在「设置 → 关于 → 更新内容」查看。" : ""
+        });
       });
     }
-    const foot = c2.createDiv("ls-up-foot");
-    foot.createEl("button", { cls: "mod-cta", text: "开始阅读" }).addEventListener("click", () => this.close());
-    if (this.OnboardingModal) {
-      foot.createEl("button", { text: "打开完整使用指南" }).addEventListener("click", () => {
-        this.close();
-        new this.OnboardingModal(this.app, this.plugin).open();
+    for (const s2 of LS_ONBOARD_QUICK || []) {
+      pages.push({
+        section: "新版使用指导",
+        emoji: s2.emoji || "📖",
+        title: s2.title,
+        body: Array.isArray(s2.body) ? s2.body : s2.body ? [s2.body] : [],
+        actions: s2.actions || []
       });
     }
-    foot.createEl("button", { text: "查看更新历史" }).addEventListener("click", () => {
-      this.close();
-      new LsChangelogModal(this.app, this.plugin).open();
+    return pages;
+  }
+  onOpen() {
+    this.modalEl.addClass("er-onb-modal", "ls-upgrade-modal");
+    this.pages = this._buildPages();
+    this.idx = 0;
+    this.scope.register([], "ArrowRight", (e2) => {
+      e2.preventDefault();
+      this._go(1);
     });
+    this.scope.register([], "ArrowLeft", (e2) => {
+      e2.preventDefault();
+      this._go(-1);
+    });
+    this._render();
+  }
+  _go(dir) {
+    const n2 = this.idx + dir;
+    if (n2 < 0 || n2 >= this.pages.length) return;
+    this.idx = n2;
+    this._render();
+  }
+  _render() {
+    const c2 = this.contentEl;
+    c2.empty();
+    c2.addClass("er-onb-quick");
+    const p2 = this.pages[this.idx];
+    const total = this.pages.length;
+    const last = this.idx === total - 1;
+    c2.createDiv({ cls: "ls-up-kicker", text: p2.section });
+    const card = c2.createDiv("er-onb-card" + (p2.tone === "warn" ? " er-onb-warn" : ""));
+    if (p2.emoji) card.createDiv("er-onb-emoji").setText(p2.emoji);
+    card.createDiv("er-onb-title").setText(p2.title);
+    const body = card.createDiv("er-onb-body");
+    for (const para of p2.body || []) body.createEl("p").setText(para);
+    if (p2.list && p2.list.length) {
+      const ul = body.createEl("ul", { cls: "ls-up-list" });
+      for (const item of p2.list) ul.createEl("li").setText(item);
+    }
+    if (p2.note) body.createEl("p", { cls: "ls-up-note", text: p2.note });
+    const acts = card.createDiv("er-onb-acts");
+    for (const a2 of p2.actions || []) {
+      acts.createEl("button", { text: a2.label }).addEventListener("click", () => a2.run && a2.run(this));
+    }
+    if (last) {
+      if (this.OnboardingModal) {
+        acts.createEl("button", { text: "打开完整使用指南" }).addEventListener("click", () => {
+          this.close();
+          new this.OnboardingModal(this.app, this.plugin).open();
+        });
+      }
+      acts.createEl("button", { text: "查看更新历史" }).addEventListener("click", () => {
+        this.close();
+        new LsChangelogModal(this.app, this.plugin).open();
+      });
+    }
+    const dots = c2.createDiv("er-onb-dots");
+    this.pages.forEach((_2, i2) => {
+      const d2 = dots.createDiv("er-onb-dot" + (i2 === this.idx ? " er-onb-dot-on" : ""));
+      d2.setAttribute("aria-label", `第 ${i2 + 1} 页`);
+      d2.addEventListener("click", () => {
+        this.idx = i2;
+        this._render();
+      });
+    });
+    const nav = c2.createDiv("er-onb-nav");
+    const prev = nav.createEl("button", { text: "‹ 上一页", cls: "er-onb-prev" });
+    prev.disabled = this.idx === 0;
+    prev.addEventListener("click", () => this._go(-1));
+    nav.createDiv("er-onb-counter").setText(`${this.idx + 1} / ${total}`);
+    const next = nav.createEl("button", {
+      text: last ? "开始阅读" : "下一页 ›",
+      cls: last ? "er-onb-start" : "er-onb-next"
+    });
+    next.addEventListener("click", () => {
+      if (last) this.close();
+      else this._go(1);
+    });
+    if (!last) {
+      const skip = c2.createDiv("er-onb-skip");
+      skip.setText("跳过");
+      skip.addEventListener("click", () => this.close());
+    }
   }
 };
 function lsNotifyLegacyCleanup(info2) {
