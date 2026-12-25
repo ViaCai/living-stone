@@ -2781,5 +2781,14 @@ body.is-mobile.is-mobile.is-mobile .modal.er-wn2-modal.er-wn3-detail.er-wn3-deta
 .ls-up-box { padding: 12px 14px; border: 1px solid var(--background-modifier-border); border-radius: 8px; background: var(--background-secondary); margin-bottom: 10px; }
 .ls-up-box p { margin: 6px 0 0; line-height: 1.65; font-size: 0.94em; }
 .ls-up-head { font-size: 14px; font-weight: 600; color: var(--interactive-accent); }
-.ls-up-tip .ls-up-head { color: var(--text-warning, #d98a00); }
+.ls-up-sec { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--background-modifier-border); }
+.ls-up-sec-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+.ls-up-sec-ver { font-size: 11px; font-weight: 400; color: var(--text-muted); }
+.ls-up-desc { margin: 6px 0 8px; line-height: 1.6; font-size: 0.9em; color: var(--text-muted); }
+.ls-up-list { margin: 0; padding-left: 20px; }
+.ls-up-list li { margin: 5px 0; line-height: 1.6; font-size: 0.92em; }
+.ls-up-guide { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.ls-up-guide li { padding: 8px 10px; border: 1px solid var(--background-modifier-border); border-radius: 6px; background: var(--background-secondary); }
+.ls-up-guide-title { font-size: 13px; font-weight: 600; margin-bottom: 3px; }
+.ls-up-guide p { margin: 3px 0 0; line-height: 1.55; font-size: 0.88em; color: var(--text-muted); }
 .ls-up-foot { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--background-modifier-border); }

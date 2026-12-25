@@ -1,5 +1,7 @@
 import { Modal, Notice } from "obsidian";
 import { LS_BRAND } from "./brand.js";
+import { LS_CHANGELOG } from "./changelog.js";
+import { LS_ONBOARD_QUICK } from "./guide.js";
 import { LsChangelogModal } from "./changelog-modal.js";
 
 // Living Stone EPUB 版从旧版 Markdown 阅读器（1.1.24 及更早）升级时，
@@ -77,10 +79,12 @@ export class LsLegacyUpgradeModal extends Modal {
     c.empty();
     const info = this.info;
     const ver = (this.plugin && this.plugin.manifest && this.plugin.manifest.version) || "";
+    const entry = (LS_CHANGELOG || [])[0] || null;
 
     c.createDiv({ cls: "ls-up-title", text: "已升级为 EPUB 阅读器" });
     c.createDiv({ cls: "ls-up-sub", text: `${LS_BRAND.name} ${ver} · 旧版 Markdown 阅读功能已移除，数据已重新开始` });
 
+    // 1. 升级结果与旧数据清理告知
     const box = c.createDiv("ls-up-box");
     box.createDiv({ cls: "ls-up-head", text: "旧版数据已清理" });
     box.createEl("p", {
@@ -88,28 +92,50 @@ export class LsLegacyUpgradeModal extends Modal {
         + (info.removed && info.removed.length ? `，以及 ${info.removed.join("、")}` : "")
         + "。这些旧数据不会被新版本读取或恢复。",
     });
+    box.createEl("p", {
+      text: "旧的 .md 书籍可以自行删除：库里原有的 .md 文件不会被自动删除，新版本也不再读取它们，确认不再需要后可自行删除。若计划回退到旧版 1.1.24，请先保留 .md 书籍与旧版程序 / data.json 备份（见 README 与 docs/UPSTREAM.md）。",
+    });
 
-    const tip = c.createDiv("ls-up-box ls-up-tip");
-    tip.createDiv({ cls: "ls-up-head", text: "旧的 .md 书籍可以自行删除" });
-    tip.createEl("p", {
-      text: "库里原有的 .md 格式书籍文件不会被自动删除，新版本也不再读取它们。确认不再需要旧版阅读方式后，可在 Obsidian 文件列表中自行删除这些 .md 书籍。",
-    });
-    tip.createEl("p", {
-      text: "若计划回退到旧版 1.1.24，请先保留 .md 书籍与旧版程序文件备份；回退方式见 README 与 docs/UPSTREAM.md。",
-    });
+    // 2. 新版更新说明：直接取自自有更新日志，确保与「更新内容」弹窗一致
+    if (entry) {
+      const notes = c.createDiv("ls-up-sec");
+      const title = notes.createDiv("ls-up-sec-title");
+      title.createSpan({ text: "新版更新说明" });
+      title.createSpan({ cls: "ls-up-sec-ver", text: `${entry.version} · ${entry.title || ""} · ${entry.date || ""}` });
+      if (entry.summary) notes.createEl("p", { cls: "ls-up-desc", text: entry.summary });
+      const list = notes.createEl("ul", { cls: "ls-up-list" });
+      for (const b of entry.bullets || []) list.createEl("li", { text: b });
+    }
+
+    // 3. 新版使用指导：与插件内「使用指南」共用同一份快速导览内容
+    const quick = (LS_ONBOARD_QUICK || []).filter((s) => s.title !== "开始阅读");
+    if (quick.length) {
+      const guide = c.createDiv("ls-up-sec");
+      guide.createDiv({ cls: "ls-up-sec-title", text: "新版使用指导" });
+      const list = guide.createEl("ul", { cls: "ls-up-guide" });
+      for (const s of quick) {
+        const li = list.createEl("li");
+        li.createDiv({ cls: "ls-up-guide-title", text: `${s.emoji || "•"} ${s.title}` });
+        for (const para of s.body || []) li.createEl("p", { text: para });
+      }
+      guide.createEl("p", {
+        cls: "ls-up-desc",
+        text: "设置入口：Obsidian 齿轮 → Living Stone；完整分步说明见「设置 → 关于 → 插件使用指南」。",
+      });
+    }
 
     const foot = c.createDiv("ls-up-foot");
-    foot.createEl("button", { cls: "mod-cta", text: "知道了" }).addEventListener("click", () => this.close());
-    foot.createEl("button", { text: "查看更新说明" }).addEventListener("click", () => {
-      this.close();
-      new LsChangelogModal(this.app, this.plugin).open();
-    });
+    foot.createEl("button", { cls: "mod-cta", text: "开始阅读" }).addEventListener("click", () => this.close());
     if (this.OnboardingModal) {
-      foot.createEl("button", { text: "打开使用指南" }).addEventListener("click", () => {
+      foot.createEl("button", { text: "打开完整使用指南" }).addEventListener("click", () => {
         this.close();
         new this.OnboardingModal(this.app, this.plugin).open();
       });
     }
+    foot.createEl("button", { text: "查看更新历史" }).addEventListener("click", () => {
+      this.close();
+      new LsChangelogModal(this.app, this.plugin).open();
+    });
   }
 }
 

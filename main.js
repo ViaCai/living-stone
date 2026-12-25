@@ -11163,13 +11163,13 @@ var LS_CHANGELOG = [
     "summary": "以 elton-reader 5.0.4（MIT）为基底完全重做为 EPUB 阅读器：原书样式还原、章节独立切换、高亮与笔记、繁简互转，并与 Bible Search and Reader 联动识别经文出处。不保留旧版 Markdown 阅读功能，仍可回退到旧版 1.1.24。",
     "bullets": [
       "完全重做为 EPUB 阅读器：书架、目录、双栏分页与滚动阅读、字号与主题、全文搜索、六色高亮与笔记导出、进度记忆；旧版 Markdown 阅读功能已移除，回退方式见 README 与 docs/UPSTREAM.md",
-      "旧版数据不保留：从旧版 Markdown 阅读器升级后，首次启动自动清理旧设置与阅读数据（data.json 旧设置、history.json、reading-now.json、library-index.json、marks-cache.json），并弹窗告知；库中的旧 .md 书籍不会被自动删除，可按需自行删除（如需回退旧版请先保留）",
+      "旧版数据不保留与升级告知：从旧版 Markdown 阅读器升级后，首次启动自动清理旧设置与阅读数据（data.json 旧设置、history.json、reading-now.json、library-index.json、marks-cache.json），并在弹窗中同时展示清理结果、新版更新说明与新版快速使用指导，提醒旧 .md 书籍可自行删除（如需回退旧版请先保留）",
       "BSAR 经文联动：打开 EPUB 时在 bookHtml 阶段一次性扫描「约 3:16」「创世记 1:1」「【太1:5】」等出处，单击弹出经文卡片、双击跳转圣经阅读器；完整还原 BSAR 多处引用与书卷/章节/节号（修复弹窗显示 NaN 与「约一18，三16」只弹第一处），并跳过 <sup> 脚注上标避免把普通数字误判为经文；设置中可分别开关",
       "繁体简体互转：基于 opencc-js 词组级词典，整本显示层转换（繁体→简体 / 简体→繁体）、书名独立转换（默认跟随正文）、划词「更多」菜单即时互转并复制或创建笔记；书架搜索简繁互通；不改动原文件、笔记原文与已存划线",
       "EPUB 原书样式还原：收集整本书 CSS 与内联样式，恢复加粗、彩色重点和 display:none 等隐藏内容；原书中性黑/灰字自动映射为阅读器主题色，深色/棕褐/E-ink 下不再黑字难读，红蓝等重点色保留并随深浅主题自适应亮度，跟随 Obsidian 亮暗变化自动刷新",
       '脚注与经文浮层：原书 <aside epub:type="footnote"> 脚注抽出为点击弹窗；晨兴/研读类 EPUB 的黄色「经文」按钮改为点击弹出经文浮层，切书后路径同步更新，浮层内经文可继续联动 BSAR',
       "章节另起一页：明确标记每个 EPUB 章节边界；分页模式从新页开始，滚动模式各章独立渲染、不拼接成长滚动流；章末继续上拖或章首继续下拖时拉出空白（不提前露出相邻章），超过阈值（视口高 20%，100–160px；滚轮累计 180px）则新章从边缘滑入到下一章开头 / 上一章末尾，不足则平滑回弹；设置中可开关",
-      "Living Stone 自有外壳：设置、关于、指南（4 屏快速导览 + 21 屏详细导览）、更新弹窗、品牌与外链全部接管；反馈入口为 GitHub Issues，QQ群 1128049033，并注明基于 elton-reader（MIT）二次改造及版权与许可归属",
+      "Living Stone 自有外壳：设置、关于、指南（6 屏快速导览 + 22 屏详细导览，覆盖原书排版、章节切换、繁简互转、BSAR 联动与旧版升级）、更新弹窗、品牌与外链全部接管；反馈入口为 GitHub Issues，QQ群 1128049033，并注明基于 elton-reader（MIT）二次改造及版权与许可归属",
       "自动更新提示、升级弹窗与写入笔记标题改为 Living Stone 中文文案，更新内容直接来自本更新日志，不再出现上游 Book Reader 的俄文条目与截图请求",
       "以 elton-reader 5.0.4 为纯净基线，自定义改动独立分层，便于后续按需吸收上游内核更新；完整来源、许可与第三方声明见 LICENSE、NOTICE.md 与 docs/UPSTREAM.md"
     ]
@@ -11520,12 +11520,20 @@ var LS_ONBOARD_QUICK = [
     emoji: "📖",
     title: "欢迎使用 Living Stone",
     body: [
-      "在 Obsidian 内直接阅读 EPUB、FB2 与 PDF：翻页、划线、写想法，摘录自动整理成笔记。",
-      "把书放进仓库后点开即可阅读；全部书目与封面在左侧「书架」中。基于 elton-reader（MIT）改造。"
+      "在 Obsidian 内直接阅读 EPUB（也兼容 FB2、PDF）：保留原书排版，翻页、划线、写想法，摘录自动整理成笔记。",
+      "把 EPUB 放进仓库后点开即可阅读；全部书目与封面在左侧「书架」中。基于 elton-reader（MIT）改造。"
     ],
     actions: [{ label: "打开书架", run: (m2) => {
       m2.plugin && m2.plugin.openLibrary();
     } }]
+  },
+  {
+    emoji: "🎨",
+    title: "原书排版与章节切换",
+    body: [
+      "整本书的 CSS、加粗、彩色重点与隐藏说明都会还原；原书黑字在深色模式下自动适配主题色，脚注与黄色「经文」按钮改为点击弹出浮层。",
+      "「章节另起一页」默认开启：分页模式每章从新页开始；滚动模式各章独立显示，滑到本章末尾继续上拖会拉出空白，超过阈值（约视口 20%，滚轮累计 180px）后下一章从边缘滑入；未达阈值则回弹。可在「显示」页开关。"
+    ]
   },
   {
     emoji: "🖍",
@@ -11536,12 +11544,11 @@ var LS_ONBOARD_QUICK = [
     ]
   },
   {
-    emoji: "✝️",
-    title: "BSAR 经文出处联动",
+    emoji: "🔄",
+    title: "繁体简体互转",
     body: [
-      "打开 EPUB 时，Living Stone 会调用 Bible Search and Reader 识别「约 3:16」「创世记 1:1」等经文出处，全本只扫描一次。",
-      "单击出处弹出经文卡片，双击直接跳到圣经阅读器。可在「设置 → 功能 → BSAR 经文联动」中分别开关。",
-      "繁体 EPUB 若开启「正文显示转换 → 繁体转简体」，经文识别率更高。"
+      "「设置 → 功能 → 繁体简体互转」可设置整本正文显示转换（繁→简 / 简→繁）与书名显示转换（默认跟随正文），下次打开书籍生效。",
+      "选中文字后在「更多」菜单里也能即时互转并复制或创建笔记；书架搜索简繁互通，只改显示层，不改动 EPUB 原文件、笔记原文与已存划线。"
     ],
     actions: [{ label: "打开插件设置", run: (m2) => {
       if (m2.app && m2.app.setting && m2.plugin) {
@@ -11551,10 +11558,19 @@ var LS_ONBOARD_QUICK = [
     } }]
   },
   {
+    emoji: "✝️",
+    title: "BSAR 经文出处联动",
+    body: [
+      "打开 EPUB 时，Living Stone 会调用 Bible Search and Reader 识别「约 3:16」「约一18，三16」「创世记 1:1」等经文出处，全本只扫描一次，并跳过 <sup> 脚注序号。",
+      "单击出处弹出经文卡片，双击直接跳到圣经阅读器。可在「设置 → 功能 → BSAR 经文联动」中分别开关。",
+      "繁体 EPUB 若开启「正文显示转换 → 繁体转简体」，经文识别率更高。"
+    ]
+  },
+  {
     emoji: "✅",
     title: "开始阅读",
     body: [
-      "设置入口：Obsidian 齿轮 → Living Stone。本指南可随时在「设置 → 关于插件 → 插件使用指南」重新打开。",
+      "设置入口：Obsidian 齿轮 → Living Stone。本指南可随时在「设置 → 关于 → 插件使用指南」重新打开。",
       "问题与建议请发到 GitHub Issues；若需要原注版 Bible 和 Hymns 等相关功能，请加 QQ群：1128049033。"
     ],
     more: true
@@ -11566,15 +11582,15 @@ var LS_ONBOARD_SLIDES = [
     title: "欢迎使用 Living Stone",
     body: [
       "Living Stone 是运行在 Obsidian 内的电子书阅读器，基于 elton-reader（MIT 协议）改造。",
-      "读 EPUB、FB2、PDF，划重点、写想法、整理笔记，并能与 Bible Search and Reader 联动识别经文出处。按 → 或「下一步」逐页浏览，约一分钟。"
+      "主读 EPUB（也兼容 FB2、PDF），还原原书排版，划重点、写想法、整理笔记，支持繁简互转，并能与 Bible Search and Reader 联动识别经文出处。按 → 或「下一步」逐页浏览，约一分钟。"
     ]
   },
   {
     emoji: "📚",
     title: "支持哪些格式、如何打开书",
     body: [
-      "支持 EPUB（.epub）、FB2（.fb2）和 PDF（.pdf）。",
-      "把书放进 Obsidian 仓库，点击文件即自动在阅读器中打开；左侧书架图标 📖 集中展示所有书的封面。"
+      "以 EPUB（.epub）为主，也兼容 FB2（.fb2）和 PDF（.pdf）。旧版 Markdown 阅读功能已移除，库中的 .md 书籍不再作为书籍打开。",
+      "把书放进 Obsidian 仓库，点击文件即自动在阅读器中打开；左侧书架图标 📖 集中展示所有 EPUB 的封面与阅读进度。"
     ]
   },
   {
@@ -11589,8 +11605,8 @@ var LS_ONBOARD_SLIDES = [
     emoji: "✝️",
     title: "BSAR 经文出处联动",
     body: [
-      "打开书籍时，Living Stone 会调用 Bible Search and Reader（BSAR）扫描整本内容，给「约 3:16」「创一1」这类经文出处加上可点击标记。",
-      "单击弹出经文浮窗，双击跳到 BSAR 圣经阅读器。扫描全本只做一次，翻页、改字号、换主题都不重复扫描，也不影响原书排版与划线定位。",
+      "打开 EPUB 时，Living Stone 会调用 Bible Search and Reader（BSAR）扫描整本内容，给「约 3:16」「创一1」「约一18，三16」这类经文出处加上可点击标记，并跳过 <sup> 脚注 / 注解序号，避免把普通数字误判为经文。",
+      "单击弹出经文浮窗（多处引用完整显示），双击跳到 BSAR 圣经阅读器。扫描全本只做一次，翻页、改字号、换主题都不重复扫描，也不影响原书排版与划线定位。",
       "未安装或未启用 BSAR 时静默跳过，阅读完全不受影响。相关开关在「设置 → 功能 → BSAR 经文联动」。"
     ]
   },
@@ -11648,7 +11664,8 @@ var LS_ONBOARD_SLIDES = [
     title: "「显示」：排版与主题",
     body: [
       "对齐、页边距、行距、段距、字号与字族都在这里调；主题含亮色、深色、复古色与 E-ink 等。",
-      "「章节另起一页」默认开启：每个 EPUB 章节（含封面）都从新的一页开始，滚动模式下以分隔线区分；「沉浸」让工具栏静置后淡出；「每日目标」可按时长或页数设定；E-ink 模式专为电子墨水屏去除动画与阴影。"
+      "「章节另起一页」默认开启：分页模式下每个 EPUB 章节（含封面）都从新页开始；滚动模式下各章独立渲染，不拼接成长滚动流。滑到本章末尾继续上拖会拉出空白（不提前露出下一章文字），超过阈值（视口高 20%，100–160px；滚轮累计 180px）后下一章从边缘滑入并停在下一章开头；在本章开头向下拖动则对称切到上一章末尾，不足阈值平滑回弹。关闭该开关后滚动模式退回连续滚动流。",
+      "「沉浸」让工具栏静置后淡出；「每日目标」可按时长或页数设定；E-ink 模式专为电子墨水屏去除动画与阴影。"
     ]
   },
   {
@@ -11705,7 +11722,7 @@ var LS_ONBOARD_SLIDES = [
     emoji: "📑",
     title: "目录从哪里来",
     body: [
-      "依次尝试 PDF 书签、文本标题、书前印刷目录、加粗段落。目录项带页码，随窗口与侧栏宽度实时更新。",
+      "EPUB 优先使用书籍自身导航与标题；其余格式依次尝试 PDF 书签、文本标题、书前印刷目录、加粗段落。目录项带页码，随窗口与侧栏宽度实时更新。",
       "章节很多时顶部会出现过滤框。"
     ]
   },
@@ -11715,6 +11732,14 @@ var LS_ONBOARD_SLIDES = [
     body: [
       "命令面板（Ctrl+P）中有「打开书籍：…」「继续阅读」「打开书籍…」等命令，可为常用书绑定快捷键。",
       "在 Obsidian 设置 → 快捷键中搜索 Living Stone 即可配置。"
+    ]
+  },
+  {
+    emoji: "🧹",
+    title: "从旧版 Markdown 阅读器升级",
+    body: [
+      "本版本已完全重做为 EPUB 阅读器，不保留旧版设置与阅读数据：首次启动会自动清理 data.json 中的旧设置以及 history.json、reading-now.json、library-index.json、marks-cache.json，并弹窗告知清理结果。",
+      "库里原有的 .md 书籍不会被自动删除，新版本也不再读取它们，确认不需要后可自行删除。若计划回退到旧版 1.1.24，请先保留 .md 书籍与旧版程序 / data.json 备份，回退方式见 README 与 docs/UPSTREAM.md。"
     ]
   },
   {
@@ -12699,6 +12724,7 @@ var LsLegacyUpgradeModal = class extends import_obsidian4.Modal {
     c2.empty();
     const info2 = this.info;
     const ver = this.plugin && this.plugin.manifest && this.plugin.manifest.version || "";
+    const entry = (LS_CHANGELOG || [])[0] || null;
     c2.createDiv({ cls: "ls-up-title", text: "已升级为 EPUB 阅读器" });
     c2.createDiv({ cls: "ls-up-sub", text: `${LS_BRAND.name} ${ver} · 旧版 Markdown 阅读功能已移除，数据已重新开始` });
     const box = c2.createDiv("ls-up-box");
@@ -12706,26 +12732,45 @@ var LsLegacyUpgradeModal = class extends import_obsidian4.Modal {
     box.createEl("p", {
       text: "升级成功后不再保留旧版 Markdown 阅读器的设置与阅读数据，已自动清理 data.json 中的旧设置" + (info2.removed && info2.removed.length ? `，以及 ${info2.removed.join("、")}` : "") + "。这些旧数据不会被新版本读取或恢复。"
     });
-    const tip = c2.createDiv("ls-up-box ls-up-tip");
-    tip.createDiv({ cls: "ls-up-head", text: "旧的 .md 书籍可以自行删除" });
-    tip.createEl("p", {
-      text: "库里原有的 .md 格式书籍文件不会被自动删除，新版本也不再读取它们。确认不再需要旧版阅读方式后，可在 Obsidian 文件列表中自行删除这些 .md 书籍。"
+    box.createEl("p", {
+      text: "旧的 .md 书籍可以自行删除：库里原有的 .md 文件不会被自动删除，新版本也不再读取它们，确认不再需要后可自行删除。若计划回退到旧版 1.1.24，请先保留 .md 书籍与旧版程序 / data.json 备份（见 README 与 docs/UPSTREAM.md）。"
     });
-    tip.createEl("p", {
-      text: "若计划回退到旧版 1.1.24，请先保留 .md 书籍与旧版程序文件备份；回退方式见 README 与 docs/UPSTREAM.md。"
-    });
+    if (entry) {
+      const notes = c2.createDiv("ls-up-sec");
+      const title = notes.createDiv("ls-up-sec-title");
+      title.createSpan({ text: "新版更新说明" });
+      title.createSpan({ cls: "ls-up-sec-ver", text: `${entry.version} · ${entry.title || ""} · ${entry.date || ""}` });
+      if (entry.summary) notes.createEl("p", { cls: "ls-up-desc", text: entry.summary });
+      const list = notes.createEl("ul", { cls: "ls-up-list" });
+      for (const b2 of entry.bullets || []) list.createEl("li", { text: b2 });
+    }
+    const quick = (LS_ONBOARD_QUICK || []).filter((s2) => s2.title !== "开始阅读");
+    if (quick.length) {
+      const guide = c2.createDiv("ls-up-sec");
+      guide.createDiv({ cls: "ls-up-sec-title", text: "新版使用指导" });
+      const list = guide.createEl("ul", { cls: "ls-up-guide" });
+      for (const s2 of quick) {
+        const li = list.createEl("li");
+        li.createDiv({ cls: "ls-up-guide-title", text: `${s2.emoji || "•"} ${s2.title}` });
+        for (const para of s2.body || []) li.createEl("p", { text: para });
+      }
+      guide.createEl("p", {
+        cls: "ls-up-desc",
+        text: "设置入口：Obsidian 齿轮 → Living Stone；完整分步说明见「设置 → 关于 → 插件使用指南」。"
+      });
+    }
     const foot = c2.createDiv("ls-up-foot");
-    foot.createEl("button", { cls: "mod-cta", text: "知道了" }).addEventListener("click", () => this.close());
-    foot.createEl("button", { text: "查看更新说明" }).addEventListener("click", () => {
-      this.close();
-      new LsChangelogModal(this.app, this.plugin).open();
-    });
+    foot.createEl("button", { cls: "mod-cta", text: "开始阅读" }).addEventListener("click", () => this.close());
     if (this.OnboardingModal) {
-      foot.createEl("button", { text: "打开使用指南" }).addEventListener("click", () => {
+      foot.createEl("button", { text: "打开完整使用指南" }).addEventListener("click", () => {
         this.close();
         new this.OnboardingModal(this.app, this.plugin).open();
       });
     }
+    foot.createEl("button", { text: "查看更新历史" }).addEventListener("click", () => {
+      this.close();
+      new LsChangelogModal(this.app, this.plugin).open();
+    });
   }
 };
 function lsNotifyLegacyCleanup(info2) {
