@@ -1,0 +1,96 @@
+import { Modal } from "obsidian";
+import { LS_CHANGELOG } from "./changelog.js";
+import { LS_BRAND } from "./brand.js";
+
+// Living Stone 更新说明弹窗：默认展示当前版本说明，可进入更新历史逐条查看。
+export class LsChangelogModal extends Modal {
+  constructor(app, plugin) {
+    super(app);
+    this.plugin = plugin;
+    this.view = "current";
+    this.selected = null;
+  }
+
+  onOpen() {
+    this.modalEl.addClass("ls-changelog-modal");
+    this._render();
+  }
+
+  _render() {
+    const c = this.contentEl;
+    c.empty();
+    const entries = LS_CHANGELOG || [];
+    const current = entries[0];
+    const head = c.createDiv("ls-cl-head");
+    head.createDiv({ cls: "ls-cl-title", text: `${LS_BRAND.name} 更新说明` });
+    if (this.view === "current" && current) {
+      head.createDiv({ cls: "ls-cl-ver", text: current.version });
+    }
+
+    if (this.view === "history") {
+      this._renderHistory(c, entries);
+      return;
+    }
+    if (this.view === "detail" && this.selected) {
+      this._renderEntry(c, this.selected, () => {
+        this.view = "history";
+        this.selected = null;
+        this._render();
+      });
+      return;
+    }
+    if (current) {
+      this._renderEntry(c, current, null);
+    } else {
+      c.createDiv({ cls: "ls-cl-empty", text: "暂无更新说明。" });
+    }
+    const foot = c.createDiv("ls-cl-foot");
+    foot.createEl("button", { cls: "mod-cta", text: "查看更新历史" }).addEventListener("click", () => {
+      this.view = "history";
+      this._render();
+    });
+    foot.createEl("button", { text: "查看 GitHub Releases" }).addEventListener("click", () => {
+      window.open(LS_BRAND.changelog, "_blank");
+    });
+  }
+
+  _renderEntry(c, entry, back) {
+    if (back) {
+      c.createEl("button", { cls: "ls-cl-back", text: "← 返回更新历史" }).addEventListener("click", back);
+    }
+    const wrap = c.createDiv("ls-cl-entry");
+    const title = c.createDiv("ls-cl-entry-title");
+    title.createSpan({ cls: "ls-cl-entry-ver", text: entry.version });
+    if (entry.title) title.createSpan({ cls: "ls-cl-entry-tag", text: entry.title });
+    title.createSpan({ cls: "ls-cl-entry-date", text: entry.date });
+    if (entry.summary) wrap.createEl("p", { cls: "ls-cl-summary", text: entry.summary });
+    if (entry.bullets && entry.bullets.length) {
+      const ul = wrap.createEl("ul", { cls: "ls-cl-list" });
+      for (const b of entry.bullets) ul.createEl("li", { text: b });
+    }
+  }
+
+  _renderHistory(c, entries) {
+    c.createEl("button", { cls: "ls-cl-back", text: "← 返回当前版本" }).addEventListener("click", () => {
+      this.view = "current";
+      this._render();
+    });
+    const list = c.createDiv("ls-cl-history");
+    if (!entries.length) {
+      list.createDiv({ cls: "ls-cl-empty", text: "暂无更新历史。" });
+      return;
+    }
+    for (const e of entries) {
+      const row = list.createDiv("ls-cl-row");
+      row.createSpan({ cls: "ls-cl-row-ver", text: e.version });
+      row.createSpan({ cls: "ls-cl-row-date", text: e.date });
+      row.createSpan({ cls: "ls-cl-row-summary", text: e.title || e.summary || "" });
+      row.setAttribute("role", "button");
+      row.addEventListener("click", () => {
+        this.view = "detail";
+        this.selected = e;
+        this._render();
+      });
+    }
+  }
+}
