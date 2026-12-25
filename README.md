@@ -1,74 +1,63 @@
-# Living Stone
+# 📖 Living Stone
 
-在 Obsidian 内直接阅读 **EPUB** 的阅读器插件：保留原书排版，支持高亮与笔记、阅读进度记忆、繁体简体互转，并可与 **Bible Search and Reader（BSAR）** 联动识别经文出处。
+**在 Obsidian 里直接阅读 EPUB：保留原书排版，支持高亮与笔记、繁体简体互转，并与 Bible Search and Reader 联动识别经文出处。**
 
-> **来源与许可**：Living Stone 基于 [elton-reader（Book Reader）](https://github.com/swayinfo/elton-reader) 二次改造而来。上游采用 MIT 许可（Copyright © 2026 Elton Labs），本仓库完整保留其版权声明与许可文本，详见下方「来源、许可与致谢」以及 [LICENSE](LICENSE)、[NOTICE.md](NOTICE.md)、[docs/UPSTREAM.md](docs/UPSTREAM.md)。
->
-> **反馈与问题**：[GitHub Issues](https://github.com/ViaCai/living-stone/issues) · 更新历史：[GitHub Releases](https://github.com/ViaCai/living-stone/releases) · 若需要原注版 Bible 和 Hymns 等相关功能，请加 QQ 群：**1128049033**。
+支持桌面端与移动端（Windows、macOS、Linux、Android、iOS）。
+
+> **反馈与问题**：[GitHub Issues](https://github.com/ViaCai/living-stone/issues) · 若需要原注版 Bible 和 Hymns 等相关功能，请加 QQ 群：**1128049033**。[最新 Release](https://github.com/ViaCai/living-stone/releases/latest) · 插件内「设置 → 关于」提供使用指南与完整更新历史。
 
 ---
 
-## 功能一览
+## 能做什么
 
-### EPUB 阅读
+**阅读。** EPUB 直接在 Obsidian 主界面渲染，无需外部阅读器。双栏分页像真实书页一样翻页，也可以切换为滚动阅读。亮色、棕褐、深色与 E-ink 主题，可跟随 Obsidian 亮暗自动切换；字体、字号、行距、对齐、行宽与首行缩进均可调。目录来自书籍自身导航与标题，全文搜索覆盖整本书。
 
-- **原书排版还原**：解析整本书的 CSS 与元素内联样式，恢复原书的加粗、斜体、彩色重点与「点击才显示」的隐藏内容；原书中性黑 / 灰字自动映射为阅读器主题色，在 Obsidian 深色模式、棕褐、E-ink 等主题下不再出现黑字难读；红、蓝等重点色保留，并随深浅主题自动提亮。
-- **两种阅读模式**：双栏分页（像真实书页一样翻页）与滚动阅读。
-- **章节另起一页**：明确标记每个 EPUB 章节边界；分页模式下每章从新页开始，滚动模式下各章独立渲染、不拼接成一条长滚动流。
-  - 滚动到本章末尾继续**向上拖动**，拉出空白（橡皮筋式，不提前露出下一章内容）；松手超过阈值后下一章从屏幕下缘滑入并停在**下一章开头**。
-  - 在本章开头继续**向下拖动**，同样拉出空白；超过阈值后切换到**上一章末尾**。
-  - 阈值约为视口高度的 20%（100–160px），滚轮 / 触控板累计 180px 同样触发；未达阈值则空白平滑回弹。
-- **脚注与经文浮层**：原书 `<aside epub:type="footnote">` 脚注不再平铺在正文里，改为点击弹出；晨兴 / 研读类 EPUB 中黄色「经文」图片按钮改为点击弹出经文浮层，浮层内的经文出处同样可联动 BSAR。
-- **书架与目录**：封面、分类、阅读进度、全本全文搜索；重命名或移动书籍后进度、高亮与链接保留。
-- **排版可调**：字体、字号、行距、对齐、行宽、首行缩进、亮色 / 棕褐 / 深色 / E-ink 主题（可跟随 Obsidian 亮暗自动切换）。
+**原书排版还原。** 解析整本书的 CSS 与元素内联样式，恢复原书的加粗、斜体、彩色重点与「点击才显示」的隐藏内容；原书中性黑 / 灰字自动映射为阅读器主题色，在深色模式下不再黑字难读，红、蓝等重点色保留并随深浅主题自动提亮。原书 `<aside epub:type="footnote">` 脚注改为点击弹出，晨兴 / 研读类 EPUB 中的黄色「经文」图片按钮改为点击弹出经文浮层，不再把脚注直接平铺在正文里。
 
-### 与 Bible Search and Reader 联动
+**章节另起一页。** 明确标记每个 EPUB 章节边界：分页模式下每章从新页开始；滚动模式下各章独立渲染，不拼接成一条长滚动流。滑到本章末尾继续向上拖动，会在末尾拉出空白（不提前露出下一章文字），松手超过阈值后下一章从屏幕下缘滑入并停在**下一章开头**；在本章开头向下拖动则对称地切到**上一章末尾**。阈值约为视口高度的 20%，滚轮 / 触控板累计 180px 同样生效，未达阈值则空白平滑回弹。
 
-- 打开 EPUB 时在 `bookHtml` 阶段**一次性扫描**「约 3:16」「创世记 1:1」「【太1:5】」等经文出处，全本只扫一次，不改动 BSAR 源码。
-- **单击**经文出处弹出 BSAR 经文卡片，**双击**直接跳转到圣经阅读器对应章节；多处引用（如「约一18，三16」）完整识别，弹窗中的书卷、章节、节号显示正确。
-- 自动跳过 `<sup>` 脚注 / 注解序号，避免把普通数字（如「撒门从<sup>1</sup>喇合氏……」）误判为经文出处。
-- 设置页「BSAR 经文联动」可分别开关联动、单击浮窗、双击跳转，并显示是否检测到 BSAR。
+**经文联动。** 配合 [Bible Search and Reader（BSAR）](https://github.com/ViaCai/obsidian-bible-search-reader)，打开 EPUB 时在 `bookHtml` 阶段一次性扫描「约 3:16」「创世记 1:1」「【太1:5】」等经文出处，不改 BSAR 源码。单击弹出 BSAR 经文卡片，双击直接跳转到圣经阅读器对应章节；「约一18，三16」这类多处引用可完整识别，书卷、章节、节号显示正确，并自动跳过 `<sup>` 脚注 / 注解序号，避免把普通数字误判为经文。可在设置中分别开关联动、单击浮窗与双击跳转。
 
-### 繁体简体互转
+**繁体简体互转。** 基于 `opencc-js` 词组级词典，提供整本显示层转换（繁体→简体 / 简体→繁体）与独立的书名显示转换（默认跟随正文）。选中文字后可在「更多」菜单即时互转并复制或创建笔记；书架搜索简繁互通。转换只作用于显示层，**不改动 EPUB 原文件、笔记原文与已存划线**。
 
-- 基于 `opencc-js` 词组级词典，提供**整本显示层转换**（繁体→简体 / 简体→繁体）与独立的**书名显示转换**（默认跟随正文）。
-- 选中文字后在「更多」菜单中可即时「转为简体 / 转为繁体」，结果可复制或创建笔记。
-- 书架搜索简繁互通，输入简体也能搜到繁体书名（反之亦然）。
-- 只在显示层转换，**不改动 EPUB 原文件、笔记原文与已存划线**；已存划线按原文定位，不受转换影响。
+**划线、笔记与进度。** 六种颜色高亮，可附评论；支持书籍笔记、逐条追加到书笔记，导出为 vault 内的 Markdown 并附回到书中位置的链接。结构化标注是唯一数据源，Markdown 笔记为派生产物。阅读位置按段落锚定，与书架、进度、历史一起保存在 vault 内，随你已有的同步方式（Obsidian Sync、iCloud、Google Drive、Remotely Save…）在手机与电脑之间同步。
 
-### 划线、笔记与进度
+**书架。** 封面、分类与阅读进度一目了然，添加 EPUB 文件夹或直接拖入书籍即可；重命名或移动书籍后，进度、高亮与链接仍然保留。
 
-- 六种颜色高亮，可附评论；支持书籍笔记、逐条追加到书笔记，导出为 vault 内 Markdown 并附回到书中位置的链接。
-- 结构化标注为唯一数据源，Markdown 笔记为派生产物；阅读位置、进度、历史自动保存。
-
-### 更新检查
-
-- Obsidian 布局就绪后 30 秒首次检查、之后每 6 小时检查一次 GitHub 上 Living Stone 的最新 Release；发现新版本时提示更新。
-- 检查结果只存在设备本地存储，不写入 `data.json`，不触发 vault 同步；支持每天最多提示一次、「不再提醒」与设置页「立即检查」。
-- 升级后自动弹出 Living Stone 自己的更新说明，并可按设置保存为 vault 笔记；设置页「更新内容 → 显示」随时可查看当前说明与完整更新历史。
+**更新检查。** 启动后自动检查 GitHub 上的 Living Stone 最新 Release，发现新版本时提示更新；升级后弹出 Living Stone 自己的中文更新说明，设置页「更新内容 → 显示」随时可查看当前说明与完整更新历史。
 
 ---
 
 ## 安装
 
-1. 在 Obsidian **设置 → 第三方插件** 中关闭「安全模式」，点击「浏览」搜索 `Living Stone` 安装；或
-2. 使用 [BRAT](https://github.com/TfTHacker/obsidian42-brat) 添加 `ViaCai/living-stone` 安装测试版；或
-3. 从 [最新 Release](https://github.com/ViaCai/living-stone/releases/latest) 下载 `main.js`、`manifest.json`、`styles.css`，放到 `<仓库>/.obsidian/plugins/living-stone/`，重新加载 Obsidian 并启用插件。
+Living Stone 尚未收录进 Obsidian 官方社区插件目录，可通过以下方式安装：
 
-> 需要 **Bible Search and Reader** 联动时，请同时安装并启用该插件；未安装时，EPUB 阅读、繁简互转、笔记等功能不受影响。
+### 通过 BRAT（推荐，便于跟进测试版）
+
+1. 在 Obsidian 社区插件中安装并启用 **BRAT**。
+2. BRAT → *Add Beta plugin* → 输入 `ViaCai/living-stone`。
+3. 在社区插件列表启用 **Living Stone**。
+
+### 手动安装
+
+从 [最新 Release](https://github.com/ViaCai/living-stone/releases/latest) 下载 `main.js`、`manifest.json`、`styles.css`，放入 `<仓库>/.obsidian/plugins/living-stone/`，重新加载 Obsidian 并启用插件。
+
+**升级前请备份插件目录，保留已有 `data.json`。** 回滚时只需恢复旧版三个程序文件，无需卸载插件。
+
+> 需要使用 BSAR 经文联动时，请同时安装并启用 **Bible Search and Reader**；未安装时，EPUB 阅读、繁简互转、笔记等功能不受影响。
 
 ---
 
 ## 使用与设置
 
-- **打开书籍**：在插件书架中添加 EPUB 文件夹，点击封面阅读；也可以从 Obsidian 文件列表直接打开 EPUB。
+- **打开书籍**：在书架中添加 EPUB 文件夹并点击封面阅读，也可从 Obsidian 文件列表直接打开 EPUB。
 - **目录与搜索**：阅读界面左侧打开目录跳转章节，全文搜索可跨章节定位。
-- **高亮与笔记**：选中文字后选择颜色高亮或添加评论；在选区「更多」菜单中可导出笔记、复制引用，或进行繁简互转。
-- **经文联动**：在设置页「BSAR 经文联动」调整开关；打开 / 重新打开书籍后生效。
-- **繁简互转**：在设置页「功能」中配置正文与书名的转换方式；选区菜单开关也在同一页。
+- **高亮与笔记**：选中文字选择颜色高亮或添加评论；选区「更多」菜单可导出笔记、复制引文或进行繁简互转。
+- **经文联动**：设置页「BSAR 经文联动」调整开关；打开 / 重新打开书籍后生效。
+- **繁简互转**：设置页「功能」中配置正文与书名的转换方式，选区菜单开关也在同一页。
 - **章节另起一页**：在显示设置中开关；关闭后滚动模式退回连续滚动流。
-- **使用指南**：设置 → 关于 →「插件使用指南」提供 4 屏快速导览与完整分步说明。
-- **更新内容**：设置 → 关于 →「更新内容 → 显示」查看当前版本说明、更新历史与 GitHub Releases。
+- **插件使用指南**：设置 → 关于 →「插件使用指南」，含 4 屏快速导览与完整分步说明。
+- **更新内容**：设置 → 关于 →「更新内容 → 显示」，查看当前版本说明、更新历史与 GitHub Releases。
 
 ---
 
@@ -87,40 +76,44 @@
 
 ## 隐私与网络使用
 
-插件运行时只访问以下地址：
+**插件离线即可阅读。** 书籍、进度、划线、笔记与转换词典均随插件打包在设备上，不上传任何内容，也没有遥测、统计或广告。
 
-| 用途 | 地址 | 何时请求 | 发送内容 |
+默认开启的网络请求只有一项：
+
+| 用途 | 服务 | 发送内容 | 默认 |
 | --- | --- | --- | --- |
-| 检查新版本 | `https://api.github.com/repos/ViaCai/living-stone/releases/latest` | 自动检查或点击「立即检查」 | 无，仅一次 GET |
+| 检查新版本 | GitHub `api.github.com`（`ViaCai/living-stone` 最新 Release） | 仅一次版本查询，不含任何个人信息 | **开启**，可在「设置 → 关于 → 新版本提醒」关闭 |
 
-- 不上传书籍内容、划线、笔记或阅读进度；不收集遥测；不调用任何 AI / 朗读 / 翻译服务。
 - 不加载 EPUB 中的外部网络图片；更新说明弹窗不请求远程截图。
 - 本 README 末尾的捐赠收款码图片由 GitHub 在渲染页面时加载，与插件运行无关。
 
 ---
 
-## 来源、许可与致谢
+## elton-reader 来源与许可
 
-Living Stone 是从 **elton-reader（Book Reader）** 二次改造而来的衍生作品，严格遵循上游的 MIT 许可规则：
+Living Stone 的修改、新增内容及整体发行版采用 **MIT License** 许可（`Copyright (c) 2026 ViaCai`），完整条款见 [LICENSE](LICENSE)。
 
-- **上游项目**：[swayinfo/elton-reader](https://github.com/swayinfo/elton-reader)（Book Reader），Copyright © 2026 Elton Labs，MIT License。
-- **许可文本**：[LICENSE](LICENSE) 完整保留了上游的版权声明与 MIT 许可条款，并附有 Living Stone 的版权声明；任何再分发都必须一并保留。
-- **第三方库**：[NOTICE.md](NOTICE.md) 与打包产物 `main.js` 中的「Bundled license information」列出了 epub.js、PDF.js、JSZip、localForage、@xmldom/xmldom、opencc-js 等依赖的原始许可与版权声明。
-- **改造说明**：上游允许的修改、删除与新增均在本项目内进行——移除了上游的品牌、AI、朗读、翻译、Telegram 与付费入口，替换了设置 / 关于 / 指南 / 更新外壳，新增了 BSAR 联动、繁简互转等自有功能；分层基线、自定义层与后续合并上游更新的规则见 [docs/UPSTREAM.md](docs/UPSTREAM.md)。
-- **责任与背书声明**：Living Stone 是独立维护的改造版，**不是** Elton Labs 的官方发布，不代表上游背书，也不由上游提供技术支持或承担任何责任。使用上游名称仅用于如实说明来源与履行许可署名义务。
-- **反馈渠道**：Living Stone 的问题与建议请提交到 [ViaCai/living-stone/issues](https://github.com/ViaCai/living-stone/issues) 或 QQ 群 **1128049033**，不要提交给上游仓库。
+Living Stone 是基于 [swayinfo/elton-reader](https://github.com/swayinfo/elton-reader)（**Book Reader**，Copyright © 2026 Elton Labs，MIT License）二次改造而来的定制发行版。感谢 [swayinfo](https://github.com/swayinfo) 与 Elton Labs 提供的原始项目；上游原始代码部分继续遵循其原有 MIT 许可证，并保留上游 `Copyright (c) 2026 Elton Labs`、完整 MIT 许可声明及原有署名。
+
+在此之上，Living Stone 按上游 MIT 许可允许的范围进行了修改、删除与新增：移除了上游的品牌、AI、朗读、翻译、Telegram 与付费入口，替换了设置 / 关于 / 指南 / 更新外壳，新增 BSAR 经文联动、繁简互转、原书样式还原与独立章节滚动等功能。分层基线、自定义层与后续吸收上游更新的规则见 [docs/UPSTREAM.md](docs/UPSTREAM.md)。
+
+此发行版由 [ViaCai](https://github.com/ViaCai) 独立维护，**不是** Elton Labs 的官方发布，不代表上游背书，也不由上游提供技术支持或承担任何责任。使用上游名称仅用于如实说明来源与履行许可署名义务。详细许可与署名说明见 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md)；`NOTICE.md` 与打包产物 `main.js` 中的「Bundled license information」同时列出了 epub.js、PDF.js、JSZip、localForage、@xmldom/xmldom、opencc-js 等第三方依赖的原始许可与版权声明。
+
+Bible Search and Reader 是独立插件，并非 Living Stone 的组成部分，请通过 [其仓库](https://github.com/ViaCai/obsidian-bible-search-reader) 获取并遵循其自身许可。
+
+Living Stone 的问题与建议请提交到 [ViaCai/living-stone/issues](https://github.com/ViaCai/living-stone/issues) 或 QQ 群 **1128049033**，不要提交给上游仓库。
 
 ---
 
-## 从源码构建与维护
+## 从源码构建
 
 ```bash
 npm install
 npm run build      # 生成 main.js
-npx eslint src/    # 插件目录代码规范检查
+npx eslint src/    # 社区插件代码规范检查
 ```
 
-`src/main.js` 为插件源码，`src/custom/` 为 Living Stone 自有模块，`main.js` 是 esbuild 打包产物（内含 npm 依赖与许可信息）。维护与吸收上游更新的操作清单见 [docs/UPSTREAM.md](docs/UPSTREAM.md)。
+`src/main.js` 为插件源码，`src/custom/` 为 Living Stone 自有模块，仓库根目录的 `main.js` 是 esbuild 打包产物（内含 npm 依赖与许可信息）。维护与吸收上游更新的操作清单见 [docs/UPSTREAM.md](docs/UPSTREAM.md)。
 
 ---
 
