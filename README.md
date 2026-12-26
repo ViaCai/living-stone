@@ -81,9 +81,10 @@ Download `main.js`, `manifest.json`, and `styles.css` from the [latest Release](
 
 ## Release notes
 
-**Current version: 2.0.0 — EPUB Rewrite**
+**Current version: 2.0.1 — Community Directory Compliance Fix**
 
-- Rebuilt from elton-reader 5.0.4 (MIT) as an EPUB reader, removing the old Markdown reading features; legacy settings and reading data are cleared automatically on upgrade with an on-screen notice, and old `.md` books may be deleted manually. Three rollback layers are kept (old plugin backup, `backup/1.1.24` tag, and the frozen `main` branch).
+- Fixes Obsidian community directory checks without changing any 2.0.0 functionality: removed `Obsidian` from the manifest description, restored a standard MIT `LICENSE` recognized by GitHub, made `README.md` the English primary document (Chinese in `README.zh.md`), and reduced `main.js` below 5 MB (4,816,365 B) for Obsidian Sync Standard users.
+- **2.0.0 — EPUB Rewrite**: Rebuilt from elton-reader 5.0.4 (MIT) as an EPUB reader, removing the old Markdown reading features; legacy settings and reading data are cleared automatically on upgrade with an on-screen notice, and old `.md` books may be deleted manually. Three rollback layers are kept (old plugin backup, `backup/1.1.24` tag, and the frozen `main` branch).
 - Added BSAR verse linkage, Traditional ↔ Simplified conversion, original CSS and hidden-content restoration, theme-aware text color mapping in dark mode, footnote / verse popovers, chapters starting on a new page, and independent chapter switching in scroll mode.
 - Fixed `NaN` book/chapter display in verse popovers, only the first reference of multi-reference expressions being detected, `<sup>` footnote numbers misread as verses, and Scripture buttons failing to open after switching books.
 - Settings, About, guide, update dialogs, and outbound links are all handled by Living Stone; automatic update prompts and release notes use Living Stone's own Chinese copy and changelog.

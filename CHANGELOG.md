@@ -1,5 +1,16 @@
 # Living Stone 更新说明
 
+## 2.0.1 — 社区目录合规修复版
+
+**发布日期**：2026-12-26
+
+沿用 2.0.0 的全部功能与已验证构建，仅修复 Obsidian 社区插件目录的自动检查项，无功能变化：
+
+- **清单描述**：移除 `manifest.json` 描述中的 `Obsidian` 字样，改为不含品牌词的英文描述。
+- **许可证**：`LICENSE` 调整为标准 MIT 文本，保留 `Copyright (c) 2026 Elton Labs` 与 `Copyright (c) 2026 ViaCai`，衍生与第三方声明见 `NOTICE.md`；GitHub 已识别为 MIT。
+- **README**：`README.md` 改为英文主文档，中文说明移至 `README.zh.md`，中英两版均保留三张界面截图与图注。
+- **构建体积**：启用 esbuild 全量压缩并保留 `Bundled license information`，`main.js` 由 6,083,533 B 降至 4,816,365 B（低于 5 MB，Obsidian Sync Standard 可同步）；构建按字节可复现，并保留 GitHub 工件证明。
+
 ## 2.0.0 — EPUB 重构版
 
 **发布日期**：2026-12-26

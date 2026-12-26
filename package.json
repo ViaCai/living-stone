@@ -1,6 +1,6 @@
 {
   "name": "living-stone",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Read EPUB books with original typography, highlights, notes, Traditional/Simplified conversion, and Bible reference linkage.",
   "main": "main.js",
   "type": "module",

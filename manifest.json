@@ -1,7 +1,7 @@
 {
   "id": "living-stone",
   "name": "Living Stone",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "minAppVersion": "1.7.2",
   "description": "Read EPUB books with original typography, highlights, notes, Traditional/Simplified conversion, and Bible reference linkage.",
   "author": "ViaCai",
