@@ -30,25 +30,19 @@ Works on desktop and mobile (Windows, macOS, Linux, Android, iOS).
 
 ---
 
-## Feature preview
+## Interface preview
 
-The images below are **UI illustrations** of Living Stone 2.0.0 (showing layout and interaction, not runtime screenshots); each caption explains one core feature.
+**Library and categories**: covers, category tabs, and reading progress in one place; add books, filter by category, and search by title on the same screen. Progress, highlights, and links survive renaming or moving a book.
 
-**Bookshelf**: covers, categories, and reading progress in one place; add an EPUB folder or drag books in directly. Progress, highlights, and links survive renaming or moving a book.
+![Library view: covers, category tabs, and Add Books](docs/images/screenshot-library.jpg)
 
-![Living Stone bookshelf UI illustration: covers, categories, and reading progress](docs/images/library-en.png)
+**Two-column reading and original typography**: two-column pagination turns like a real book, preserving the original illustrations, bold headings, and colored emphasis. Footnote superscripts open as popovers instead of flattening notes into the body text, and text colors adapt to light and dark themes.
 
-**Two-column reading and original typography**: original bold, italic, and colored emphasis restored; neutral black / gray text adapts to the theme; footnotes and yellow "Scripture" image buttons open popovers instead of flattening notes into the body.
+![Two-column reading view: original illustration, bold heading, and tap-to-open footnote superscript](docs/images/screenshot-reading.png)
 
-![Living Stone two-column reading UI illustration: colored emphasis, footnote superscript, and Scripture button](docs/images/reading-en.png)
+**Title search**: type a keyword in the library search box to filter books instantly; search matches both Traditional and Simplified Chinese, so a Traditional title can be found with Simplified characters.
 
-**BSAR linkage and script conversion**: single-click a verse reference for the BSAR verse card, double-click to jump to the Bible reader; multi-reference expressions and `<sup>` note numbers are handled correctly. The selection "More" menu converts Traditional ↔ Simplified instantly for copying or note-taking, leaving the EPUB and highlight anchors untouched.
-
-![Living Stone verse popover and selection script-conversion UI illustration](docs/images/bsar-en.png)
-
-**Independent chapters in scroll mode**: only one chapter is displayed at a time; dragging past the end stretches blank space without revealing the next chapter early, and crossing the threshold slides the next chapter up from below and lands at its beginning. Below the threshold the blank space springs back.
-
-![Living Stone scroll-mode chapter switching UI illustration: end-of-chapter blank space and threshold hint](docs/images/chapter-en.png)
+![Library search view: instant filtering by book title](docs/images/screenshot-search.png)
 
 ---
 
@@ -109,7 +103,7 @@ Only one network request is enabled by default:
 | Check for new versions | GitHub `api.github.com` (latest Release of `ViaCai/living-stone`) | A single version query, with no personal information | **On** — disable in Settings → About → New version reminder |
 
 - External network images inside EPUB files are not loaded; the update dialog requests no remote screenshots.
-- The UI illustrations in this README and the donation QR code at the bottom are loaded by GitHub when rendering the page, and are unrelated to plugin runtime.
+- The interface screenshots in this README and the donation QR code at the bottom are loaded by GitHub when rendering the page, and are unrelated to plugin runtime.
 
 ---
 
