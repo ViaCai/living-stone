@@ -3,7 +3,7 @@
   "name": "Living Stone",
   "version": "2.0.0",
   "minAppVersion": "1.7.2",
-  "description": "在 Obsidian 内阅读 EPUB 等电子书：书架、进度记忆、高亮与笔记，并支持经文出处联动.",
+  "description": "Read EPUB books with original typography, highlights, notes, Traditional/Simplified conversion, and Bible reference linkage.",
   "author": "ViaCai",
   "authorUrl": "https://github.com/ViaCai",
   "isDesktopOnly": false

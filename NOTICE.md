@@ -4,8 +4,12 @@
 
 Living Stone is a derivative work based on [elton-reader](https://github.com/swayinfo/elton-reader)
 ("Book Reader"), Copyright (c) 2026 Elton Labs, licensed under the MIT License.
-The upstream copyright notice and permission notice are retained verbatim in
-`LICENSE`; modifications, removals and additions made by Living Stone are
+Both `Copyright (c) 2026 Elton Labs` and `Copyright (c) 2026 ViaCai` are
+retained in `LICENSE`, which contains the standard MIT permission notice
+applicable to this derivative work. This software is a derivative of
+elton-reader ("Book Reader") licensed under the MIT License; the original
+copyright notice and permission notice are preserved as required by that
+license. Modifications, removals and additions made by Living Stone are
 documented in `README.md` and `docs/UPSTREAM.md`. Living Stone is an independent
 derivative and is not endorsed by, nor supported by, Elton Labs.
 

@@ -183,7 +183,11 @@ const ctx = await esbuild.context({
   charset: "utf8",
   banner: { js: banner },
   plugins: [neutralise],
-  minify: false,
+  // Full minification keeps the bundle under 5 MB (Obsidian Sync Standard's
+  // file-size limit); legalComments "eof" retains the generated
+  // "Bundled license information" block for third-party attribution.
+  minify: true,
+  legalComments: "eof",
   // Injected as a plain string literal; setupWorker() reads it as __PDF_WORKER_CODE__.
   define: { __PDF_WORKER_CODE__: JSON.stringify(workerCode) },
 });
