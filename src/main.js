@@ -11,6 +11,7 @@ import { AbstractInputSuggest, Component, FuzzySuggestModal, ItemView, MarkdownR
 import { LS_BRAND, lsBrandText } from "./custom/brand.js";
 import { lsInstallBsarBridge, lsOpenBsarSidebar, lsOpenHymnsPanel, lsHideReaderForBible, lsRestoreReaderFromBible } from "./custom/bsar-mobile.js";
 import { LS_CHANGELOG } from "./custom/changelog.js";
+import { LsChangelogModal } from "./custom/changelog-modal.js";
 import { lsInstallShell } from "./custom/shell.js";
 import { lsConvertHtml, lsAddConvertMenu, lsConvertBookTitle, lsBookSearchNeedle, lsBookSearchHaystack } from "./custom/convert.js";
 import { lsSetConvertHost } from "./custom/convert-modal.js";
@@ -4130,11 +4131,10 @@ const EltonReader = class extends Plugin {
         this._wnShown = true;
         this.settings.lastSeenVersion = cur;
         await this.saveAll();
-        const noteFile = this.settings.whatsNewNote !== true
-          ? null
-          : await writeWhatsNewNote(this.app, this, news);
+        if (this.settings.whatsNewNote === true) await writeWhatsNewNote(this.app, this, news);
+        // Living Stone 升级弹窗只展示当前版本说明，历史版本由弹窗内按钮进入
         this._wnModalOpen = true;
-        new WhatsNewModal(this.app, this, news, noteFile).open();
+        new LsChangelogModal(this.app, this).open();
       });
     }
     // A newer release is out → one notice, at most once a day. Late, so the
@@ -18839,7 +18839,7 @@ const SettingsTab = class extends PluginSettingTab {
     new Setting(c)
       .setName(__ertr("Что нового"))
       .addButton((b) => b.setButtonText(__ertr("Показать")).onClick(() => {
-        new WhatsNewModal(this.app, this.plugin, WHATS_NEW.slice(0, 4)).open();
+        new LsChangelogModal(this.app, this.plugin).open();
       }));
     new Setting(c)
       .setName(__ertr("Сообщать о новой версии"))

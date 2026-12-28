@@ -16,6 +16,17 @@ export class LsChangelogModal extends Modal {
     this._render();
   }
 
+  onClose() {
+    super.onClose();
+    // 升级弹窗关闭后放行排在其后的启动流程（例如重开上次阅读的书）
+    if (this.plugin) {
+      this.plugin._wnModalOpen = false;
+      const next = this.plugin._afterWhatsNew;
+      this.plugin._afterWhatsNew = null;
+      if (next) next();
+    }
+  }
+
   _render() {
     const c = this.contentEl;
     c.empty();
