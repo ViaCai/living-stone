@@ -75,7 +75,7 @@ export function lsInstallShell(SettingsTab, { zh, en, copy, quick, slides, Onboa
 
     new Setting(c)
       .setName("书名显示转换")
-      .setDesc("书架、书籍标题栏与书名排序的转换方式；默认跟随正文设置。书架搜索始终不区分简繁，输入简体也能搜到繁体书名。")
+      .setDesc("书库、书籍标题栏与书名排序的转换方式；默认跟随正文设置。书库搜索始终不区分简繁，输入简体也能搜到繁体书名。")
       .addDropdown((d) => d
         .addOption("follow", "跟随正文")
         .addOption("none", "不转换")
