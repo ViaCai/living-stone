@@ -9,7 +9,7 @@
  */
 import { AbstractInputSuggest, Component, FuzzySuggestModal, ItemView, MarkdownRenderer, Menu, Modal, Notice, Platform, Plugin, PluginSettingTab, Scope, Setting, TFile, TFolder, getLanguage, normalizePath, requestUrl, setIcon } from "obsidian";
 import { LS_BRAND, lsBrandText } from "./custom/brand.js";
-import { lsInstallBsarBridge, lsOpenBsarSidebar, lsHideReaderForBible, lsRestoreReaderFromBible } from "./custom/bsar-mobile.js";
+import { lsInstallBsarBridge, lsOpenBsarSidebar, lsOpenHymnsPanel, lsHideReaderForBible, lsRestoreReaderFromBible } from "./custom/bsar-mobile.js";
 import { LS_CHANGELOG } from "./custom/changelog.js";
 import { lsInstallShell } from "./custom/shell.js";
 import { lsConvertHtml, lsAddConvertMenu, lsConvertBookTitle, lsBookSearchNeedle, lsBookSearchHaystack } from "./custom/convert.js";
@@ -12249,7 +12249,8 @@ const InfoModal = class extends Modal {
         ["list", __ertr("Содержание"), __ertr("Оглавление книги: закладки PDF, заголовки, печатное содержание или жирные абзацы — что нашлось первым. У каждого пункта — номер страницы и текущий разворот. Много пунктов — сверху появится фильтр.")],
         ["sliders", __ertr("Настройки"), __ertr("Тема, шрифт, размер текста, число колонок и блок \xABВернуться к месту\xBB — список точек, к которым можно откатиться.")],
         ["info", __ertr("Справка"), __ertr("Это окно.")],
-        ["book-open", "打开圣经侧栏", "阅读时点此（或「⋯ → 打开圣经侧栏」）即可查看圣经上下文；点经文弹窗里的出处/节号也会直接跳到对应经文，底部「📖 返回《书名》」可一键回到原页。"]
+        ["book-open", "打开圣经侧栏", "阅读时点此（或「⋯ → 打开圣经侧栏」）即可查看圣经上下文；点经文弹窗里的出处/节号也会直接跳到对应经文，底部「📖 返回《书名》」可一键回到原页。"],
+        ["music", "打开诗歌面板", "阅读时点此（或「⋯ → 打开诗歌面板」）即可打开 Hymns 诗歌面板；期间会暂时收起 Obsidian 原生顶/底栏中无反应的按钮，点底部「📖 返回《书名》」回到原页。"]
       ] },
       { head: __ertr("Чтение и навигация"), rows: [
         ["chevron-left", __ertr("Листать страницы"), __ertr("Стрелки внизу экрана, клавиши ← → ↑ ↓ и пробел, либо свайп пальцем на телефоне. Каждое перелистывание автоматически сохраняет позицию — отдельно жать \xABСохранить\xBB не обязательно.")]
@@ -16618,6 +16619,22 @@ const ReaderModal = class extends Modal {
       }
     } catch { /* optional step; a failure here must not interrupt reading */ }
     modalEl.addClass("er-fullscreen-modal");
+    // Obsidian's Modal constructor locks scope.tabFocusContainerEl to this
+    // modal's own containerEl, and Keymap.onFocusIn blurs ANY input focused
+    // outside that container on the next tick. That is why "find in book"
+    // (inside the modal) opens the soft keyboard while the BSAR verse popover
+    // (attached to body) and BSAR/Hymns panels (in the workspace) could not —
+    // their search fields were blurred immediately, sometimes crashing mobile.
+    // Widening the focus container to body lets every visible input focus,
+    // exactly as it does when no reader modal is open.
+    try {
+      const focusScope = this.scope;
+      if (focusScope) {
+        const body = docOf(modalEl).body;
+        if (typeof focusScope.setTabFocusContainerEl === "function") focusScope.setTabFocusContainerEl(body);
+        else focusScope.tabFocusContainerEl = body;
+      }
+    } catch { /* optional internal API; absence must not interrupt reading */ }
     // Also on the container: the mobile build gives it padding of its own, which
     // showed as grey bands down both sides of the book (8px, measured off the
     // screen). Only a rule aimed at the container can take that back.
@@ -16814,6 +16831,12 @@ const ReaderModal = class extends Modal {
       if (bsar) menu.addItem((it) => it.setTitle("打开圣经侧栏").setIcon("book-open").onClick(() => {
         lsHideReaderForBible(this, erBookTitle(this.file));
         void lsOpenBsarSidebar(bsar, this.plugin);
+      }));
+      // Hymns 诗歌面板（自带标签页 UI），与圣经侧栏同样一键让位、一键返回
+      const hymns = (this.app.plugins && this.app.plugins.plugins && this.app.plugins.plugins.hymns) || null;
+      if (hymns) menu.addItem((it) => it.setTitle("打开诗歌面板").setIcon("music").onClick(() => {
+        lsHideReaderForBible(this, erBookTitle(this.file));
+        void lsOpenHymnsPanel(hymns, this.plugin);
       }));
       menu.addItem((it) => it.setTitle(__ertr("Выделения")).setIcon("highlighter").onClick(() => this._togglePanel("highlights")));
       menu.addItem((it) => it.setTitle(__ertr("Сохранить позицию")).setIcon("save").onClick(() => this.saveNow()));
@@ -17299,6 +17322,16 @@ const ReaderModal = class extends Modal {
         this._closePanel();
         lsHideReaderForBible(this, erBookTitle(this.file));
         void lsOpenBsarSidebar(bsarHere, this.plugin);
+      });
+    }
+    const hymnsHere = (this.app.plugins && this.app.plugins.plugins && this.app.plugins.plugins.hymns) || null;
+    if (hymnsHere) {
+      const hymnBtn = actRow.createDiv("er-act-btn");
+      iconLabel(hymnBtn, "music", "打开诗歌面板");
+      hymnBtn.addEventListener("click", () => {
+        this._closePanel();
+        lsHideReaderForBible(this, erBookTitle(this.file));
+        void lsOpenHymnsPanel(hymnsHere, this.plugin);
       });
     }
   }

@@ -2784,5 +2784,39 @@ body.is-mobile.is-mobile.is-mobile .modal.er-wn2-modal.er-wn3-detail.er-wn3-deta
 
 /* Living Stone 移动端：查看 BSAR 圣经侧栏时临时让全屏阅读弹窗退到后面，并留一键返回 */
 body .er-hidden-for-bible.er-hidden-for-bible.er-hidden-for-bible { display: none; }
-.er-bible-return { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 10001; }
-.er-bible-return-btn.er-bible-return-btn { padding: 8px 16px; border-radius: 999px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-normal); box-shadow: 0 4px 16px rgba(0, 0, 0, .24); font-size: 13px; cursor: pointer; }
+/* 返回按钮占用外部面板顶部标题位：从左对齐显示，书名过长只在右侧省略。
+   自动避开状态栏/灵动岛，不遮挡正文与底部播放器。 */
+.er-bible-return { position: fixed; top: calc(var(--safe-area-inset-top, 0px) + 6px); left: calc(var(--safe-area-inset-left, 0px) + 12px); right: calc(var(--safe-area-inset-right, 0px) + 12px); display: flex; justify-content: flex-start; z-index: 10001; min-width: 0; }
+.view-header-title-container.ls-return-in-header { justify-content: flex-start; }
+.view-header-title-container.ls-return-in-header > .view-header-title,
+.view-header-title-container.ls-return-in-header > .view-header-title-parent { display: none; }
+.view-header-title-container.ls-return-in-header .er-bible-return { position: static; top: auto; left: auto; right: auto; bottom: auto; flex: 1 1 auto; width: 100%; min-width: 0; justify-content: flex-start; pointer-events: auto; }
+.er-bible-return-btn.er-bible-return-btn { display: block; flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 6px 12px; border: 1px solid var(--background-modifier-border-strong, var(--background-modifier-border)); border-radius: var(--radius-m, 8px); background: var(--background-secondary); color: var(--text-normal); box-shadow: 0 1px 4px rgba(0, 0, 0, .2); font-size: 13px; font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.er-bible-return-btn:hover { background: var(--background-modifier-hover); }
+.er-bible-return-btn:active { background: var(--background-modifier-active, var(--background-modifier-hover)); }
+/* 阅读器让位给 BSAR / Hymns 全宽面板期间：纯 CSS 收起 Obsidian 原生控件。
+   键盘弹出时 .mobile-toolbar 会被移到键盘上沿（z-index: var(--layer-menu)）挡住面板，
+   而原生侧边栏开关/底部导航栏在此时也点不动；用 CSS 隐藏不影响软键盘，
+   切勿改用 data-covers-native-chrome（会与键盘窗口状态冲突）。 */
+body.ls-external-panel-on .mobile-toolbar.mobile-toolbar,
+body.ls-external-panel-on .mobile-toolbar-spacer.mobile-toolbar-spacer,
+body.ls-external-panel-on .mobile-navbar.mobile-navbar,
+body.ls-external-panel-on .sidebar-toggle-button.sidebar-toggle-button { display: none; }
+/* 键盘弹出时 Obsidian 用 100vh - --keyboard-height 收缩 .app-container；
+   部分安卓机 WebView 已按键盘缩到可见高度，再减一次会把 BSAR 面板压成一条色条。
+   让位期间按 visualViewport 实测可见高度（--ls-vv-h，由 bsar-mobile.js 维护）贴合键盘。 */
+body.ls-external-panel-on.is-mobile .app-container,
+body.is-mobile.ls-external-panel-on .app-container {
+  max-height: var(--ls-vv-h, calc(100vh - var(--keyboard-height, 0px)));
+}
+/* 原生顶/底栏隐藏信号（body 直接子元素，透明且不拦截触摸）；与 BSAR/Hymns 投影同款约定 */
+.ls-native-chrome-shield.ls-native-chrome-shield {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background: transparent;
+  pointer-events: none;
+  z-index: 0;
+}

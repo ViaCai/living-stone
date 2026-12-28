@@ -81,10 +81,11 @@ Download `main.js`, `manifest.json`, and `styles.css` from the [latest Release](
 
 ## Release notes
 
-**Current version: 2.0.2 — Branding & Mobile Bible Sidebar Fix**
+**Current version: 2.0.3 — Mobile External Panel Interaction Fixes**
 
-- Unified all remaining upstream brand strings (`Book Reader` / `Elton Reader`) to **Living Stone** across the ribbon icon, reader title, library subtitle, commands, menus, settings, notices, and About dialog.
-- Mobile: added an explicit Bible sidebar entry and a bridge to Bible Search and Reader, so tapping a verse reference or "打开圣经侧栏" actually shows the Scripture context, with a one-tap return button that closes the temporary tab and restores the library.
+- Mobile: fixed the soft keyboard in BSAR, Hymns, and the verse-reference popover opened while reading; corrected double-subtracted keyboard height on Android that collapsed the BSAR panel, kept the verse popover pager inside its frame after hiding the keyboard, and hid unresponsive native bars while the reader steps aside. The persistent drawer panel is preserved.
+- Moved the "📖 返回《书名》" (Return to book) button to the top title bar of the external panel — left-aligned with right-side ellipsis for long titles and a clear button appearance — so it avoids the status bar / dynamic island without covering Scripture text or the hymn player; it follows panel switches and restores the library on return.
+- **2.0.2 — Branding & Mobile Bible Sidebar Fix**: unified all remaining upstream brand strings (`Book Reader` / `Elton Reader`) to **Living Stone** across the ribbon icon, reader title, library subtitle, commands, menus, settings, notices, and About dialog; added an explicit Bible sidebar entry and a bridge to Bible Search and Reader.
 - **2.0.1 — Community Directory Compliance Fix**: removed `Obsidian` from the manifest description, restored a standard MIT `LICENSE` recognized by GitHub, made `README.md` the English primary document (Chinese in `README.zh.md`), and reduced `main.js` below 5 MB (4,816,365 B) for Obsidian Sync Standard users.
 - **2.0.0 — EPUB Rewrite**: Rebuilt from elton-reader 5.0.4 (MIT) as an EPUB reader, removing the old Markdown reading features; legacy settings and reading data are cleared automatically on upgrade with an on-screen notice, and old `.md` books may be deleted manually. Three rollback layers are kept (old plugin backup, `backup/1.1.24` tag, and the frozen `main` branch).
 - Added BSAR verse linkage, Traditional ↔ Simplified conversion, original CSS and hidden-content restoration, theme-aware text color mapping in dark mode, footnote / verse popovers, chapters starting on a new page, and independent chapter switching in scroll mode.
