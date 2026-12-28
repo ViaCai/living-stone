@@ -149,7 +149,7 @@ export function lsInstallShell(SettingsTab, { zh, en, copy, quick, slides, Onboa
 
     const about = c.createDiv("er-set-hint");
     about.appendText(`${LS_BRAND.name} ${this.plugin.manifest.version} · 基于 `);
-    about.createEl("a", { text: "elton-reader (Book Reader)", href: LS_BRAND.upstream });
+    about.createEl("a", { text: "elton-reader", href: LS_BRAND.upstream });
     about.appendText(" 二次改造（MIT，© 2026 Elton Labs，已保留原版权与许可声明）· 独立版本，非上游官方发布 · 源码 ");
     about.createEl("a", { text: "ViaCai/living-stone", href: LS_BRAND.repo });
     about.appendText(" · 许可 ");

@@ -9,3 +9,11 @@ export const LS_BRAND = {
   license: "https://github.com/ViaCai/living-stone/blob/main/LICENSE",
   qqGroup: "1128049033",
 };
+
+// 上游界面文案里残留的旧产品名统一接管为 Living Stone。
+// 只处理用户可见文案；内部标识（VIEW_TYPE / obsidian://elton-reader / 存储键）、
+// 第三方服务 Elton AI 以及上游版权署名均保持不变。
+export function lsBrandText(s) {
+  if (typeof s !== "string") return s;
+  return s.replace(/Elton Reader/g, LS_BRAND.name).replace(/Book Reader/g, LS_BRAND.name);
+}

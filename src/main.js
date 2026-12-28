@@ -8,6 +8,8 @@
  * preserved in LICENSE and NOTICE.md. See docs/UPSTREAM.md for the fork layout.
  */
 import { AbstractInputSuggest, Component, FuzzySuggestModal, ItemView, MarkdownRenderer, Menu, Modal, Notice, Platform, Plugin, PluginSettingTab, Scope, Setting, TFile, TFolder, getLanguage, normalizePath, requestUrl, setIcon } from "obsidian";
+import { LS_BRAND, lsBrandText } from "./custom/brand.js";
+import { lsInstallBsarBridge, lsOpenBsarSidebar, lsHideReaderForBible, lsRestoreReaderFromBible } from "./custom/bsar-mobile.js";
 import { LS_CHANGELOG } from "./custom/changelog.js";
 import { lsInstallShell } from "./custom/shell.js";
 import { lsConvertHtml, lsAddConvertMenu, lsConvertBookTitle, lsBookSearchNeedle, lsBookSearchHaystack } from "./custom/convert.js";
@@ -507,6 +509,9 @@ function erLocale() { return { ru: "ru-RU", en: "en-GB", zh: "zh-CN" }[__erLang]
 function __ertr(s){
   const lang = __erLang || 'ru';
   let out = lang === 'zh' ? (__erZH[s] != null ? __erZH[s] : __erEN[s] != null ? __erEN[s] : s) : (lang==='en' && __erEN[s]!=null) ? __erEN[s] : s;
+  // Living Stone: replace upstream product names before {0} interpolation
+  // so dynamic arguments (book titles, versions) are never touched.
+  out = lsBrandText(out);
   if (arguments.length>1){ var a=arguments; out = String(out).replace(/\{(\d+)\}/g, function(m,d){ var v=a[(+d)+1]; return v==null?m:v; }); }
   return out;
 }
@@ -814,7 +819,7 @@ const THEMES = {
 //  • the NAME of any font installed on the device ("PT Serif", "Literata");
 //  • a font FILE kept in the vault (.ttf / .otf / .woff / .woff2) — the one way
 //    that works on a phone too, and it travels with the vault.
-const ER_CUSTOM_FONT = "Book Reader Custom";
+const ER_CUSTOM_FONT = `${LS_BRAND.name} Custom`;
 function erFontChoices(settings) {
   const out = [
     ["obsidian", "Obsidian", FONTS.obsidian],
@@ -3820,7 +3825,7 @@ const EltonReader = class extends Plugin {
     await this.loadAll();
     erBindSecrets(this);
     // Notes that point into books, and comments coming back from book notes.
-    this.registerHoverLinkSource("elton-reader", { display: "Book Reader", defaultMod: false });
+    this.registerHoverLinkSource("elton-reader", { display: LS_BRAND.name, defaultMod: false });
     const noteChanged = (file) => {
       if (!(file instanceof TFile) || file.extension !== "md") return;
       const t = this._noteTimers || (this._noteTimers = new Map());
@@ -3880,7 +3885,7 @@ const EltonReader = class extends Plugin {
     catch (e) { console.warn(__ertr("Elton Reader: could not register .pdf, use right-click → Открыть в Elton Reader"), e); }
     this.addRibbonIcon(
       "book-open",
-      __ertr("Book Reader \u2014 \u0411\u0438\u0431\u043B\u0438\u043E\u0442\u0435\u043A\u0430"),
+      LS_BRAND.name,
       () => this.openLibrary()
     );
     this.addCommand({
@@ -4025,6 +4030,12 @@ const EltonReader = class extends Plugin {
       id: "open-book-picker",
       name: __ertr("Открыть книгу…"),
       callback: () => new BookQuickOpen(this.app, this).open()
+    });
+    // 移动端尽早接管 BSAR 的打开/跳转入口（BSAR 可能稍后加载，重试两次）
+    this.app.workspace.onLayoutReady(() => {
+      lsInstallBsarBridge(this);
+      window.setTimeout(() => lsInstallBsarBridge(this), 1200);
+      window.setTimeout(() => lsInstallBsarBridge(this), 4000);
     });
     // The book that was open when the phone app was last closed.
     this.app.workspace.onLayoutReady(() => {
@@ -6430,6 +6441,7 @@ function lsBindBsarDelegation(rootEl, plugin, bookPath) {
   rootEl.dataset.lsBsarBound = "1";
   lsBindEpubNoteDelegation(rootEl, plugin, bookPath);
   const getBsar = () => lsBsarInstance(plugin && plugin.app);
+  lsInstallBsarBridge(plugin);
   const settings = () => (plugin && plugin.settings) || {};
   rootEl.addEventListener("click", (e) => {
     if (settings().lsBsarClickTooltip === false) return;
@@ -12236,7 +12248,8 @@ const InfoModal = class extends Modal {
         ["highlighter", __ertr("Выделения"), __ertr("Открывает список всех ваших выделений в этой книге. Клик по строке — переход к этому месту. У каждого выделения есть значок комментария — короткая мысль, которая остаётся при цитате. Сверху списка — кнопка экспорта в заметки.")],
         ["list", __ertr("Содержание"), __ertr("Оглавление книги: закладки PDF, заголовки, печатное содержание или жирные абзацы — что нашлось первым. У каждого пункта — номер страницы и текущий разворот. Много пунктов — сверху появится фильтр.")],
         ["sliders", __ertr("Настройки"), __ertr("Тема, шрифт, размер текста, число колонок и блок \xABВернуться к месту\xBB — список точек, к которым можно откатиться.")],
-        ["info", __ertr("Справка"), __ertr("Это окно.")]
+        ["info", __ertr("Справка"), __ertr("Это окно.")],
+        ["book-open", "打开圣经侧栏", "阅读时点此（或「⋯ → 打开圣经侧栏」）即可查看圣经上下文；点经文弹窗里的出处/节号也会直接跳到对应经文，底部「📖 返回《书名》」可一键回到原页。"]
       ] },
       { head: __ertr("Чтение и навигация"), rows: [
         ["chevron-left", __ertr("Листать страницы"), __ertr("Стрелки внизу экрана, клавиши ← → ↑ ↓ и пробел, либо свайп пальцем на телефоне. Каждое перелистывание автоматически сохраняет позицию — отдельно жать \xABСохранить\xBB не обязательно.")]
@@ -14197,7 +14210,7 @@ const ReaderView = class extends ItemView {
     addBookFileMenu(this.app, menu, this.file);
   }
   getDisplayText() {
-    return this.file ? erBookTitle(this.file) : "Book Reader";
+    return this.file ? erBookTitle(this.file) : LS_BRAND.name;
   }
   getIcon() {
     return "book-open";
@@ -14536,7 +14549,7 @@ const ReaderView = class extends ItemView {
     svgIcon(lb, "arrow-left");
     lb.addEventListener("click", () => this.plugin.openLibrary());
     this.titleEl = top.createDiv("er-top-title");
-    this.titleEl.setText("Book Reader");
+    this.titleEl.setText(LS_BRAND.name);
     const tr = top.createDiv("er-top-right");
     this.timerBtnEl = tr.createDiv("er-timerbtn");
     this.timerIconEl = this.timerBtnEl.createDiv("er-timer-ic");
@@ -15555,7 +15568,7 @@ const LibraryModal = class extends Modal {
     brand.createDiv("er-lib-logo").setText("\u{1F4DA}");
     const hw = brand.createDiv("er-lib-hw");
     hw.createDiv("er-lib-title").setText(__ertr("\u0411\u0438\u0431\u043B\u0438\u043E\u0442\u0435\u043A\u0430"));
-    hw.createDiv("er-lib-sub").setText("Book Reader by Elton Labs");
+    hw.createDiv("er-lib-sub").setText(`${LS_BRAND.name} \u00B7 EPUB Reader`);
     // Primary action: import .pdf / .epub / .fb2 into the books folder. Sits at the
     // head of the right-hand cluster, away from the cover-size +/- so the two "+"
     // never read as one control. Files can also be dropped anywhere on the modal.
@@ -16563,6 +16576,7 @@ for (const name of Object.getOwnPropertyNames(LibraryModal.prototype)) {
 const ReaderModal = class extends Modal {
   close() {
     this._closing = true;
+    lsRestoreReaderFromBible(this);
     if (this.plugin && this.plugin._openReaderModal === this) this.plugin._openReaderModal = null;
     super.close();
   }
@@ -16795,6 +16809,12 @@ const ReaderModal = class extends Modal {
         if (this._findInput) erAutoFocus(this._findInput, 80);
       }));
       menu.addItem((it) => it.setTitle(__ertr("Оглавление")).setIcon("list").onClick(() => this._togglePanel("toc")));
+      // 移动端左右滑都用来翻页，划不出 Obsidian 侧边栏；给一个显式入口打开 BSAR 侧栏
+      const bsar = lsBsarInstance(this.app);
+      if (bsar) menu.addItem((it) => it.setTitle("打开圣经侧栏").setIcon("book-open").onClick(() => {
+        lsHideReaderForBible(this, erBookTitle(this.file));
+        void lsOpenBsarSidebar(bsar, this.plugin);
+      }));
       menu.addItem((it) => it.setTitle(__ertr("Выделения")).setIcon("highlighter").onClick(() => this._togglePanel("highlights")));
       menu.addItem((it) => it.setTitle(__ertr("Сохранить позицию")).setIcon("save").onClick(() => this.saveNow()));
       menu.addItem((it) => it.setTitle(this._auto ? __ertr("Остановить автопрокрутку") : __ertr("Автопрокрутка")).setIcon("play").onClick(() => erToggleAutoScroll(this)));
@@ -17270,6 +17290,17 @@ const ReaderModal = class extends Modal {
     const actBtn = actRow.createDiv("er-act-btn");
     iconLabel(actBtn, "info", __ertr("Справка"));
     actBtn.addEventListener("click", () => { this._closePanel(); new InfoModal(this.app, this.plugin, this.file).open(); });
+    // 「ⓘ 帮助」旁边放一个明确的「打开圣经侧栏」入口，免得把 i 误当成圣经侧栏
+    const bsarHere = lsBsarInstance(this.app);
+    if (bsarHere) {
+      const bibBtn = actRow.createDiv("er-act-btn");
+      iconLabel(bibBtn, "book-open", "打开圣经侧栏");
+      bibBtn.addEventListener("click", () => {
+        this._closePanel();
+        lsHideReaderForBible(this, erBookTitle(this.file));
+        void lsOpenBsarSidebar(bsarHere, this.plugin);
+      });
+    }
   }
   _renderHistory() {
     const c = this._histRow;
