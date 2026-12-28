@@ -18,6 +18,7 @@ export function lsInstallShell(SettingsTab, { zh, en, copy, quick, slides, Onboa
   // 沿用上游 OnboardingModal 的翻页交互与样式，换成 Living Stone 的指南内容
   if (quick) quick.splice(0, quick.length, ...LS_ONBOARD_QUICK);
   if (slides) slides.splice(0, slides.length, ...LS_ONBOARD_SLIDES);
+  if (OnboardingModal) LsChangelogModal.setGuideModal(OnboardingModal);
 
   SettingsTab.prototype._tabTranslate = function (c) {
     const s = this.plugin.settings;

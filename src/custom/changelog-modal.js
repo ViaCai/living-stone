@@ -4,6 +4,13 @@ import { LS_BRAND } from "./brand.js";
 
 // Living Stone 更新说明弹窗：默认展示当前版本说明，可进入更新历史逐条查看。
 export class LsChangelogModal extends Modal {
+  // 由 lsInstallShell 注入上游 OnboardingModal，避免自定义模块与 main.js 循环依赖
+  static guideModal = null;
+
+  static setGuideModal(ModalClass) {
+    LsChangelogModal.guideModal = ModalClass || null;
+  }
+
   constructor(app, plugin) {
     super(app);
     this.plugin = plugin;
@@ -40,26 +47,34 @@ export class LsChangelogModal extends Modal {
 
     if (this.view === "history") {
       this._renderHistory(c, entries);
-      return;
-    }
-    if (this.view === "detail" && this.selected) {
+    } else if (this.view === "detail" && this.selected) {
       this._renderEntry(c, this.selected, () => {
         this.view = "history";
         this.selected = null;
         this._render();
       });
-      return;
-    }
-    if (current) {
+    } else if (current) {
       this._renderEntry(c, current, null);
     } else {
       c.createDiv({ cls: "ls-cl-empty", text: "暂无更新说明。" });
     }
+    this._renderFoot(c);
+  }
+
+  _renderFoot(c) {
     const foot = c.createDiv("ls-cl-foot");
-    foot.createEl("button", { cls: "mod-cta", text: "查看更新历史" }).addEventListener("click", () => {
-      this.view = "history";
-      this._render();
+    // 常驻入口：任何视图下都能一键回到插件使用指南
+    foot.createEl("button", { text: "插件使用指南" }).addEventListener("click", () => {
+      const Guide = LsChangelogModal.guideModal;
+      if (Guide) new Guide(this.app, this.plugin).open();
+      else window.open(LS_BRAND.guide, "_blank");
     });
+    foot.createEl("button", { cls: "mod-cta", text: this.view === "current" ? "查看更新历史" : "返回当前版本" })
+      .addEventListener("click", () => {
+        this.view = this.view === "current" ? "history" : "current";
+        this.selected = null;
+        this._render();
+      });
     foot.createEl("button", { text: "查看 GitHub Releases" }).addEventListener("click", () => {
       window.open(LS_BRAND.changelog, "_blank");
     });
