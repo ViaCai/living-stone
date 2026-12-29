@@ -18,7 +18,7 @@ import { lsSetConvertHost } from "./custom/convert-modal.js";
 import { lsCompileEpubCss, lsInlineStyleAttr, lsIsFootnoteAside, lsApplyInkLift, lsIsDarkTheme } from "./custom/epub-style.js";
 import { lsSetEpubNotes, lsSetEpubNoteHost, lsBindEpubNoteDelegation } from "./custom/epub-note.js";
 import { lsCleanLegacyData, LsLegacyUpgradeModal, lsNotifyLegacyCleanup } from "./custom/legacy-cleanup.js";
-import { lsInstallAllSearch, lsPaintAllStatus, lsPaintAllHits, lsMakePainter, lsAllDiag, lsAllDiagDump, t as lsAllT } from "./custom/all-search.js";
+import { lsInstallAllSearch, lsPaintAllHits, lsMakePainter, lsAllDiag, lsAllDiagDump, t as lsAllT } from "./custom/all-search.js";
 import { lsFoldSearchText } from "./custom/fold-char.js";
 // The legacy build, not the modern one. pdf.js 6 calls Promise.withResolvers,
 // URL.parse, Promise.try, Uint8Array.fromBase64 and the new Set methods; the
@@ -3767,6 +3767,14 @@ async function setupWorker(app) {
   }
   workerReady = true;
 }
+// Cover thumbnails are stored as data URLs in a device-local JSON file.
+// Keeping original EPUB covers (often 1–2 MB each) grew that file to 73 MB for
+// 759 books, so every generated cover is downscaled to JPEG first; the version
+// bump makes old full-size entries rebuild once, and the cap keeps the file bounded.
+const THUMB_CACHE_VER = 3;
+const THUMB_CACHE_MAX = 1200;
+const THUMB_MAX_W = 360;
+const THUMB_MAX_H = 520;
 const EltonReader = class extends Plugin {
   // The phone's reader dialog does not belong to the workspace, so nothing
   // closes it when the plugin goes away (disabled, or updated by a sync) — it
@@ -3852,6 +3860,10 @@ const EltonReader = class extends Plugin {
     }));
     this.registerEvent(this.app.vault.on("delete", (file) => {
       if (this._blIdx && file && this._blIdx.files.delete(file.path)) for (const v of this._readers()) erRenderBacklinkMarks(v);
+      if (file && this.thumbCache && Object.prototype.hasOwnProperty.call(this.thumbCache, file.path)) {
+        delete this.thumbCache[file.path];
+        this._saveThumbCache();
+      }
     }));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
       if (!this._blIdx || !file) return;
@@ -4387,8 +4399,8 @@ const EltonReader = class extends Plugin {
     }
     // Publish the chosen UI language so __ertr() (module-level i18n helper) can read it.
     __erSetLang(this.settings.language);
-    // Bump THUMB_VER whenever the thumbnail renderer changes so old (blurry)
-    // covers are regenerated once at the new quality instead of lingering.
+    // Bump THUMB_CACHE_VER whenever the thumbnail format changes so old covers
+    // are regenerated once at the new quality instead of lingering.
     // Cover thumbnails live in their OWN local file (thumb-cache.json), kept out
     // of data.json so the synced settings stay tiny and conflict-free. On the
     // first run after this change, migrate the old cache out of data.json.
@@ -4455,28 +4467,84 @@ const EltonReader = class extends Plugin {
       const p = this._thumbCachePath();
       if (await this.app.vault.adapter.exists(p)) {
         const j = JSON.parse(await this.app.vault.adapter.read(p));
-        this.thumbCache = (j && j.ver === 2 && j.cache) ? j.cache : {};
-        this._dropBadThumbs();
+        if (j && j.ver === THUMB_CACHE_VER && j.cache) {
+          this.thumbCache = j.cache;
+          if (this._pruneThumbCache()) this._saveThumbCache();
+          return;
+        }
+        // 旧版本存的是原始大图：立即覆盖为空缓存，打开书库时按需重建压缩封面
+        this.thumbCache = {};
+        this._saveThumbCache();
         return;
       }
     } catch (e) { console.warn("Book Reader: thumb cache load failed", e); }
     // Migrate the old in-data.json cache once, then persist to the new file.
-    this.thumbCache = ((d == null ? void 0 : d.thumbCacheVer) === 2 && (d == null ? void 0 : d.thumbCache)) ? d.thumbCache : {};
-    this._dropBadThumbs();
-    if (Object.keys(this.thumbCache).length) this._saveThumbCache();
+    this.thumbCache = ((d == null ? void 0 : d.thumbCacheVer) === THUMB_CACHE_VER && (d == null ? void 0 : d.thumbCache)) ? d.thumbCache : {};
+    if (this._pruneThumbCache() || Object.keys(this.thumbCache).length) this._saveThumbCache();
   }
-  // Before 3.1.4 an EPUB that names its cover *page* as the cover got that page
-  // cached as the "picture" and showed an empty card forever. Forget such
-  // entries so the library builds them again with the real image.
-  _dropBadThumbs() {
-    for (const k of Object.keys(this.thumbCache)) {
-      const v = String(this.thumbCache[k] || "");
-      if (v.startsWith("data:") && !v.startsWith("data:image/")) delete this.thumbCache[k];
+  // Drop entries for books no longer in the vault, non-image values (old
+  // cover-page mistakes) and the oldest entries past the cap. Returns true if
+  // anything changed so the caller can persist the cleaned cache.
+  _pruneThumbCache() {
+    const c = this.thumbCache;
+    const valid = new Set();
+    for (const f of this.app.vault.getFiles()) {
+      if (/^(epub|pdf|fb2|fbz)$/i.test(f.extension || "")) valid.add(f.path);
     }
+    if (!valid.size) return false; // vault not ready yet — never wipe on a false negative
+    const before = Object.keys(c).length;
+    for (const k of Object.keys(c)) {
+      const v = String(c[k] || "");
+      if (!valid.has(k) || !v.startsWith("data:image/")) delete c[k];
+    }
+    this._trimThumbCache();
+    return Object.keys(c).length !== before;
+  }
+  _trimThumbCache() {
+    const keys = Object.keys(this.thumbCache);
+    if (keys.length > THUMB_CACHE_MAX) {
+      for (const k of keys.slice(0, keys.length - THUMB_CACHE_MAX)) delete this.thumbCache[k];
+    }
+  }
+  // Move a hit to the end so the cap evicts the least recently used covers.
+  _touchThumb(path) {
+    const c = this.thumbCache;
+    if (!Object.prototype.hasOwnProperty.call(c, path)) return;
+    const v = c[path];
+    delete c[path];
+    c[path] = v;
+  }
+  // Downscale any cover data URL to a compact JPEG (~360px wide) before caching.
+  // EPUB covers are often full 1000–2000px PNG/JPEG; storing them raw made a
+  // 759-book cache 73 MB even though cards only show ~150px.
+  _normalizeThumb(url) {
+    if (!url || !url.startsWith("data:image/")) return Promise.resolve(url);
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth, h = img.naturalHeight;
+          if (!w || !h) return resolve(url);
+          const scale = Math.min(1, THUMB_MAX_W / w, THUMB_MAX_H / h);
+          const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+          const cv = document.createElement("canvas");
+          cv.width = cw; cv.height = ch;
+          const ctx = cv.getContext("2d");
+          if (!ctx) return resolve(url);
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(img, 0, 0, cw, ch);
+          const out = cv.toDataURL("image/jpeg", 0.82);
+          resolve(out && out.length < url.length ? out : url);
+        } catch { resolve(url); }
+      };
+      img.onerror = () => resolve(url);
+      img.src = url;
+    });
   }
   _saveThumbCache() {
     this._thumbSaveChain = (this._thumbSaveChain || Promise.resolve()).then(
-      () => this.app.vault.adapter.write(this._thumbCachePath(), JSON.stringify({ ver: 2, cache: this.thumbCache }))
+      () => this.app.vault.adapter.write(this._thumbCachePath(), JSON.stringify({ ver: THUMB_CACHE_VER, cache: this.thumbCache }))
     ).catch((e) => console.warn("Book Reader: thumb cache save failed", e));
     return this._thumbSaveChain;
   }
@@ -15649,9 +15717,12 @@ const LibraryModal = class extends Modal {
     addBtn.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); doPick(); } });
     this._setupDropZone();
     const search = hdr.createDiv("er-lib-search");
+    // 上蓝线＝全库索引进度（满宽即 100%），下红线＝本次检索候选已检查进度（满宽即完成）
+    const idxBar = search.createDiv("er-lib-search-idxbar");
+    const scanBar = search.createDiv("er-lib-search-scanbar");
     const sIc = search.createDiv("er-lib-search-ic");
     svgIcon(sIc, "search");
-    const input = search.createEl("input", { cls: "er-lib-search-input", attr: { type: "text", placeholder: __ertr("\u041F\u043E\u0438\u0441\u043A \u043A\u043D\u0438\u0433\u0438\u2026"), spellcheck: "false" } });
+    const input = search.createEl("input", { cls: "er-lib-search-input", attr: { type: "text", placeholder: __ertr("\u041F\u043E\u0438\u0441\u043A \u043A\u043D\u0438\u0433\u0438\u2026"), spellcheck: "false", enterkeyhint: "search" } });
     // 搜索框有内容时显示一键清除（×），文字仍可正常选中复制
     const clearBtn = search.createDiv("er-lib-search-clear er-hidden");
     clearBtn.setAttribute("role", "button");
@@ -15797,8 +15868,8 @@ const LibraryModal = class extends Modal {
     const grid = contentEl.createDiv("er-lib-grid");
     const fullPanel = contentEl.createDiv("er-lib-fullpanel er-hidden");
     const fullStatusRow = fullPanel.createDiv("ls-all-statusrow");
-    const fullStatusEl = fullStatusRow.createDiv("ls-all-status");
-    const fullDiagBtn = fullStatusRow.createDiv("ls-all-diag-btn");
+    fullStatusRow.createDiv("ls-all-status");
+    const fullDiagBtn = fullPanel.createDiv("ls-all-diag-btn");
     fullDiagBtn.setText("诊断");
     const diagLang = (zh, en, ru) => lsAllT(this.plugin.settings.language || "zh", zh, en, ru);
     fullDiagBtn.setAttribute("title", diagLang("复制全文检索运行日志（排查卡住原因）", "Copy full-text search diagnostic log", "Скопировать журнал диагностики"));
@@ -16021,8 +16092,17 @@ const LibraryModal = class extends Modal {
       }
       return base.filter((f) => allowed.has(f.path));
     };
+    const setBar = (bar, pct) => {
+      bar.style.width = Math.round(Math.max(0, Math.min(1, pct || 0)) * 100) + "%";
+    };
+    // 搜索框上蓝线表示全库索引进度：满宽＝100% 就绪
     const paintStatus = () => {
-      if (index) lsPaintAllStatus(fullStatusEl, index, lang, scopeLabel());
+      if (!index) return;
+      const s = index.getStatus();
+      const books = index.scopeBooks().length;
+      // 与「全库索引已就绪」同口径：docs >= books 即 100%
+      const pct = books > 0 ? s.docs / books : (s.total ? s.done / s.total : 0);
+      setBar(idxBar, pct);
     };
     const updateScopeTag = () => {
       allSearchScope.setText(scopeIds.size ? "· " + scopeLabel() : "");
@@ -16071,6 +16151,8 @@ const LibraryModal = class extends Modal {
         ? hits.map((h) => h.book ? { ...h, book: { ...h.book, displayBasename: displayConv(h.book.basename || "") } } : h)
         : hits;
       lastPaint = { hits, done, total, scopeCount, paused: isPaused };
+      // 搜索框下红线表示已检查候选比例：满宽＝检索完成
+      setBar(scanBar, total > 0 ? done / total : 0);
       lsAllDiag("ui:paint", { done, total, paused: isPaused, hits: hits.length });
       lsPaintAllHits(fullListEl, shown, resume?.query || (input.value || "").trim(), pickHit,
         lang, done, total, scopeCount, fullPage, hitPage, isPaused, resume?.skippedBooks || [], isPaused ? [] : probeList);
@@ -16130,7 +16212,12 @@ const LibraryModal = class extends Modal {
       this.plugin._lsAllResume = null;
       fullPage = 1;
       paintStatus();
+      setBar(scanBar, 0);
       fullListEl.empty();
+      if (fullListEl._lsAllPaint) {
+        fullListEl._lsAllPaint.countEl.classList.add("er-hidden");
+        fullListEl._lsAllPaint.pagerEl.classList.add("er-hidden");
+      }
       if (q.length < 2) {
         fullListEl.createDiv("ls-all-empty").setText(lang("至少输入 2 个字符", "Enter at least 2 characters", "Введите хотя бы 2 символа"));
         return;
@@ -16207,6 +16294,7 @@ const LibraryModal = class extends Modal {
       } else {
         stopAndSave();
         paused = false;
+        setBar(scanBar, 0);
         index?.cancel();
         window.clearTimeout(fullTimer);
         this._lsAllFullTimer = null;
@@ -16346,7 +16434,7 @@ const LibraryModal = class extends Modal {
       }
     });
     updateScopeTag();
-    if (index) this._lsAllUnsub = index.subscribe(() => { if (fullMode) paintStatus(); });
+    if (index) this._lsAllUnsub = index.subscribe(() => paintStatus());
     input.addEventListener("input", () => {
       syncClearBtn();
       if (!fullMode) { render(input.value); return; }
@@ -16356,7 +16444,12 @@ const LibraryModal = class extends Modal {
       this._lsAllFullTimer = fullTimer = window.setTimeout(() => runFullSearch(), 220);
     });
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && fullMode) { e.preventDefault(); window.clearTimeout(fullTimer); runFullSearch(); }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (fullMode) { window.clearTimeout(fullTimer); runFullSearch(); }
+        // 移动端按软键盘的「搜索/完成」即收起键盘，立刻看到书库或检索结果
+        if (docOf(input).body.classList.contains("is-mobile")) input.blur();
+      }
     });
     clearBtn.addEventListener("pointerdown", (e) => e.preventDefault());
     clearBtn.addEventListener("click", () => {
@@ -16373,7 +16466,12 @@ const LibraryModal = class extends Modal {
       resume = null;
       this.plugin._lsAllResume = null;
       fullPage = 1;
+      setBar(scanBar, 0);
       fullListEl.empty();
+      if (fullListEl._lsAllPaint) {
+        fullListEl._lsAllPaint.countEl.classList.add("er-hidden");
+        fullListEl._lsAllPaint.pagerEl.classList.add("er-hidden");
+      }
       fullListEl.createDiv("ls-all-empty").setText(lang("输入关键词，检索所选范围内的书籍正文…", "Enter keywords to search book text in scope…", "Введите ключевые слова для поиска по тексту книг…"));
       paintStatus();
       input.focus();
@@ -16878,6 +16976,7 @@ const LibraryModal = class extends Modal {
     if (own) { this.showImg(coverEl, ph, own); return; }
     // Cached cover → show immediately (this is the common path once generated).
     if (this.plugin.thumbCache[file.path]) {
+      this.plugin._touchThumb(file.path);
       this.showImg(coverEl, ph, this.plugin.thumbCache[file.path]);
       return;
     }
@@ -16887,13 +16986,19 @@ const LibraryModal = class extends Modal {
     // worker and raced a dozen concurrent data.json writes, which left the whole
     // library with blank covers when many books were added. Serialising fixes it.
     this._thumbQueue = (this._thumbQueue || Promise.resolve()).then(async () => {
-      if (this.plugin.thumbCache[file.path]) { this.showImg(coverEl, ph, this.plugin.thumbCache[file.path]); return; }
+      if (this.plugin.thumbCache[file.path]) {
+        this.plugin._touchThumb(file.path);
+        this.showImg(coverEl, ph, this.plugin.thumbCache[file.path]);
+        return;
+      }
       try {
-        const url = file.extension === "pdf" ? await this.makePdfThumb(file)
+        const raw = file.extension === "pdf" ? await this.makePdfThumb(file)
           : file.extension === "fb2" || file.extension === "fbz" ? await this.makeFb2Thumb(file)
           : await this.makeEpubThumb(file);
+        const url = raw ? await this.plugin._normalizeThumb(raw) : null;
         if (!url) return;
         this.plugin.thumbCache[file.path] = url;
+        this.plugin._trimThumbCache();
         this._thumbDirty = true;
         this.showImg(coverEl, ph, url);
       } catch (e) {
@@ -16943,10 +17048,9 @@ const LibraryModal = class extends Modal {
     });
     const doc = await task.promise;
     const page = await doc.getPage(1);
-    // Render crisp (~520px wide), flattened onto white, capped so the cached
-    // data-URL stays small. Old version used scale 0.5 \u2192 blurry thumbnails.
+    // Render ~360px wide, flattened onto white, capped so the cached data-URL stays small.
     const base = page.getViewport({ scale: 1 });
-    const scale = Math.min(2.5, Math.max(1, 520 / (base.width || 400)));
+    const scale = Math.min(2.5, Math.max(1, THUMB_MAX_W / (base.width || 400)));
     const vp = page.getViewport({ scale });
     const cv = document.createElement("canvas");
     cv.width = Math.ceil(vp.width);
@@ -16955,7 +17059,7 @@ const LibraryModal = class extends Modal {
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, cv.width, cv.height);
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
-    const url = cv.toDataURL("image/jpeg", 0.85);
+    const url = cv.toDataURL("image/jpeg", 0.82);
     // Документ закрывается через свою задачу загрузки: в pdf.js 6 у самого
     // документа метода destroy больше нет, и вызов старого валил всю функцию
     // ПОСЛЕ того, как обложка уже нарисована — картинка была готова и

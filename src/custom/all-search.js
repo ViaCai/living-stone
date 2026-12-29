@@ -1214,14 +1214,20 @@ export function lsPaintAllHits(listEl, hits, query, onPick, lang, done, total, s
 
 function lsPaintAllHitsInner(listEl, hits, query, onPick, lang, done, total, scopeCount = 0, page = 1, onPage = null, paused = false, skipped = 0, probe = null) {
   if (!listEl) return;
-  // 分页条挂在列表容器之后、作为面板最底部的固定 flex 子项，避免吸底时和底部留空行或被结果遮住
+  // 书库内全文面板：「找到 N 处匹配」与分页条都从滚动结果区里拿出来，
+  // 固定在「全库索引已就绪」状态行正下方，滚动条只出现在下方的结果列表上；
+  // 既不贴底被手机悬浮胶囊遮挡，也不用为分页条空出大块底部空间。
+  // 独立检索弹窗没有状态行，仍保持原有的列表内计数 + 列表末尾分页条。
   const host = listEl.parentNode || listEl;
+  const statusRow = host.querySelector?.(":scope > .ls-all-statusrow");
+  const countParent = statusRow ? host : listEl;
   let st = listEl._lsAllPaint;
-  if (!st || st.countEl.parentNode !== listEl || st.resultsEl.parentNode !== listEl || st.pagerEl.parentNode !== host) {
+  if (!st || st.countEl.parentNode !== countParent || st.resultsEl.parentNode !== listEl || st.pagerEl.parentNode !== host) {
     listEl.empty();
+    if (st && st.countEl && st.countEl.parentNode) st.countEl.remove();
     if (st && st.pagerEl && st.pagerEl.parentNode) st.pagerEl.remove();
     st = {
-      countEl: listEl.createDiv("ls-all-count"),
+      countEl: countParent.createDiv("ls-all-count"),
       resultsEl: listEl.createDiv("ls-all-results"),
       pagerEl: host.createDiv("ls-all-pager"),
       pageCache: new Map(),
@@ -1234,13 +1240,17 @@ function lsPaintAllHitsInner(listEl, hits, query, onPick, lang, done, total, sco
       onPage: null,
       btns: {}
     };
+    if (statusRow) {
+      statusRow.insertAdjacentElement("afterend", st.countEl);
+      st.countEl.insertAdjacentElement("afterend", st.pagerEl);
+    }
     listEl._lsAllPaint = st;
     const goPage = (target) => {
       const max = st.maxPage;
       const p = Math.min(max, Math.max(1, Math.round(Number(target) || 1)));
       if (!st.onPage || p <= 0) return;
       st.onPage(p);
-      // 翻页后回到结果列表顶部，从新页第一本书开始看；分页条吸底常驻，可继续翻页
+      // 翻页后回到结果列表顶部，从新页第一本书开始看；分页条常驻顶部，可继续翻页
       listEl.scrollTop = 0;
       const scroller = listEl.closest?.(".er-lib-fullpanel, .modal-content");
       if (scroller && scroller !== listEl) scroller.scrollTop = 0;

@@ -171,7 +171,11 @@ body .er-modal-lib.er-modal-lib.er-modal-lib .modal-content { height:100%; margi
 .er-lib-logo { font-size:30px; line-height:1; filter:drop-shadow(0 3px 7px rgba(0,0,0,.20)); }
 .er-lib-title { font-size:23px; font-weight:800; letter-spacing:-.02em; color:var(--er-lib-text,#1a1a2e); font-family:Georgia,'Times New Roman',serif; line-height:1.05; }
 .er-lib-sub { font-size:10px; font-weight:700; letter-spacing:.14em; text-transform:uppercase; color:var(--er-lib-accent,#5548d9); margin-top:3px; opacity:.85; }
-.er-lib-search { display:flex; align-items:center; gap:9px; padding:0 14px; height:42px; border-radius:12px; background:color-mix(in srgb,var(--er-lib-text) 5%,transparent); border:1px solid var(--er-lib-border); flex:0 1 340px; min-width:190px; transition:border-color .15s,box-shadow .15s; }
+.er-lib-search { position:relative; overflow:hidden; display:flex; align-items:center; gap:9px; padding:0 14px; height:42px; border-radius:12px; background:color-mix(in srgb,var(--er-lib-text) 5%,transparent); border:1px solid var(--er-lib-border); flex:0 1 340px; min-width:190px; transition:border-color .15s,box-shadow .15s; }
+/* 搜索框上下两条进度线：上蓝＝全库索引进度，满宽＝100%；下红＝候选已检查进度，满宽＝检索完成 */
+.er-lib-search-idxbar, .er-lib-search-scanbar { position:absolute; left:0; width:0; height:2px; pointer-events:none; z-index:2; transition:width .2s ease-out; }
+.er-lib-search-idxbar { top:0; background:#4c9aff; }
+.er-lib-search-scanbar { bottom:0; background:#ff4d4f; }
 .er-lib-search:focus-within { border-color:var(--er-lib-accent); box-shadow:0 0 0 3px color-mix(in srgb,var(--er-lib-accent) 16%,transparent); }
 .er-lib-search-ic { display:flex; color:var(--er-lib-muted); opacity:.75; }
 .er-lib-search-ic svg { width:16px; height:16px; }
@@ -2867,16 +2871,18 @@ body.is-mobile.ls-external-panel-on .app-container {
 .ls-all-text { font-size: 13px; line-height: 1.6; color: var(--text-normal); }
 .ls-all-mark { background: var(--text-highlight-bg, rgba(255, 210, 63, 0.45)); color: var(--text-normal); border-radius: 2px; padding: 0 1px; }
 /* 书库内联全文检索面板：与书库主题配色一致，复用 .ls-all-* 结果样式 */
-.er-lib-fullpanel:not(.er-hidden) { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 0 30px; }
-.er-lib-fullpanel .ls-all-statusrow { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--er-lib-border); }
-.er-lib-fullpanel .ls-all-statusrow .ls-all-status { flex: 1; min-width: 0; border-bottom: 0; }
+.er-lib-fullpanel:not(.er-hidden) { position: relative; flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 0 30px; }
+/* 索引状态与匹配计数已改为搜索框上下进度线，不再占用结果区行数；诊断按钮移至右上角 */
+.er-lib-fullpanel .ls-all-statusrow, .er-lib-fullpanel .ls-all-count { display: none; }
 .ls-all-diag-btn { flex-shrink: 0; font-size: 11px; color: var(--er-lib-muted); border: 1px solid var(--er-lib-border); border-radius: 8px; padding: 2px 7px; cursor: pointer; opacity: 0.75; }
 .ls-all-diag-btn:hover { opacity: 1; }
+.er-lib-fullpanel .ls-all-diag-btn { position: absolute; top: 6px; right: 30px; z-index: 3; }
+body.is-mobile .er-lib-fullpanel .ls-all-diag-btn { right: 12px; }
 .er-lib-fullpanel .ls-all-status { padding: 10px 0 8px; border-bottom: 1px solid var(--er-lib-border); }
 .er-lib-fullpanel .ls-all-scope { font-weight: 700; color: var(--er-lib-accent); padding: 2px 8px; border-radius: 12px; background: color-mix(in srgb, var(--er-lib-accent) 12%, transparent); white-space: nowrap; }
 /* 结果列表与「全库索引已就绪」横条紧贴，不留空行 */
 .er-lib-fullpanel .ls-all-list { min-height: 0; padding: 0; }
-.er-lib-fullpanel .ls-all-count { padding: 4px 2px 6px; }
+.er-lib-fullpanel .ls-all-count { flex-shrink: 0; padding: 5px 2px 5px; }
 .er-lib-fullpanel .ls-all-status,
 .er-lib-fullpanel .ls-all-count,
 .er-lib-fullpanel .ls-all-folder,
@@ -2902,7 +2908,7 @@ body.is-mobile.ls-external-panel-on .app-container {
   .er-lib-allsearch { order: 3; height: 42px; flex: 0 0 auto; }
   .er-lib-allsearch-scope { max-width: 44px; }
   .er-lib-fullpanel:not(.er-hidden) { padding: 0 12px; }
-  .er-lib-fullpanel .ls-all-pager { margin: 0 -12px; padding: 8px 12px; }
+  .er-lib-fullpanel .ls-all-pager { margin: 0 -12px; padding: 6px 12px; }
 }
 /* 全文检索范围多选浮层（挂 body，随 Obsidian 主题） */
 .ls-scope-pop { position: fixed; z-index: 3000; display: flex; flex-direction: column; box-sizing: border-box;
@@ -2933,4 +2939,21 @@ body.is-mobile.ls-external-panel-on .app-container {
 .er-lib-fullpanel .ls-all-pager-input { background: color-mix(in srgb, var(--er-lib-text) 6%, transparent); border-color: var(--er-lib-border); color: var(--er-lib-text); }
 .er-lib-fullpanel .ls-all-pager-btn:hover { border-color: var(--er-lib-accent); color: var(--er-lib-accent); }
 .er-lib-fullpanel .ls-all-pager-info { color: var(--er-lib-muted); }
-.er-lib-fullpanel .ls-all-pager { margin: 0 -30px; padding: 8px 30px; background: var(--er-lib-bg, #faf8f3); border-top-color: var(--er-lib-border); }
+/* 分页条固定在状态行下方，下沿一道分隔线，紧贴结果计数 */
+.er-lib-fullpanel .ls-all-pager { margin: 0 -30px; padding: 8px 30px; background: var(--er-lib-bg, #faf8f3); border-top: 0; border-bottom: 1px solid var(--er-lib-border); }
+/* 移动端底部不再为 Obsidian 原生悬浮底栏预留空白，结果列表铺满可用高度 */
+body.is-mobile .er-lib-fullpanel:not(.er-hidden) {
+  background: var(--er-lib-bg, #faf8f3);
+}
+body.is-mobile .er-lib-fullpanel .ls-all-pager { margin: 0 -12px; padding: 6px 12px; }
+/* 手机横屏：头部强制单行，搜索框可自由收缩，让排序按钮与其余控件同排 */
+@media (orientation: landscape) and (max-height: 600px) {
+  body .er-lib-hdr { flex-wrap: nowrap; gap: 8px; padding: 8px 12px; }
+  body .er-lib-brand, body .er-lib-add, body .er-lib-allsearch, body .er-lib-size, body .er-lib-viewbtn { flex-shrink: 0; }
+  body .er-lib-brand { min-width: 0; }
+  body .er-lib-title { font-size: 15px; white-space: nowrap; }
+  body .er-lib-brand, body .er-lib-size, body .er-lib-add { height: 38px; }
+  body .er-lib-search, body .er-lib-compact .er-lib-search { flex: 1 1 0; min-width: 72px; order: 0; height: 38px; }
+  body .er-lib-allsearch, body .er-lib-viewbtn { order: 0; }
+  body .er-lib-allsearch { height: 38px; }
+}
