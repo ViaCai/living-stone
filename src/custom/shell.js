@@ -95,6 +95,37 @@ export function lsInstallShell(SettingsTab, { zh, en, copy, quick, slides, Onboa
         await this.plugin.saveAll();
       }));
 
+    c.createEl("h3", { cls: "er-set-sub", text: "全库全文检索" });
+
+    new Setting(c)
+      .setName("把 PDF 纳入全文检索")
+      .setDesc("默认只索引 EPUB / FB2 / FBZ / MD。PDF 需要逐页解析文字，书多时很慢，建议按需开启。")
+      .addToggle((t) => t.setValue(s.lsAllSearchPdf === true).onChange(async (v) => {
+        s.lsAllSearchPdf = v;
+        await this.plugin.saveAll();
+        if (this.plugin._lsAllSearchIndex) await this.plugin._lsAllSearchIndex.rebuild();
+      }));
+
+    const idx = this.plugin._lsAllSearchIndex;
+    const st = idx ? idx.getStatus() : null;
+    new Setting(c)
+      .setName("全文索引")
+      .setDesc(st && st.docs
+        ? `已索引 ${st.docs} 本书，约 ${Math.max(1, Math.round(st.bytes / 1024))} KB；只存在本机 IndexedDB，不写入书库。重建需要重新解压所有书籍。`
+        : "索引在首次开启书库「全文」检索时自动在后台建立，只索引变动过的书。")
+      .addButton((b) => b.setButtonText("重建索引").onClick(async () => {
+        if (!this.plugin._lsAllSearchIndex) return;
+        await this.plugin._lsAllSearchIndex.rebuild();
+        new Notice("全库全文索引已重建");
+        this._redraw();
+      }))
+      .addButton((b) => b.setButtonText("清空索引").onClick(async () => {
+        if (!this.plugin._lsAllSearchIndex) return;
+        await this.plugin._lsAllSearchIndex.clearAll();
+        new Notice("全库全文索引已清空");
+        this._redraw();
+      }));
+
     // 记录本组结束位置，供 _tabFeatures 裁掉上游残留的 AI 命令与密钥开关
     this._lsBsarEnd = c.children.length;
   };

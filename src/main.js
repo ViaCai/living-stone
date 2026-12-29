@@ -13,11 +13,13 @@ import { lsInstallBsarBridge, lsOpenBsarSidebar, lsOpenHymnsPanel, lsHideReaderF
 import { LS_CHANGELOG } from "./custom/changelog.js";
 import { LsChangelogModal } from "./custom/changelog-modal.js";
 import { lsInstallShell } from "./custom/shell.js";
-import { lsConvertHtml, lsAddConvertMenu, lsConvertBookTitle, lsBookSearchNeedle, lsBookSearchHaystack } from "./custom/convert.js";
+import { lsConvertHtml, lsConvertText, lsAddConvertMenu, lsConvertBookTitle, lsBookSearchNeedle, lsBookSearchHaystack } from "./custom/convert.js";
 import { lsSetConvertHost } from "./custom/convert-modal.js";
 import { lsCompileEpubCss, lsInlineStyleAttr, lsIsFootnoteAside, lsApplyInkLift, lsIsDarkTheme } from "./custom/epub-style.js";
 import { lsSetEpubNotes, lsSetEpubNoteHost, lsBindEpubNoteDelegation } from "./custom/epub-note.js";
 import { lsCleanLegacyData, LsLegacyUpgradeModal, lsNotifyLegacyCleanup } from "./custom/legacy-cleanup.js";
+import { lsInstallAllSearch, lsPaintAllStatus, lsPaintAllHits, lsMakePainter, lsAllDiag, lsAllDiagDump, t as lsAllT } from "./custom/all-search.js";
+import { lsFoldSearchText } from "./custom/fold-char.js";
 // The legacy build, not the modern one. pdf.js 6 calls Promise.withResolvers,
 // URL.parse, Promise.try, Uint8Array.fromBase64 and the new Set methods; the
 // modern build assumes the engine has them. Android System WebView on many
@@ -3950,6 +3952,12 @@ const EltonReader = class extends Plugin {
         return true;
       }
     });
+    // 全库全文检索：渐进式索引 + 点击直达对应书籍段落并标出关键词（繁简等长折叠）
+    // 匹配统一折简体，展示文本按当前「转简体/转繁体」设置等长转换
+    lsInstallAllSearch(this, {
+      extractBlocks: (book) => lsAllSearchExtractBlocks(book, this),
+      displayConv: (s) => lsConvertText(s, (this.settings && this.settings.lsCharConvert) || "none")
+    });
     this.addCommand({
       id: "toggle-autoscroll",
       name: __ertr("Автопрокрутка: включить или остановить"),
@@ -4282,7 +4290,7 @@ const EltonReader = class extends Plugin {
   //
   // The paragraph index is the same anchor reading progress uses, so it travels
   // between devices and survives a different font size or column count.
-  async openBookAt(path, block, page) {
+  async openBookAt(path, block, page, markQuery) {
     let file = this.app.vault.getAbstractFileByPath(erPath(path));
     // The book was moved or renamed after the quote was written.
     if (!(file instanceof TFile)) {
@@ -4319,7 +4327,7 @@ const EltonReader = class extends Plugin {
     // Poco F3: "openBookAt() passes the jump only to workspace leaves".
     for (const view of this._readers()) {
       if (view && view.file && view.file.path === file.path && typeof view.jumpToBlockWhenReady === "function") {
-        view.jumpToBlockWhenReady(idx);
+        view.jumpToBlockWhenReady(idx, markQuery);
         return;
       }
     }
@@ -6476,6 +6484,10 @@ function lsAnnotateBibleRefs(plugin, html, docPath) {
   const bsar = lsBsarInstance(plugin && plugin.app);
   if (!bsar || typeof bsar.highlightBibleReferences !== "function") return html;
   if (!html || html.indexOf("bible-inline-ref") >= 0) return html;
+  // 两本书并发标注会让临时包裹的 findBibleReferences/shouldSkipNode 层层套娃，
+  // 越搜越慢甚至把 bsar 方法链撑坏；同一时刻只允许一次标注。
+  if (bsar.__lsAnnotating) return html;
+  bsar.__lsAnnotating = true;
   const sink = document.createElement("div");
   sink.className = "ls-bsar-bridge-sink";
   document.body.appendChild(sink);
@@ -6540,6 +6552,7 @@ function lsAnnotateBibleRefs(plugin, html, docPath) {
   } finally {
     if (origFind) bsar.findBibleReferences = origFind;
     if (origSkip) bsar.shouldSkipNode = origSkip;
+    bsar.__lsAnnotating = false;
     sink.remove();
   }
 }
@@ -6554,7 +6567,19 @@ function lsPrepareBookHtml(plugin, html, docPath) {
   return out;
 }
 
-async function extractEpub(file, app) {
+/** 给可能永久 pending 的 epub.js Promise 加超时，避免一本坏书拖死整批检索 */
+function erWithTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const t = window.setTimeout(() => reject(new Error(label || "timeout")), ms);
+    Promise.resolve(promise).then(
+      (v) => { window.clearTimeout(t); resolve(v); },
+      (e) => { window.clearTimeout(t); reject(e); }
+    );
+  });
+}
+
+async function extractEpub(file, app, opts = {}) {
+  const textOnly = opts.textOnly === true;
   const buf = await app.vault.readBinary(file);
   const book = ePub(buf);
   // A damaged or half-downloaded file (a zip without its directory) never
@@ -6563,7 +6588,7 @@ async function extractEpub(file, app) {
   // with no word of what was wrong. Fail loudly instead.
   await new Promise((resolve, reject) => {
     const broken = () => reject(new Error(__ertr("Файл книги повреждён или недокачан: он не открывается как EPUB.")));
-    const t = window.setTimeout(broken, 90000);
+    const t = window.setTimeout(broken, textOnly ? 20000 : 90000);
     try { if (book.on) book.on("openFailed", () => { window.clearTimeout(t); broken(); }); } catch { /* older epub.js */ }
     book.ready.then(() => { window.clearTimeout(t); resolve(); }, (e) => { window.clearTimeout(t); reject(e); });
   });
@@ -6577,7 +6602,7 @@ async function extractEpub(file, app) {
   // Read before the chapters: a title's size follows its level here (erRoleAttr).
   const navLevel = new Map();
   try {
-    const nav = await book.loaded.navigation;
+    const nav = await erWithTimeout(book.loaded.navigation, textOnly ? 6000 : 30000, "EPUB navigation timeout");
     const urls = spineItems.map((it) => String(it.url || "").replace(/^\/+/, ""));
     const keyFor = (href) => {
       const [pathPart, frag] = String(href || "").split("#");
@@ -6610,25 +6635,27 @@ async function extractEpub(file, app) {
   const cssFiles = new Set();
   for (const item of spineItems) {
     try {
-      const doc = await item.load(book.load.bind(book));
+      const doc = await erWithTimeout(item.load(book.load.bind(book)), textOnly ? 15000 : 45000, "EPUB chapter load timeout");
       loadedDocs.push(doc);
-      const head = doc.querySelector?.("head") || doc;
-      for (const st of Array.from(head.querySelectorAll?.("style") || [])) {
-        const txt = st.textContent || "";
-        if (txt && !cssSeen.has(txt)) { cssSeen.add(txt); cssTexts.push(txt); }
-      }
-      for (const lk of Array.from(head.querySelectorAll?.('link[rel~="stylesheet"]') || [])) {
-        const p = epubResolve(item.url || "", lk.getAttribute("href") || "");
-        if (!p || cssFiles.has(p)) continue;
-        cssFiles.add(p);
-        try {
-          const txt = await book.archive.getText(p);
+      if (!textOnly) {
+        const head = doc.querySelector?.("head") || doc;
+        for (const st of Array.from(head.querySelectorAll?.("style") || [])) {
+          const txt = st.textContent || "";
           if (txt && !cssSeen.has(txt)) { cssSeen.add(txt); cssTexts.push(txt); }
-        } catch { /* 样式表缺失时忽略 */ }
+        }
+        for (const lk of Array.from(head.querySelectorAll?.('link[rel~="stylesheet"]') || [])) {
+          const p = epubResolve(item.url || "", lk.getAttribute("href") || "");
+          if (!p || cssFiles.has(p)) continue;
+          cssFiles.add(p);
+          try {
+            const txt = await book.archive.getText(p);
+            if (txt && !cssSeen.has(txt)) { cssSeen.add(txt); cssTexts.push(txt); }
+          } catch { /* 样式表缺失时忽略 */ }
+        }
       }
     } catch { loadedDocs.push(null); }
   }
-  const cssCompiler = lsCompileEpubCss(cssTexts);
+  const cssCompiler = textOnly ? null : lsCompileEpubCss(cssTexts);
   const bookNotes = new Map();
   for (let si = 0; si < spineItems.length; si++) {
     const item = spineItems[si];
@@ -6637,14 +6664,18 @@ async function extractEpub(file, app) {
     try {
       const body = doc.querySelector?.("body") ?? doc;
       const here = item.url || "";
+      // 全文检索只需文字：用 1×1 占位像素代替真实图片，避免逐张解压/编码 base64。
+      // 保留 <img> 标签本身，nodeToHtml 的段落结构与阅读器完全一致，跳转块号不变。
+      const DATA_PIXEL = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
       const toData = async (ref) => {
         const p = epubResolve(here, ref);
         if (!p) return "";
+        if (textOnly) return DATA_PIXEL;
         try { return erSafeImgSrc(await book.archive.getBase64(p)); } catch { return ""; }
       };
       for (const img of Array.from(body.querySelectorAll?.("img") ?? [])) {
         const src = img.getAttribute("src") || "";
-        if (src.startsWith("data:")) { img.setAttribute("src", erSafeImgSrc(src)); continue; }
+        if (src.startsWith("data:")) { img.setAttribute("src", textOnly ? DATA_PIXEL : erSafeImgSrc(src)); continue; }
         img.setAttribute("src", await toData(src));
       }
       // Pictures drawn through SVG — <svg><image xlink:href="…"/></svg>. That is
@@ -6675,7 +6706,7 @@ async function extractEpub(file, app) {
         if (navLevel.has(key)) el.setAttribute("data-er-level", String(navLevel.get(key)));
       }
       // Living Stone: 把原书 CSS（加粗、颜色、隐藏）折算成每个元素的安全内联样式。
-      cssCompiler.apply(body);
+      if (cssCompiler) cssCompiler.apply(body);
       // Living Stone: 把「点击才显示」的脚注/经文块从正文抽出，存表供点击弹出。
       const footnotes = new Map();
       for (const as of Array.from(body.querySelectorAll?.("aside") ?? [])) {
@@ -8696,12 +8727,12 @@ async function extractPdf(file, app, settings = {}, onProgress, early) {
   return { html, lazy, outline };
 }
 function searchBookBlocks(blocks, query, limit = 300) {
-  const q = String(query || "").trim().toLowerCase();
+  const q = lsFoldSearchText(String(query || "").trim().toLowerCase());
   if (q.length < 2) return [];
   let out = [];
   for (let i = 0; i < blocks.length && out.length < limit; i++) {
     const text = blocks[i];
-    const hay = text.toLowerCase();
+    const hay = lsFoldSearchText(text.toLowerCase());
     let from = 0;
     while (out.length < limit) {
       const at = hay.indexOf(q, from);
@@ -8721,13 +8752,13 @@ function searchBookBlocks(blocks, query, limit = 300) {
   }
   return out;
 }
-function markFoundIn(view, query) {
+function markFoundIn(view, query, paintMs = FOUND_PAINT_MS) {
   clearFoundIn(view);
   const flow = view.pager && view.pager.flow;
-  const q = String(query || "").trim().toLowerCase();
-  if (!flow || q.length < 2) return;
+  const needles = lsFoldSearchText(String(query || "").trim().toLowerCase()).split(/[\s\u3000]+/).filter(Boolean);
+  if (!flow || !needles.length) return;
   if (typeof CSS === "undefined" || !CSS.highlights || typeof Highlight === "undefined") return;
-  view._foundQuery = q;
+  view._foundQuery = needles.join(" ");
   const ranges = [];
   const CAP = 2e3;
   try {
@@ -8735,21 +8766,23 @@ function markFoundIn(view, query) {
     let node;
     while ((node = walker.nextNode()) && ranges.length < CAP) {
       const text = node.nodeValue || "";
-      const hay = text.toLowerCase();
-      let from = 0;
-      while (ranges.length < CAP) {
-        const at = hay.indexOf(q, from);
-        if (at < 0) break;
-        const r = docOf(flow).createRange();
-        r.setStart(node, at);
-        r.setEnd(node, at + q.length);
-        ranges.push(r);
-        from = at + q.length;
+      const hay = lsFoldSearchText(text.toLowerCase());
+      for (const q of needles) {
+        let from = 0;
+        while (ranges.length < CAP) {
+          const at = hay.indexOf(q, from);
+          if (at < 0) break;
+          const r = docOf(flow).createRange();
+          r.setStart(node, at);
+          r.setEnd(node, at + q.length);
+          ranges.push(r);
+          from = at + q.length;
+        }
       }
     }
     if (ranges.length) CSS.highlights.set("er-found", new Highlight(...ranges));
     window.clearTimeout(view._foundTimer);
-    view._foundTimer = window.setTimeout(() => clearFoundIn(view), FOUND_PAINT_MS);
+    view._foundTimer = window.setTimeout(() => clearFoundIn(view), paintMs);
   } catch { /* optional step; a failure here must not interrupt reading */ }
 }
 function clearFoundIn(view) {
@@ -9136,6 +9169,36 @@ function pdfFixShiftedCyrillic(items) {
 function blockTexts(flow) {
   if (!flow) return [];
   return [...flow.querySelectorAll("p,h1,h2,h3,h4")].map((el) => (el.textContent || "").replace(/\s+/g, " ").trim());
+}
+// 全库检索的精确正文块：复用阅读器自己的 extract*，所以块号与 _jumpToBlock 完全一致。
+// 顺便记下最近的标题，搜索结果里就能显示「第 X 章」。
+async function lsAllSearchExtractBlocks(book, plugin) {
+  const ext = String(book.extension || "").toLowerCase();
+  let html = "";
+  try {
+    // 全文检索只按 p,h1..h4 取块，经文标注只是包 span、不影响块号，却要整书扫描
+    // 且在并发检索时临时替换 bsar 方法会层层套娃；这里跳过标注，繁简转换放到块文本上做，
+    // 避免对整本 HTML 再做一次 DOMParser + TreeWalker（大书会卡很久）。
+    if (ext === "epub") html = await extractEpub(book, plugin.app, { textOnly: true });
+    else if (ext === "fb2" || ext === "fbz") html = await extractFb2(book, plugin.app);
+    else if (ext === "pdf") html = (await extractPdf(book, plugin.app, plugin.settings, null, null)).html;
+    else if (ext === "md") html = await extractMarkdown(book, plugin.app);
+  } catch (e) {
+    console.warn("[Living Stone] 全库检索解析失败", book.path, e);
+    return null;
+  }
+  if (!html) return null;
+  if (html.length > 15000000) return null; // 异常大的书不进 DOMParser，交由检索跳过
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
+  const mode = (plugin && plugin.settings && plugin.settings.lsCharConvert) || "none";
+  let heading = "";
+  return Array.from(doc.body.querySelectorAll("p,h1,h2,h3,h4")).map((el) => {
+    let text = (el.textContent || "").replace(/\s+/g, " ").trim();
+    const tag = (el.tagName || "").toLowerCase();
+    if (mode === "s" || mode === "t") text = lsConvertText(text, mode);
+    if (/^h[1-4]$/.test(tag) && text) heading = text;
+    return { t: text, h: heading, tag };
+  });
 }
 function tocLooksLikeNoise(items, all) {
   if (!items || items.length < 30) return false;
@@ -14446,13 +14509,15 @@ const ReaderView = class extends ItemView {
     };
     tick();
   }
-  jumpToBlockWhenReady(idx) {
+  jumpToBlockWhenReady(idx, markQuery) {
     let tries = 0;
     const tick = () => {
       if (this.pager && this.pager.flow && this.pager.total) {
         const [cur, tot] = this.pager.jumpTo(this.pager.spreadForBlock(idx));
         (this.updateUI || this._updateUI).call(this, cur, tot);
         this._flashBlock(idx);
+        // 全库检索跳转后把关键词标出来（CSS Custom Highlight，不动 DOM、不重排）
+        if (markQuery && this._markFound) this._markFound(markQuery, 18000);
         return;
       }
       if (++tries > 40) return;
@@ -14476,8 +14541,8 @@ const ReaderView = class extends ItemView {
   // touching the DOM. Wrapping matches in <span> would have been the obvious
   // route, but inserting elements into the flow re-runs the column layout and
   // would disturb both pagination and the reader's own <mark> highlights.
-  _markFound(query) {
-    markFoundIn(this, query);
+  _markFound(query, paintMs) {
+    markFoundIn(this, query, paintMs);
   }
   _clearFound() {
     clearFoundIn(this);
@@ -15569,7 +15634,7 @@ const LibraryModal = class extends Modal {
     brand.createDiv("er-lib-logo").setText("\u{1F4DA}");
     const hw = brand.createDiv("er-lib-hw");
     hw.createDiv("er-lib-title").setText(__ertr("\u0411\u0438\u0431\u043B\u0438\u043E\u0442\u0435\u043A\u0430"));
-    hw.createDiv("er-lib-sub").setText(`${LS_BRAND.name} \u00B7 EPUB Reader`);
+    hw.createDiv("er-lib-sub").setText(LS_BRAND.name);
     // Primary action: import .pdf / .epub / .fb2 into the books folder. Sits at the
     // head of the right-hand cluster, away from the cover-size +/- so the two "+"
     // never read as one control. Files can also be dropped anywhere on the modal.
@@ -15587,7 +15652,24 @@ const LibraryModal = class extends Modal {
     const sIc = search.createDiv("er-lib-search-ic");
     svgIcon(sIc, "search");
     const input = search.createEl("input", { cls: "er-lib-search-input", attr: { type: "text", placeholder: __ertr("\u041F\u043E\u0438\u0441\u043A \u043A\u043D\u0438\u0433\u0438\u2026"), spellcheck: "false" } });
-    const count = hdr.createDiv("er-lib-count");
+    // 搜索框有内容时显示一键清除（×），文字仍可正常选中复制
+    const clearBtn = search.createDiv("er-lib-search-clear er-hidden");
+    clearBtn.setAttribute("role", "button");
+    clearBtn.setAttribute("tabindex", "-1");
+    clearBtn.setAttribute("aria-label", "清除搜索内容");
+    clearBtn.setAttribute("title", "清除搜索内容");
+    clearBtn.setText("\u00D7");
+    const syncClearBtn = () => clearBtn.toggleClass("er-hidden", !input.value);
+    // 全文检索切换按钮：默认不选中，单击切换搜索框的模式，长按选择搜索范围
+    const allSearch = hdr.createDiv("er-lib-allsearch");
+    allSearch.setAttribute("role", "button");
+    allSearch.setAttribute("tabindex", "0");
+    allSearch.setAttribute("aria-label", "全文检索：单击切换，长按选择范围");
+    allSearch.setAttribute("title", "单击切换全文检索，长按选择搜索范围");
+    setIcon(allSearch, "file-search");
+    allSearch.createSpan({ cls: "er-lib-allsearch-label", text: "全文" });
+    const allSearchScope = allSearch.createSpan("er-lib-allsearch-scope");
+    const bookSearchPlaceholder = __ertr("\u041F\u043E\u0438\u0441\u043A \u043A\u043D\u0438\u0433\u0438\u2026");
     // Manual size control — adjust how big the covers are, live.
     const sizeWrap = hdr.createDiv("er-lib-size");
     const applySize = () => {
@@ -15652,6 +15734,7 @@ const LibraryModal = class extends Modal {
       (f) => (f.extension === "epub" || f.extension === "pdf" || f.extension === "fb2" || f.extension === "fbz") && (prefix === "" || f.path.startsWith(prefix))
     );
     if (!files.length) {
+      allSearch.addClass("er-hidden");
       const e = contentEl.createDiv("er-lib-empty");
       e.createDiv("er-lib-empty-icon").setText("\u{1F5C2}");
       e.createDiv("er-lib-empty-text").setText(__ertr("\u041D\u0435\u0442 \u043A\u043D\u0438\u0433"));
@@ -15712,13 +15795,19 @@ const LibraryModal = class extends Modal {
     // Category chips — folders the books live in, plus reading-state groups.
     const chipsRow = contentEl.createDiv("er-lib-chips");
     const grid = contentEl.createDiv("er-lib-grid");
-    const plural = (n) => {
-      const a = Math.abs(n) % 100, b = a % 10;
-      if (a > 10 && a < 20) return __ertr("\u043A\u043D\u0438\u0433");
-      if (b > 1 && b < 5) return __ertr("\u043A\u043D\u0438\u0433\u0438");
-      if (b === 1) return __ertr("\u043A\u043D\u0438\u0433\u0430");
-      return __ertr("\u043A\u043D\u0438\u0433");
-    };
+    const fullPanel = contentEl.createDiv("er-lib-fullpanel er-hidden");
+    const fullStatusRow = fullPanel.createDiv("ls-all-statusrow");
+    const fullStatusEl = fullStatusRow.createDiv("ls-all-status");
+    const fullDiagBtn = fullStatusRow.createDiv("ls-all-diag-btn");
+    fullDiagBtn.setText("诊断");
+    const diagLang = (zh, en, ru) => lsAllT(this.plugin.settings.language || "zh", zh, en, ru);
+    fullDiagBtn.setAttribute("title", diagLang("复制全文检索运行日志（排查卡住原因）", "Copy full-text search diagnostic log", "Скопировать журнал диагностики"));
+    fullDiagBtn.addEventListener("click", async () => {
+      const text = lsAllDiagDump();
+      try { await navigator.clipboard.writeText(text); new Notice(diagLang("已复制全文检索诊断日志", "Diagnostic log copied", "Журнал диагностики скопирован")); }
+      catch { console.warn("[Living Stone] 全文检索诊断日志\n" + text); new Notice(diagLang("诊断日志已输出到控制台", "Diagnostic log logged to console", "Журнал выведен в консоль")); }
+    });
+    const fullListEl = fullPanel.createDiv("ls-all-list");
     this._grid = grid;
     applySize();
     const getProg = (p) => this.plugin.getProgress(p);
@@ -15740,7 +15829,6 @@ const LibraryModal = class extends Modal {
       if (this._thumbIO) { this._thumbIO.disconnect(); this._thumbIO = null; }
       grid.empty();
       const shown = filterLibBooks(files, active, q, folder, getProg, getTags);
-      count.setText(`${shown.length} ${plural(shown.length)}`);
       if (!shown.length) {
         grid.createDiv("er-lib-noresult").setText(__ertr("\u041D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E"));
         return;
@@ -15888,12 +15976,477 @@ const LibraryModal = class extends Modal {
     };
     withAdd();
     this._redrawChips = withAdd;
-    input.addEventListener("input", () => render(input.value));
+    // ── 全文检索：书库头部「全文」按钮切换搜索框模式，长按选范围 ──────────────
+    const index = this.plugin._lsAllSearchIndex;
+    const lang = (zh, en, ru) => lsAllT(this.plugin.settings.language || "zh", zh, en, ru);
+    const scopeChips = buildLibChips(files, folder, getProg, getTags, "all", libFolders)
+      .filter((c) => c.id !== "all");
+    // 子文件夹全部可选：erLibFolders 已含多级相对路径与空目录，再补上书实际所在的各级目录
+    const folderSet = new Set(libFolders || []);
+    const folderCounts = new Map();
+    for (const f of files) {
+      const rel = bookRelFolder(f.path, folder);
+      if (!rel) continue;
+      folderSet.add(rel);
+      const parts = rel.split("/");
+      for (let i = 1; i <= parts.length; i++) {
+        const key = parts.slice(0, i).join("/");
+        folderCounts.set(key, (folderCounts.get(key) || 0) + 1);
+      }
+    }
+    const folderScopes = [...folderSet].filter(Boolean)
+      .sort((a, b) => a.localeCompare(b, "ru", { numeric: true }))
+      .map((rel) => ({ id: "folder:" + rel, label: rel, count: folderCounts.get(rel) || 0 }));
+    const allScopeItems = scopeChips.concat(folderScopes);
+    let fullMode = false;
+    const scopeIds = new Set(); // 空集合＝全部书籍
+    let fullTimer = null;
+    let runToken = 0;
+    const scopeLabels = () => {
+      if (!scopeIds.size) return [lang("全部书籍", "All books", "Все книги")];
+      return allScopeItems.filter((c) => scopeIds.has(c.id)).map((c) => c.label);
+    };
+    const scopeLabel = () => {
+      const names = scopeLabels();
+      if (names.length <= 2) return names.join("、");
+      return `${names.slice(0, 2).join("、")} +${names.length - 2}`;
+    };
+    const scopeBooks = () => {
+      if (!index) return [];
+      const base = index.scopeBooks();
+      if (!scopeIds.size) return base;
+      const allowed = new Set();
+      for (const id of scopeIds) {
+        for (const f of filterLibBooks(files, id, "", folder, getProg, getTags)) allowed.add(f.path);
+      }
+      return base.filter((f) => allowed.has(f.path));
+    };
+    const paintStatus = () => {
+      if (index) lsPaintAllStatus(fullStatusEl, index, lang, scopeLabel());
+    };
+    const updateScopeTag = () => {
+      allSearchScope.setText(scopeIds.size ? "· " + scopeLabel() : "");
+      allSearch.setAttribute("aria-label", lang(
+        `全文检索（当前范围：${scopeLabels().join("、")}，单击切换，长按选择范围）`,
+        `Full-text search (scope: ${scopeLabels().join(", ")}, tap to toggle, long-press for scope)`,
+        `Полнотекстовый поиск (область: ${scopeLabels().join(", ")}, нажатие — переключить, долгое нажатие — область)`
+      ));
+      allSearch.setAttribute("title", lang(
+        `单击切换全文检索，长按选择范围（可多选）\n当前范围：${scopeLabels().join("、")}`,
+        `Tap to toggle full-text search, long-press for scope (multiple)\nScope: ${scopeLabels().join(", ")}`,
+        `Нажатие — переключить поиск, долгое нажатие — область (несколько)\nОбласть: ${scopeLabels().join(", ")}`
+      ));
+    };
+    let fullPainter = null;
+    let fullPage = 1;
+    let lastPaint = null;
+    let resume = null; // 中断时的检索断点：{ query, scopeKey, scopeCount, cands, hits, done, total, finished }
+    let paused = false; // 点击结果后暂停，等返回书库时自动续检
+    const scopeKey = () => [...scopeIds].sort().join("|");
+    const stopAndSave = () => {
+      runToken++;
+      fullPainter?.cancel();
+      if (resume && resume.done < resume.total) this.plugin._lsAllResume = resume;
+      lsAllDiag("ui:stopAndSave", { runToken, resumeDone: resume?.done ?? 0, resumeTotal: resume?.total ?? 0 });
+    };
+    const pickHit = (path, block, query) => {
+      // 点击结果立即终止剩余检索并暂停后台建索引，把资源让给打开的书；
+      // 断点保留，返回书库时自动从断点续检
+      stopAndSave();
+      paused = true;
+      index.cancel();
+      void this.plugin.openBookAt(path, block, undefined, query);
+      paintPaused();
+    };
+    const hitPage = (p) => {
+      fullPage = p;
+      const s = lastPaint;
+      if (s) paintHits(s.hits, s.done, s.total, s.scopeCount, s.paused);
+    };
+    let probeList = [];
+    const displayConv = index.hooks.displayConv;
+    const paintHits = (hits, done, total, scopeCount, isPaused = false) => {
+      // 书名也跟随「转简体/转繁体」设置显示；snippet/heading 已在 findBlocks 中等长转换
+      const shown = displayConv && hits.length
+        ? hits.map((h) => h.book ? { ...h, book: { ...h.book, displayBasename: displayConv(h.book.basename || "") } } : h)
+        : hits;
+      lastPaint = { hits, done, total, scopeCount, paused: isPaused };
+      lsAllDiag("ui:paint", { done, total, paused: isPaused, hits: hits.length });
+      lsPaintAllHits(fullListEl, shown, resume?.query || (input.value || "").trim(), pickHit,
+        lang, done, total, scopeCount, fullPage, hitPage, isPaused, resume?.skippedBooks || [], isPaused ? [] : probeList);
+    };
+    const paintPaused = () => {
+      if (!resume || resume.done >= resume.total || !fullMode) return;
+      fullPainter?.cancel();
+      paintHits(resume.hits || [], resume.done, resume.total, resume.scopeCount || 0, true);
+    };
+    // 焦点驱动的暂停/续检：焦点在阅读器时暂停并保存断点，焦点回到书库时自动续检
+    let resumeRetry = null;
+    let readerSeen = false; // 点结果后先等阅读器真正拿到焦点，避免打开途中被轮询提前续检
+    const libraryHasFocus = () => {
+      const modal = this.plugin._openReaderModal;
+      if (modal && !modal._closing) return false;
+      return !!(this.app.workspace.activeLeaf && this.app.workspace.activeLeaf.view === this);
+    };
+    const pauseForReader = () => {
+      if (fullMode && resume && resume.done < resume.total) readerSeen = true;
+      if (!fullMode || !resume || resume.done >= resume.total || paused) return;
+      paused = true;
+      lsAllDiag("ui:pauseForReader", { done: resume.done, total: resume.total });
+      stopAndSave(); // runToken++ 让在途检索循环立刻停下，断点保留
+      index.cancel(); // 后台建索引也让位给阅读器
+      paintPaused();
+    };
+    const autoResume = () => {
+      if (!fullMode || !paused || !readerSeen || !resume || resume.done >= resume.total) return;
+      if (!fullPanel.isConnected || !libraryHasFocus()) return;
+      const r = fullPanel.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) {
+        // 视图刚切回来还没布局完，稍后重试，避免错过唯一一次事件
+        if (resumeRetry) window.clearTimeout(resumeRetry);
+        resumeRetry = window.setTimeout(() => { resumeRetry = null; autoResume(); }, 160);
+        return;
+      }
+      if (resumeRetry) { window.clearTimeout(resumeRetry); resumeRetry = null; }
+      readerSeen = false;
+      lsAllDiag("ui:autoResume", { done: resume.done, total: resume.total });
+      if (this.plugin._lsAllAutoResume === autoResume) this.plugin._lsAllAutoResume = null;
+      void runFullSearch(true);
+    };
+    this._lsAllStopSearch = stopAndSave;
+    const runFullSearch = async (fromResume = false) => {
+      if (!index) return;
+      const token = ++runToken;
+      fullPainter?.cancel();
+      paused = false;
+      probeList = [];
+      lsAllDiag("ui:runFullSearch", { token, fromResume, q: (input.value || "").trim() });
+      const q = (input.value || "").trim();
+      const books = scopeBooks();
+      const key = scopeKey();
+      if (!fromResume || !resume || resume.query !== q || resume.scopeKey !== key) {
+        resume = { query: q, scopeKey: key, scopeCount: books.length, done: 0, total: 0, cands: null, hits: [], finished: [] };
+      }
+      this.plugin._lsAllResume = null;
+      fullPage = 1;
+      paintStatus();
+      fullListEl.empty();
+      if (q.length < 2) {
+        fullListEl.createDiv("ls-all-empty").setText(lang("至少输入 2 个字符", "Enter at least 2 characters", "Введите хотя бы 2 символа"));
+        return;
+      }
+      fullListEl.createDiv("ls-all-empty").setText(lang("正在检索所选范围的书籍…", "Searching books in scope…", "Поиск по книгам в выбранной области…"));
+      void index.ensure();
+      fullPainter = lsMakePainter((hits, done, total) => {
+        paintHits(hits, done, total, books.length);
+      });
+      await index.search(q, {
+        books,
+        resume,
+        // 仅在换词/换范围/关闭书库/点击结果时终止；切到后台 tab 不应打断检索
+        cancelled: () => token !== runToken,
+        onHits: (hits, done, total) => {
+          if (token !== runToken) return;
+          lsAllDiag("ui:onHits", { token, done, total, hits: hits.length });
+          if (done >= total) {
+            // 关键：终态必须直接用 (done,total) 绘制，不能只 flush 上一次 pending，
+            // 否则永远显示上一本书的进度 N-1/N，误以为卡在最后一本
+            fullPainter.cancel();
+            paintHits(hits, done, total, books.length);
+          } else fullPainter.push(hits, done, total);
+        },
+        // 单本超过 5s 就在状态栏显示书名与当前阶段，便于定位卡在哪本、哪一步
+        onProbe: (list) => {
+          if (token !== runToken) return;
+          probeList = list || [];
+          if (lastPaint) paintHits(lastPaint.hits, lastPaint.done, lastPaint.total, lastPaint.scopeCount, lastPaint.paused);
+        }
+      });
+      probeList = [];
+      fullPainter.cancel();
+      if (token === runToken && resume) {
+        if (resume.done >= resume.total) {
+          paintHits(resume.hits || [], resume.total, resume.total, books.length, false);
+          lsAllDiag("ui:done", { token, done: resume.total, total: resume.total, hits: resume.hits?.length || 0 });
+        } else {
+          paused = true;
+          this.plugin._lsAllResume = resume;
+          paintPaused();
+          lsAllDiag("ui:paused", { token, done: resume.done, total: resume.total });
+        }
+      } else lsAllDiag("ui:staleToken", { token, runToken });
+    };
+    const setFullMode = (on) => {
+      fullMode = on;
+      allSearch.toggleClass("er-lib-allsearch-on", on);
+      contentEl.toggleClass("er-lib-fullmode", on);
+      chipsRow.toggleClass("er-hidden", on);
+      grid.toggleClass("er-hidden", on);
+      fullPanel.toggleClass("er-hidden", !on);
+      input.setAttribute("placeholder", on
+        ? lang("全文检索所选范围内的书籍正文…", "Search text in books in scope…", "Поиск по тексту книг в выбранной области…")
+        : bookSearchPlaceholder);
+      updateScopeTag();
+      if (on) {
+        void index?.ensure();
+        paintStatus();
+        fullListEl.empty();
+        const q = (input.value || "").trim();
+        const saved = this.plugin._lsAllResume;
+        if (saved && saved.query === q && saved.scopeKey === scopeKey() && saved.done < saved.total) {
+          // 书库已在前台，直接从断点续检
+          resume = saved;
+          void runFullSearch(true);
+        } else if (q) {
+          resume = null;
+          void runFullSearch();
+        } else {
+          resume = null;
+          fullListEl.createDiv("ls-all-empty").setText(lang("输入关键词，检索所选范围内的书籍正文…", "Enter keywords to search book text in scope…", "Введите ключевые слова для поиска по тексту книг…"));
+        }
+      } else {
+        stopAndSave();
+        paused = false;
+        index?.cancel();
+        window.clearTimeout(fullTimer);
+        this._lsAllFullTimer = null;
+        this.plugin._lsAllResume = null;
+        // 退出全文检索时一并清空搜索框，避免下次进入沿用旧关键词/旧断点
+        input.value = "";
+        syncClearBtn();
+        render("");
+      }
+    };
+    let scopePop = null;
+    let scopePopCleanup = null;
+    const closeScopePop = () => {
+      if (scopePopCleanup) { scopePopCleanup(); scopePopCleanup = null; }
+      if (scopePop) { scopePop.remove(); scopePop = null; }
+    };
+    this._lsAllCloseScopePop = closeScopePop;
+    const openScopePop = (pos) => {
+      closeScopePop();
+      const doc = this.contentEl.ownerDocument || document;
+      const pop = doc.createElement("div");
+      pop.addClass("ls-scope-pop");
+      doc.body.appendChild(pop);
+      scopePop = pop;
+      const head = pop.createDiv("ls-scope-head");
+      head.createSpan({ cls: "ls-scope-title", text: lang("选择搜索范围（可多选）", "Search scope (multiple)", "Область поиска (несколько)") });
+      const done = head.createSpan("ls-scope-done");
+      done.setText(lang("完成", "Done", "Готово"));
+      done.setAttribute("role", "button");
+      done.addEventListener("click", closeScopePop);
+      const list = pop.createDiv("ls-scope-list");
+      const rowPainters = [];
+      const addRow = (item, labelText) => {
+        const row = list.createDiv("ls-scope-row");
+        row.setAttribute("role", "checkbox");
+        row.createDiv("ls-scope-box");
+        row.createSpan({ cls: "ls-scope-txt", text: labelText });
+        row.createSpan({ cls: "ls-scope-n", text: String(item.count) });
+        const paint = () => {
+          const on = scopeIds.size === 0 ? item.id === "all" : scopeIds.has(item.id);
+          row.toggleClass("ls-scope-checked", on);
+          row.setAttribute("aria-checked", on ? "true" : "false");
+          row.firstElementChild.setText(on ? "✓" : "");
+        };
+        row.addEventListener("click", () => {
+          if (item.id === "all") scopeIds.clear();
+          else if (scopeIds.has(item.id)) scopeIds.delete(item.id);
+          else scopeIds.add(item.id);
+          for (const fn of rowPainters) fn();
+          updateScopeTag();
+          setFullMode(true);
+        });
+        rowPainters.push(paint);
+        paint();
+      };
+      const addGroup = (title) => list.createDiv("ls-scope-group").setText(title);
+      addRow({ id: "all", count: index ? index.scopeBooks().length : files.length },
+        lang("全部书籍（加入书库的所有书）", "All books in the library", "Все книги библиотеки"));
+      const status = scopeChips.filter((c) => c.id.startsWith("status:"));
+      const tags = scopeChips.filter((c) => c.id.startsWith("tag:"));
+      if (status.length) { addGroup(lang("阅读状态", "Reading state", "Статус")); for (const c of status) addRow(c, c.label); }
+      if (tags.length) { addGroup(lang("分类", "Categories", "Категории")); for (const c of tags) addRow(c, c.label); }
+      if (folderScopes.length) {
+        addGroup(lang("文件夹（含子文件夹）", "Folders (including subfolders)", "Папки (включая вложенные)"));
+        for (const c of folderScopes) {
+          const depth = c.id.slice(7).split("/").length - 1;
+          addRow(c, (depth ? "\u3000".repeat(Math.min(depth, 4)) : "") + c.label);
+        }
+      }
+      const r = allSearch.getBoundingClientRect();
+      const vw = window.innerWidth || doc.documentElement.clientWidth;
+      const vh = window.innerHeight || doc.documentElement.clientHeight;
+      const popW = Math.min(420, vw - 24);
+      const popH = Math.min(560, vh - 32);
+      const left = Math.max(12, Math.min((pos && pos.x) || r.left, vw - popW - 12));
+      let top = (pos && pos.y && Math.abs(pos.y - r.bottom) < 60) ? pos.y : r.bottom + 6;
+      if (top + popH > vh - 12) top = Math.max(12, r.top - popH - 6);
+      if (top + popH > vh - 12) top = Math.max(12, (vh - popH) / 2);
+      pop.style.setProperty("left", left + "px");
+      pop.style.setProperty("top", top + "px");
+      pop.style.setProperty("width", popW + "px");
+      pop.style.setProperty("max-height", popH + "px");
+      const onDocDown = (e) => { if (!pop.contains(e.target)) closeScopePop(); };
+      const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeScopePop(); } };
+      const t = window.setTimeout(() => {
+        doc.addEventListener("pointerdown", onDocDown, true);
+        doc.addEventListener("keydown", onKey, true);
+      }, 0);
+      scopePopCleanup = () => {
+        window.clearTimeout(t);
+        doc.removeEventListener("pointerdown", onDocDown, true);
+        doc.removeEventListener("keydown", onKey, true);
+      };
+    };
+    let pressTimer = null;
+    let suppressClick = false;
+    let downX = 0, downY = 0;
+    const cancelPress = () => { window.clearTimeout(pressTimer); pressTimer = null; };
+    const menuPos = (e) => {
+      if (e instanceof MouseEvent) return { x: e.clientX, y: e.clientY };
+      const r = allSearch.getBoundingClientRect();
+      return { x: r.left, y: r.bottom + 4 };
+    };
+    allSearch.addEventListener("pointerdown", (e) => {
+      if (e.button !== undefined && e.button > 0) return;
+      cancelPress();
+      suppressClick = false;
+      downX = e.clientX; downY = e.clientY;
+      const pos = menuPos(e);
+      pressTimer = window.setTimeout(() => {
+        pressTimer = null;
+        suppressClick = true;
+        openScopePop(pos);
+      }, 480);
+    });
+    allSearch.addEventListener("pointermove", (e) => {
+      if (pressTimer && Math.hypot(e.clientX - downX, e.clientY - downY) > 10) cancelPress();
+    });
+    for (const ev of ["pointerup", "pointercancel", "pointerleave"]) allSearch.addEventListener(ev, cancelPress);
+    allSearch.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      cancelPress();
+      suppressClick = true;
+      openScopePop(menuPos(e));
+    });
+    allSearch.addEventListener("click", () => {
+      if (suppressClick) { suppressClick = false; return; }
+      setFullMode(!fullMode);
+    });
+    allSearch.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          const r = allSearch.getBoundingClientRect();
+          openScopePop({ x: r.left, y: r.bottom + 4 });
+        } else setFullMode(!fullMode);
+      }
+    });
+    updateScopeTag();
+    if (index) this._lsAllUnsub = index.subscribe(() => { if (fullMode) paintStatus(); });
+    input.addEventListener("input", () => {
+      syncClearBtn();
+      if (!fullMode) { render(input.value); return; }
+      resume = null;
+      this.plugin._lsAllResume = null;
+      window.clearTimeout(fullTimer);
+      this._lsAllFullTimer = fullTimer = window.setTimeout(() => runFullSearch(), 220);
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && fullMode) { e.preventDefault(); window.clearTimeout(fullTimer); runFullSearch(); }
+    });
+    clearBtn.addEventListener("pointerdown", (e) => e.preventDefault());
+    clearBtn.addEventListener("click", () => {
+      if (!input.value) return;
+      input.value = "";
+      syncClearBtn();
+      window.clearTimeout(fullTimer);
+      this._lsAllFullTimer = null;
+      if (!fullMode) { render(""); input.focus(); return; }
+      // 全文模式下清空：终止在途检索并回到「输入关键词」提示，不显示「至少输入 2 个字符」
+      runToken++;
+      fullPainter?.cancel();
+      paused = false;
+      resume = null;
+      this.plugin._lsAllResume = null;
+      fullPage = 1;
+      fullListEl.empty();
+      fullListEl.createDiv("ls-all-empty").setText(lang("输入关键词，检索所选范围内的书籍正文…", "Enter keywords to search book text in scope…", "Введите ключевые слова для поиска по тексту книг…"));
+      paintStatus();
+      input.focus();
+    });
+    syncClearBtn();
     render("");
     this._coverResizeObs = new ResizeObserver(() => this._sizeCovers());
     this._coverResizeObs.observe(grid);
     erAutoFocus(input, 60);
     erBlurOnTapOutside(this.contentEl, input);
+    // 焦点在书库 → 续检；焦点在阅读器 → 暂停。事件加低频轮询兜底，避免错过一次事件
+    const doc = docOf(this.contentEl);
+    const ws = this.app.workspace;
+    const syncFocus = (leaf) => {
+      if (doc.hidden) return;
+      const cur = leaf || ws.activeLeaf;
+      if (cur && cur.view === this && libraryHasFocus()) { autoResume(); return; }
+      // 只有确认阅读器/其他视图真正拿到焦点才暂停；布局切换瞬间 activeLeaf 为空时
+      // 绝不误杀正在进行的检索，避免结果停在「最后一本」且再也不刷新
+      const readerActive = () => {
+        const modal = this.plugin._openReaderModal;
+        if (modal && !modal._closing) return true;
+        return !!(cur && cur.view !== this);
+      };
+      if (readerActive()) pauseForReader();
+    };
+    const onActiveLeaf = (leaf) => syncFocus(leaf);
+    const onLayout = () => syncFocus();
+    const leafRef = ws.on?.("active-leaf-change", onActiveLeaf);
+    const layoutRef = ws.on?.("layout-change", onLayout);
+    doc.addEventListener("visibilitychange", syncFocus);
+    window.addEventListener("focus", syncFocus);
+    const resumePoll = window.setInterval(() => syncFocus(), 400);
+    // UI 状态机不变量：显示「仍在检索」时 index.searching 必为 true。
+    // 若某条路径漏掉终态重绘，1 秒内按断点权威状态自动收尾并打印诊断日志。
+    const staleWatch = window.setInterval(() => {
+      if (!fullMode || !lastPaint) return;
+      const s = lastPaint;
+      if (s.done >= s.total || s.paused || index.searching) return;
+      lsAllDiag("ui:staleSearching", { done: s.done, total: s.total, resumeDone: resume?.done, resumeTotal: resume?.total });
+      console.warn("[Living Stone] 全文检索 UI 与检索进程不一致，已按断点收尾\n" + lsAllDiagDump());
+      const rd = resume?.done ?? s.done, rt = resume?.total ?? s.total;
+      if (rd >= rt) {
+        fullPainter?.cancel();
+        paintHits(resume?.hits || s.hits, rt, rt, s.scopeCount, false);
+      } else {
+        paused = true;
+        if (resume && resume.done < resume.total) this.plugin._lsAllResume = resume;
+        paintPaused();
+      }
+    }, 1000);
+    this.plugin._lsAllAutoResume = autoResume;
+    this._lsAllAutoCleanup = () => {
+      window.clearInterval(staleWatch);
+      if (leafRef && ws.offref) ws.offref(leafRef);
+      else ws.off?.("active-leaf-change", onActiveLeaf);
+      if (layoutRef && ws.offref) ws.offref(layoutRef);
+      else ws.off?.("layout-change", onLayout);
+      doc.removeEventListener("visibilitychange", autoResume);
+      window.removeEventListener("focus", autoResume);
+      window.clearInterval(resumePoll);
+      if (resumeRetry) window.clearTimeout(resumeRetry);
+      if (this.plugin._lsAllAutoResume === autoResume) this.plugin._lsAllAutoResume = null;
+    };
+    // 书库 tab 被关闭重建后，若上次检索停在断点，恢复关键词、范围并自动续检
+    const savedResume = this.plugin._lsAllResume;
+    if (savedResume && savedResume.done < savedResume.total) {
+      input.value = savedResume.query || "";
+      syncClearBtn();
+      for (const id of String(savedResume.scopeKey || "").split("|").filter(Boolean)) scopeIds.add(id);
+      updateScopeTag();
+      setFullMode(true);
+    }
   }
   // Open the OS file picker for the three supported formats, then import.
   _pickBooks() {
@@ -16470,6 +17023,13 @@ const LibraryModal = class extends Modal {
   }
   onClose() {
     // Flush any covers generated this session before the library closes.
+    try { this._lsAllCloseScopePop && this._lsAllCloseScopePop(); } catch { /* ignore */ }
+    try { this._lsAllUnsub && this._lsAllUnsub(); } catch { /* ignore */ }
+    this._lsAllUnsub = null;
+    window.clearTimeout(this._lsAllFullTimer);
+    try { this._lsAllStopSearch && this._lsAllStopSearch(); } catch { /* ignore */ }
+    try { this._lsAllAutoCleanup && this._lsAllAutoCleanup(); } catch { /* ignore */ }
+    this._lsAllAutoCleanup = null;
     window.clearTimeout(this._thumbSaveT);
     if (this._thumbDirty) { this._thumbDirty = false; this.plugin.saveAll(); }
     this._coverResizeObs?.disconnect();
@@ -16563,6 +17123,13 @@ const LibraryView = class extends ItemView {
   // narrow layout. Staying open is also simply more useful here.
   close() { /* a tab stays put */ }
   onClose() {
+    try { this._lsAllCloseScopePop && this._lsAllCloseScopePop(); } catch { /* ignore */ }
+    try { this._lsAllUnsub && this._lsAllUnsub(); } catch { /* ignore */ }
+    this._lsAllUnsub = null;
+    window.clearTimeout(this._lsAllFullTimer);
+    try { this._lsAllStopSearch && this._lsAllStopSearch(); } catch { /* ignore */ }
+    try { this._lsAllAutoCleanup && this._lsAllAutoCleanup(); } catch { /* ignore */ }
+    this._lsAllAutoCleanup = null;
     if (this._coverResizeObs) { try { this._coverResizeObs.disconnect(); } catch { /* already gone */ } }
     this.contentEl.empty();
   }
@@ -16580,6 +17147,8 @@ const ReaderModal = class extends Modal {
     lsRestoreReaderFromBible(this);
     if (this.plugin && this.plugin._openReaderModal === this) this.plugin._openReaderModal = null;
     super.close();
+    // 移动端关闭阅读器即回到书库，自动续检被暂停的全文检索
+    window.setTimeout(() => { try { this.plugin._lsAllAutoResume?.(); } catch { /* ignore */ } }, 60);
   }
   constructor(app, plugin, file) {
     super(app);
@@ -17156,13 +17725,15 @@ const ReaderModal = class extends Modal {
     };
     tick();
   }
-  jumpToBlockWhenReady(idx) {
+  jumpToBlockWhenReady(idx, markQuery) {
     let tries = 0;
     const tick = () => {
       if (this.pager && this.pager.flow && this.pager.total) {
         const [cur, tot] = this.pager.jumpTo(this.pager.spreadForBlock(idx));
         (this.updateUI || this._updateUI).call(this, cur, tot);
         this._flashBlock(idx);
+        // 全库检索跳转后把关键词标出来（CSS Custom Highlight，不动 DOM、不重排）
+        if (markQuery && this._markFound) this._markFound(markQuery, 18000);
         return;
       }
       if (++tries > 40) return;
@@ -17383,7 +17954,7 @@ const ReaderModal = class extends Modal {
       jump: (b) => this._jumpToBlock(b),
     });
   }
-  _markFound(query) { markFoundIn(this, query); }
+  _markFound(query, paintMs) { markFoundIn(this, query, paintMs); }
   _clearFound() { clearFoundIn(this); }
   _togglePanel(name) {
     if (this.panelOpen === name) { this._closePanel(); return; }

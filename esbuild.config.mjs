@@ -131,6 +131,25 @@ const neutralise = {
   },
 };
 
+// 全库全文检索 worker 同样内嵌进 main.js（不额外发文件，BRAT / Obsidian Sync
+// 只需 main.js / styles.css / manifest.json），运行时以 Blob URL 启动。
+async function loadAllSearchWorker() {
+  const r = await esbuild.build({
+    entryPoints: ["src/custom/all-search-worker.js"],
+    bundle: true,
+    write: false,
+    format: "iife",
+    target: "es2018",
+    charset: "utf8",
+    minify: true,
+    legalComments: "none",
+    external: ["obsidian"],
+    plugins: [neutralise]
+  });
+  return r.outputFiles[0].text;
+}
+const allSearchWorkerCode = await loadAllSearchWorker();
+
 const ctx = await esbuild.context({
   entryPoints: ["src/main.js"],
   bundle: true,
@@ -189,7 +208,10 @@ const ctx = await esbuild.context({
   minify: true,
   legalComments: "eof",
   // Injected as a plain string literal; setupWorker() reads it as __PDF_WORKER_CODE__.
-  define: { __PDF_WORKER_CODE__: JSON.stringify(workerCode) },
+  define: {
+    __PDF_WORKER_CODE__: JSON.stringify(workerCode),
+    __ALL_SEARCH_WORKER_CODE__: JSON.stringify(allSearchWorkerCode)
+  },
 });
 
 if (prod) {

@@ -175,8 +175,12 @@ body .er-modal-lib.er-modal-lib.er-modal-lib .modal-content { height:100%; margi
 .er-lib-search:focus-within { border-color:var(--er-lib-accent); box-shadow:0 0 0 3px color-mix(in srgb,var(--er-lib-accent) 16%,transparent); }
 .er-lib-search-ic { display:flex; color:var(--er-lib-muted); opacity:.75; }
 .er-lib-search-ic svg { width:16px; height:16px; }
-.er-lib-search-input { flex:1; color:var(--er-lib-text); font-size:13.5px; font-family:'Inter',system-ui,sans-serif; height:100%; }
-body .er-lib-search-input.er-lib-search-input.er-lib-search-input { background:transparent; border:none; outline:none; box-shadow:none; padding:0; }
+.er-lib-search-input { flex:1; min-width:0; color:var(--er-lib-text); font-size:13.5px; font-family:'Inter',system-ui,sans-serif; height:100%; cursor:text; }
+.er-lib-search-clear { display:flex; align-items:center; justify-content:center; flex:0 0 auto; width:20px; height:20px; border-radius:50%; background:color-mix(in srgb,var(--er-lib-text) 10%,transparent); color:var(--er-lib-muted); font-size:16px; line-height:1; cursor:pointer; user-select:none; -webkit-user-select:none; transition:background .12s,color .12s; }
+.er-lib-search-clear:hover { background:color-mix(in srgb,var(--er-lib-text) 18%,transparent); color:var(--er-lib-text); }
+.er-lib-search-clear.er-hidden { display:none; }
+/* Obsidian 在容器上设了 user-select:none，输入框必须显式恢复，否则无法选中/复制已输入的字 */
+body .er-lib-search-input.er-lib-search-input.er-lib-search-input { background:transparent; border:none; outline:none; box-shadow:none; padding:0; -webkit-user-select:text; user-select:text; -webkit-touch-callout:default; }
 .er-lib-search-input::placeholder { color:var(--er-lib-muted); opacity:.75; }
 .er-lib-count { font-size:11px; font-weight:700; letter-spacing:.04em; color:var(--er-lib-muted); white-space:nowrap; padding:6px 12px; border-radius:20px; background:color-mix(in srgb,var(--er-lib-text) 5%,transparent); }
 .er-lib-size { display:flex; gap:4px; }
@@ -269,7 +273,8 @@ body .er-lib-search-input.er-lib-search-input.er-lib-search-input { background:t
   .er-lib-title { font-size:17px; font-weight:700; letter-spacing:-.01em;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .er-lib-brand, .er-lib-size, .er-lib-add { height:52px; align-items:center; }
-  .er-lib-search { flex:1 1 100%; order:3; }
+  /* 搜索框可用 flex-basis:0 自由收缩，保证「全文」按钮始终同行 */
+  .er-lib-search { flex:1 1 0; min-width:64px; order:3; }
   /* Wider cards: the columns follow the width the header just gave back. */
   .er-lib-grid { grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:18px 12px; padding:16px 12px 32px; }
   .er-lib-chips { padding:0 12px; margin:10px 0 12px; }
@@ -2820,3 +2825,112 @@ body.is-mobile.ls-external-panel-on .app-container {
   pointer-events: none;
   z-index: 0;
 }
+
+/* Living Stone 全库全文检索：书库切换按钮 + 内联结果面板 + 独立弹窗 */
+.er-lib-allsearch { display: inline-flex; align-items: center; gap: 5px; height: 42px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--er-lib-border); background: color-mix(in srgb, var(--er-lib-text) 5%, transparent); color: var(--er-lib-muted); font-size: 12.5px; font-weight: 600; white-space: nowrap; flex-shrink: 0; cursor: pointer; user-select: none; touch-action: manipulation; transition: background .15s, color .15s, border-color .15s; }
+.er-lib-allsearch:hover { color: var(--er-lib-text); border-color: var(--er-lib-accent); }
+.er-lib-allsearch svg { width: 15px; height: 15px; }
+.er-lib-allsearch-label { font-weight: 700; }
+.er-lib-allsearch-scope { max-width: 96px; overflow: hidden; text-overflow: ellipsis; opacity: .85; }
+.er-lib-allsearch-on { background: var(--er-lib-accent); border-color: var(--er-lib-accent); color: #fff; }
+.er-lib-allsearch-on:hover { color: #fff; }
+.er-lib-allsearch.er-hidden { display: none; }
+.er-lib-compact .er-lib-allsearch { height: 32px; padding: 0 9px; }
+.ls-all-search { width: min(760px, 94vw); }
+.ls-all-search .modal-content { max-height: 84vh; display: flex; flex-direction: column; overflow: hidden; }
+.ls-all-bar { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.ls-all-input-wrap { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); }
+.ls-all-input-wrap:focus-within { border-color: var(--interactive-accent); }
+.ls-all-input-ic { display: flex; color: var(--text-muted); }
+.ls-all-input-ic svg { width: 16px; height: 16px; }
+.ls-all-input { flex: 1; min-width: 0; border: none; box-shadow: none; background: transparent; cursor: text; -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+.ls-all-rebuild { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: var(--radius-s); color: var(--text-muted); cursor: pointer; flex-shrink: 0; }
+.ls-all-rebuild:hover { background: var(--background-secondary); color: var(--text-normal); }
+.ls-all-rebuild svg { width: 16px; height: 16px; }
+.ls-all-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 0; font-size: 12px; color: var(--text-muted); flex-shrink: 0; }
+.ls-all-status-txt { flex: 1; min-width: 0; }
+.ls-all-progress { width: 140px; height: 5px; accent-color: var(--interactive-accent); }
+.ls-all-stop { color: var(--interactive-accent); cursor: pointer; white-space: nowrap; }
+.ls-all-list { flex: 1; overflow-y: auto; min-height: 120px; }
+.ls-all-count { position: sticky; top: 0; z-index: 1; padding: 6px 2px 10px; font-size: 12px; color: var(--text-muted); background: var(--background-primary); }
+.ls-all-empty { padding: 24px 8px; text-align: center; color: var(--text-muted); font-size: 13px; }
+/* 每本书一张独立卡片，书与书之间留明显间隔和边框，命中条之间用细线分隔 */
+.ls-all-bookcard { margin: 14px 0; border: 1px solid var(--background-modifier-border); border-radius: 10px; overflow: hidden; background: var(--background-primary-alt, var(--background-primary)); }
+.ls-all-group { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 0; padding: 10px 14px; background: var(--background-secondary); border-bottom: 1px solid var(--background-modifier-border); }
+.ls-all-book { font-size: 14px; font-weight: 700; color: var(--text-normal); }
+.ls-all-folder { font-size: 11px; color: var(--text-faint); }
+.ls-all-book-n { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--text-muted); background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 10px; padding: 1px 7px; }
+.ls-all-hit { padding: 9px 14px; border-bottom: 1px solid color-mix(in srgb, var(--background-modifier-border) 55%, transparent); cursor: pointer; }
+.ls-all-hit:last-child { border-bottom: none; }
+.ls-all-hit:hover, .ls-all-hit:focus-visible { background: var(--background-secondary); }
+.ls-all-heading { font-size: 11px; color: var(--text-muted); margin-bottom: 2px; }
+.ls-all-text { font-size: 13px; line-height: 1.6; color: var(--text-normal); }
+.ls-all-mark { background: var(--text-highlight-bg, rgba(255, 210, 63, 0.45)); color: var(--text-normal); border-radius: 2px; padding: 0 1px; }
+/* 书库内联全文检索面板：与书库主题配色一致，复用 .ls-all-* 结果样式 */
+.er-lib-fullpanel:not(.er-hidden) { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 0 30px; }
+.er-lib-fullpanel .ls-all-statusrow { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--er-lib-border); }
+.er-lib-fullpanel .ls-all-statusrow .ls-all-status { flex: 1; min-width: 0; border-bottom: 0; }
+.ls-all-diag-btn { flex-shrink: 0; font-size: 11px; color: var(--er-lib-muted); border: 1px solid var(--er-lib-border); border-radius: 8px; padding: 2px 7px; cursor: pointer; opacity: 0.75; }
+.ls-all-diag-btn:hover { opacity: 1; }
+.er-lib-fullpanel .ls-all-status { padding: 10px 0 8px; border-bottom: 1px solid var(--er-lib-border); }
+.er-lib-fullpanel .ls-all-scope { font-weight: 700; color: var(--er-lib-accent); padding: 2px 8px; border-radius: 12px; background: color-mix(in srgb, var(--er-lib-accent) 12%, transparent); white-space: nowrap; }
+/* 结果列表与「全库索引已就绪」横条紧贴，不留空行 */
+.er-lib-fullpanel .ls-all-list { min-height: 0; padding: 0; }
+.er-lib-fullpanel .ls-all-count { padding: 4px 2px 6px; }
+.er-lib-fullpanel .ls-all-status,
+.er-lib-fullpanel .ls-all-count,
+.er-lib-fullpanel .ls-all-folder,
+.er-lib-fullpanel .ls-all-heading,
+.er-lib-fullpanel .ls-all-empty { color: var(--er-lib-muted); }
+.er-lib-fullpanel .ls-all-book,
+.er-lib-fullpanel .ls-all-text { color: var(--er-lib-text); }
+.er-lib-fullpanel .ls-all-group,
+.er-lib-fullpanel .ls-all-count { border-color: var(--er-lib-border); }
+.er-lib-fullpanel .ls-all-count { background: var(--er-lib-bg, #faf8f3); }
+.er-lib-fullpanel .ls-all-bookcard { background: color-mix(in srgb, var(--er-lib-card) 55%, var(--er-lib-bg)); border-color: var(--er-lib-border); }
+.er-lib-fullpanel .ls-all-group { background: color-mix(in srgb, var(--er-lib-text) 7%, transparent); }
+.er-lib-fullpanel .ls-all-book-n { background: var(--er-lib-bg); border-color: var(--er-lib-border); }
+.er-lib-fullpanel .ls-all-hit { border-bottom-color: color-mix(in srgb, var(--er-lib-border) 60%, transparent); }
+.er-lib-fullpanel .ls-all-hit:hover,
+.er-lib-fullpanel .ls-all-hit:focus-visible { background: color-mix(in srgb, var(--er-lib-text) 7%, transparent); }
+.er-lib-fullpanel .ls-all-mark { background: color-mix(in srgb, var(--er-lib-accent) 26%, transparent); color: var(--er-lib-text); }
+.er-lib-fullpanel .ls-all-stop { color: var(--er-lib-accent); }
+.er-lib-fullpanel .ls-all-progress { accent-color: var(--er-lib-accent); }
+@media (max-width: 600px) {
+  /* 窄屏下搜索框优先让出空间，和「全文」按钮保持同一行；紧凑模式同步覆盖 */
+  .er-lib-search, .er-lib-compact .er-lib-search { flex: 1 1 0; min-width: 64px; order: 3; }
+  .er-lib-allsearch { order: 3; height: 42px; flex: 0 0 auto; }
+  .er-lib-allsearch-scope { max-width: 44px; }
+  .er-lib-fullpanel:not(.er-hidden) { padding: 0 12px; }
+  .er-lib-fullpanel .ls-all-pager { margin: 0 -12px; padding: 8px 12px; }
+}
+/* 全文检索范围多选浮层（挂 body，随 Obsidian 主题） */
+.ls-scope-pop { position: fixed; z-index: 3000; display: flex; flex-direction: column; box-sizing: border-box;
+  background: var(--background-primary); color: var(--text-normal); border: 1px solid var(--background-modifier-border);
+  border-radius: 10px; box-shadow: 0 12px 36px rgba(0, 0, 0, .28); overflow: hidden; font-size: 13px; }
+.ls-scope-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--background-modifier-border); flex-shrink: 0; }
+.ls-scope-title { flex: 1; font-weight: 700; }
+.ls-scope-done { color: var(--interactive-accent); cursor: pointer; font-weight: 600; white-space: nowrap; }
+.ls-scope-done:hover { text-decoration: underline; }
+.ls-scope-list { flex: 1; overflow-y: auto; padding: 6px 0; min-height: 0; }
+.ls-scope-group { padding: 8px 12px 4px; font-size: 11px; font-weight: 700; color: var(--text-muted); letter-spacing: .04em; }
+.ls-scope-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; cursor: pointer; user-select: none; }
+.ls-scope-row:hover { background: var(--background-secondary); }
+.ls-scope-box { width: 16px; height: 16px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 1px solid var(--background-modifier-border); border-radius: 4px; font-size: 12px; color: var(--interactive-accent); }
+.ls-scope-checked .ls-scope-box { border-color: var(--interactive-accent); background: color-mix(in srgb, var(--interactive-accent) 12%, transparent); }
+.ls-scope-txt { flex: 1; min-width: 0; line-height: 1.45; }
+.ls-scope-n { font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
+/* 全库检索结果分页条（每页 50 条）：作为底部固定 flex 子项贴住容器最下沿，不随结果滚动 */
+.ls-all-pager { flex-shrink: 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; padding: 8px; background: var(--background-primary); border-top: 1px solid var(--background-modifier-border); }
+.ls-all-pager-btn { padding: 3px 9px; border-radius: var(--radius-s); border: 1px solid var(--background-modifier-border); background: var(--background-secondary); color: var(--text-normal); cursor: pointer; font-size: 15px; line-height: 1.2; white-space: nowrap; user-select: none; }
+.ls-all-pager-btn:hover { border-color: var(--interactive-accent); color: var(--interactive-accent); }
+.ls-all-pager-btn[aria-disabled="true"] { opacity: .4; cursor: default; }
+.ls-all-pager-btn[aria-disabled="true"]:hover { border-color: var(--background-modifier-border); color: var(--text-normal); }
+.ls-all-pager-info { font-size: 12px; color: var(--text-muted); padding: 0 6px; }
+.ls-all-pager-input { width: 44px; padding: 2px 4px; border-radius: var(--radius-s); border: 1px solid var(--background-modifier-border); background: var(--background-secondary); color: var(--text-normal); font-size: 12px; text-align: center; -webkit-user-select: text; user-select: text; }
+.ls-all-pager-input::-webkit-outer-spin-button, .ls-all-pager-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.er-lib-fullpanel .ls-all-pager-btn { background: color-mix(in srgb, var(--er-lib-text) 6%, transparent); border-color: var(--er-lib-border); color: var(--er-lib-text); }
+.er-lib-fullpanel .ls-all-pager-input { background: color-mix(in srgb, var(--er-lib-text) 6%, transparent); border-color: var(--er-lib-border); color: var(--er-lib-text); }
+.er-lib-fullpanel .ls-all-pager-btn:hover { border-color: var(--er-lib-accent); color: var(--er-lib-accent); }
+.er-lib-fullpanel .ls-all-pager-info { color: var(--er-lib-muted); }
+.er-lib-fullpanel .ls-all-pager { margin: 0 -30px; padding: 8px 30px; background: var(--er-lib-bg, #faf8f3); border-top-color: var(--er-lib-border); }

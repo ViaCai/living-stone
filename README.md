@@ -24,7 +24,7 @@ Works on desktop and mobile (Windows, macOS, Linux, Android, iOS).
 
 **Highlights, notes, and progress.** Six highlight colors with optional comments; export a book note or append entries to a book note as Markdown inside your vault, with links back to the exact location in the book. Structured annotations are the single source of truth; Markdown notes are derived output. Reading position is paragraph-anchored and stored in the vault alongside the bookshelf, progress, and history, so it syncs across devices with your existing sync solution (Obsidian Sync, iCloud, Google Drive, Remotely Save, etc.).
 
-**Bookshelf.** Covers, categories, and reading progress at a glance; add an EPUB folder or drag books in directly. Renaming or moving a book preserves progress, highlights, and links.
+**Bookshelf.** Covers, categories, and reading progress at a glance; add an EPUB folder or drag books in directly. Renaming or moving a book preserves progress, highlights, and links. The search box filters by title by default; tap **全文** (Full Text) to search the body text of all books in the library, or long-press / right-click / Shift+Enter to pick multiple folders, categories, or reading states as the scope. Simplified and Traditional Chinese are equivalent in search, results are grouped by book and paginated 50 per page, tapping a hit jumps straight to the passage with the keyword highlighted, and focus switches pause / resume the scan automatically. The local-only index lives in IndexedDB and never writes to your vault.
 
 **Update check.** On startup Living Stone checks GitHub for the latest Release and prompts when a new version is available. Upgrading from the old Markdown reader presents a paged walkthrough showing legacy data cleanup, what's new, and a quick usage guide, and reminds you that old `.md` books may be deleted manually. Regular upgrades show Living Stone's own Chinese release notes; **Settings → About → What's New → Show** displays the current notes and full history at any time.
 
@@ -40,7 +40,7 @@ Works on desktop and mobile (Windows, macOS, Linux, Android, iOS).
 
 ![Two-column reading view: original illustration, bold heading, and tap-to-open footnote superscript](docs/images/screenshot-reading.png)
 
-**Title search**: type a keyword in the library search box to filter books instantly; search matches both Traditional and Simplified Chinese, so a Traditional title can be found with Simplified characters.
+**Title search and library-wide full-text search**: type a keyword in the library search box to filter books instantly (Traditional / Simplified equivalent); tap **全文** to search inside the books themselves, long-press to choose a scope, and use the **×** button to clear the box in one tap.
 
 ![Library search view: instant filtering by book title](docs/images/screenshot-search.png)
 
@@ -70,6 +70,7 @@ Download `main.js`, `manifest.json`, and `styles.css` from the [latest Release](
 
 - **Open a book**: add an EPUB folder in the bookshelf and click a cover, or open an EPUB directly from Obsidian's file explorer.
 - **Contents & search**: open the table of contents on the left of the reading view to jump between chapters; full-text search locates text across chapters.
+- **Library-wide full-text search**: in the bookshelf, the **全文** button is off by default (title search); tap it to search all books' body text, long-press / right-click / Shift+Enter to select multiple folders, categories, or reading states. Results list every book in scope (no result cap), 50 per page with a page-number jump bar; tap a hit to jump to the passage. Search ignores Simplified / Traditional differences, and result snippets and titles follow your script-conversion setting. Exiting full-text mode clears the search box, and **×** clears it at any time. Index options (PDF opt-in, rebuild, clear) are under **Settings → Features → Full-text search**.
 - **Highlights & notes**: select text and choose a highlight color or add a comment; the selection "More" menu exports notes, copies a quote, or converts between scripts.
 - **Bible linkage**: configure toggles under **BSAR Scripture Linkage** in Settings; reopen the book for changes to take effect.
 - **Script conversion**: configure body and title conversion under **Features** in Settings; the selection menu switches are on the same page.
@@ -81,9 +82,14 @@ Download `main.js`, `manifest.json`, and `styles.css` from the [latest Release](
 
 ## Release notes
 
-**Current version: 2.0.3 — Mobile External Panel Interaction Fixes**
+**Current version: 2.0.4 — Library-wide Full-Text Search & Search Box Refinements**
 
-- Mobile: fixed the soft keyboard in BSAR, Hymns, and the verse-reference popover opened while reading; corrected double-subtracted keyboard height on Android that collapsed the BSAR panel, kept the verse popover pager inside its frame after hiding the keyboard, and hid unresponsive native bars while the reader steps aside. The persistent drawer panel is preserved.
+- Added the library **全文** button: off by default (title filter), tap to search the body text of all books in the library, long-press / right-click / Shift+Enter for multi-select scope (all books, reading states, categories, folders including subfolders).
+- Simplified / Traditional Chinese are treated as equivalent in search; result snippets, headings, and book titles follow the display conversion setting with aligned highlighting; tapping a hit jumps to the passage with the keyword marked.
+- Every book in scope is checked with no result cap; results are ordered by folder name then file name, grouped by book, paginated 50 per page with a bottom bar `« ‹ 第 N / M 页 › »` and direct page-number jump. Focus switches pause and resume the scan from its breakpoint without rechecking books.
+- Progressive local-only IndexedDB signature index + Worker unpacking/search with dual watchdogs, slow-book diagnostics, and a one-click **诊断** log copy button; EPUB / FB2 / FBZ / MD indexed by default, PDF opt-in in Settings → Features.
+- Search box refinements: text is selectable, a **×** button clears the input in one tap, exiting full-text mode clears both input and breakpoint, the library header shows only **LIVING STONE** (no `EPUB READER` or book count), and narrow screens keep the search box and **全文** button on the same row.
+- **2.0.3 — Mobile External Panel Interaction Fixes**: fixed the soft keyboard in BSAR, Hymns, and the verse-reference popover opened while reading; corrected double-subtracted keyboard height on Android that collapsed the BSAR panel, kept the verse popover pager inside its frame after hiding the keyboard, and hid unresponsive native bars while the reader steps aside. The persistent drawer panel is preserved.
 - Moved the "📖 返回《书名》" (Return to book) button to the top title bar of the external panel — left-aligned with right-side ellipsis for long titles and a clear button appearance — so it avoids the status bar / dynamic island without covering Scripture text or the hymn player; it follows panel switches and restores the library on return.
 - **2.0.2 — Branding & Mobile Bible Sidebar Fix**: unified all remaining upstream brand strings (`Book Reader` / `Elton Reader`) to **Living Stone** across the ribbon icon, reader title, library subtitle, commands, menus, settings, notices, and About dialog; added an explicit Bible sidebar entry and a bridge to Bible Search and Reader.
 - **2.0.1 — Community Directory Compliance Fix**: removed `Obsidian` from the manifest description, restored a standard MIT `LICENSE` recognized by GitHub, made `README.md` the English primary document (Chinese in `README.zh.md`), and reduced `main.js` below 5 MB (4,816,365 B) for Obsidian Sync Standard users.
