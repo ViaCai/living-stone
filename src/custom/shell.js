@@ -5,16 +5,19 @@ import { LsChangelogModal } from "./changelog-modal.js";
 
 // Living Stone 外壳接管：只替换设置页中属于「产品外观 / 第三方服务」的接缝，
 // 不复制上游的阅读 / 显示 / 笔记 / 数据页签，以便上游内核更新可直接合并。
-export function lsInstallShell(SettingsTab, { zh, en, copy, quick, slides, OnboardingModal }) {
+export function lsInstallShell(SettingsTab, { zh, en, copy, quick, slides, OnboardingModal, WhatsNewModal, WHATS_NEW }) {
   // 「功能」页中 AI、语音和翻译分组的标题改为 BSAR 经文联动
   if (zh) zh["ИИ, голос и перевод"] = "BSAR 经文联动";
   if (en) en["ИИ, голос и перевод"] = "BSAR Bible references";
   // 把上游「章节另起一页」开关补上中文标题（原表只有英文标题）
   if (zh) zh["Главы с новой страницы"] = "章节另起一页";
   if (en) en["Главы с новой страницы"] = "Chapters start on a new page";
-  // 升级弹窗沿用上游文案模板，中文映射里的上游品牌改为自有名称
+  // 升级弹窗沿用上游文案模板，中英映射里的上游品牌改为自有名称
   if (zh) zh["Book Reader обновлён до {0}"] = "Living Stone 已更新至 {0}";
   if (zh) zh["Что нового в Book Reader"] = "Living Stone 新功能";
+  if (en) en["Book Reader обновлён до {0}"] = "Living Stone has been updated to {0}";
+  if (en) en["Что нового в Book Reader"] = "What's new in Living Stone";
+  if (WhatsNewModal) LsChangelogModal.setWhatsNewModal(WhatsNewModal, (WHATS_NEW || []).slice(0, 1));
   // 沿用上游 OnboardingModal 的翻页交互与样式，换成 Living Stone 的指南内容
   if (quick) quick.splice(0, quick.length, ...LS_ONBOARD_QUICK);
   if (slides) slides.splice(0, slides.length, ...LS_ONBOARD_SLIDES);
@@ -166,8 +169,17 @@ export function lsInstallShell(SettingsTab, { zh, en, copy, quick, slides, Onboa
 
     new Setting(c)
       .setName("更新内容")
-      .addButton((b) => b.setButtonText("显示").onClick(() => {
-        new LsChangelogModal(this.app, this.plugin).open();
+      .setDesc("图文介绍本次新增功能，也可查看历次版本说明。")
+      .addButton((b) => b.setButtonText("新功能图文").onClick(() => {
+        const ModalClass = LsChangelogModal.whatsNewModal;
+        const releases = LsChangelogModal.whatsNewReleases || [];
+        if (ModalClass && releases.length) new ModalClass(this.app, this.plugin, releases, null).open();
+        else new LsChangelogModal(this.app, this.plugin).open();
+      }))
+      .addButton((b) => b.setButtonText("更新历史").onClick(() => {
+        const history = new LsChangelogModal(this.app, this.plugin);
+        history.view = "history";
+        history.open();
       }));
 
     new Setting(c)

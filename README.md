@@ -28,7 +28,7 @@ Works on desktop and mobile (Windows, macOS, Linux, Android, iOS).
 
 **Reading extras.** Footnotes open in a small popover without losing your page; after jumping via contents, search, or links, a "Back to XX%" button returns you to where you were. Turn a highlight into a shareable quote image (square, portrait, or story) or drag it into a note, Canvas, or Excalidraw with a link back to the passage. Settings → Home includes a day-by-day reading map for the year, finished-book count, and a yearly goal.
 
-**Update check.** On startup Living Stone checks GitHub for the latest Release and prompts when a new version is available. Upgrading from the old Markdown reader presents a paged walkthrough showing legacy data cleanup, what's new, and a quick usage guide, and reminds you that old `.md` books may be deleted manually. Regular upgrades show Living Stone's own Chinese release notes; **Settings → About → What's New → Show** displays the current notes and full history at any time.
+**Update check.** On startup Living Stone checks GitHub for the latest Release and prompts when a new version is available. Upgrading from the old Markdown reader presents a paged walkthrough showing legacy data cleanup, what's new, and a quick usage guide, and reminds you that old `.md` books may be deleted manually. Regular upgrades open Living Stone's illustrated What's New dialog: a card-by-card walkthrough of the features actually present in this build (offline embedded screenshots, numbered callouts, and where-to-find hints, with upstream-only features left out), ending with All changes (current version only), the usage guide, version history, and GitHub Releases. **Settings → About → What's New** offers **Feature tour** and **Version history** at any time.
 
 ---
 
@@ -79,21 +79,19 @@ Download `main.js`, `manifest.json`, and `styles.css` from the [latest Release](
 - **Script conversion**: configure body and title conversion under **Features** in Settings; the selection menu switches are on the same page.
 - **Chapters start on a new page**: toggle in display settings; turning it off returns scroll mode to a continuous scroll stream.
 - **Plugin usage guide**: Settings → About → **Plugin Usage Guide**, with a 6-screen quick tour and a 22-screen step-by-step guide.
-- **What's new**: Settings → About → **What's New → Show**, for current release notes, update history, and GitHub Releases.
+- **What's new**: Settings → About → **What's New** → **Feature tour** or **Version history**, for the illustrated feature walkthrough, full release notes, and GitHub Releases.
 
 ---
 
 ## Release notes
 
-**Current version: 2.1.0 — Upstream 5.1.0 Core Upgrade**
+**Current version: 2.1.1 — Illustrated Update Dialog & Scroll-Mode Quote Fix**
 
-- **Core upgrade**: fully merged elton-reader **5.1.0** (MIT) as the new core while keeping every Living Stone customization — BSAR verse linkage, Traditional ↔ Simplified conversion, original book CSS and hidden-content restoration, footnote popovers, independent chapter rendering and drag-to-switch chapters in scroll mode, library-wide full-text search, our own guide / settings / About / update dialogs and branding. Upstream branding, AI, TTS, translation, Telegram, and payment entry points remain removed.
-- **New formats**: alongside EPUB / FB2 / PDF, added DRM-free Kindle books (MOBI / AZW3), comics (CBZ), Word documents (DOCX), and plain text (TXT).
-- **Rendering & PDF fixes**: scanned PDFs no longer show blank pages, partially damaged PDFs open, CJK PDFs without embedded fonts render text, SVG illustrations in EPUB are visible, large PDFs load incrementally while paging, position is preserved after changing font size / family / device, and PDF display on landscape phones and older Android / iOS builds is fixed.
-- **Highlights & notes**: import highlights and notes from KOReader and Kindle with correct in-book placement, plus automatic import of new KOReader highlights; footnotes open in a popover without leaving the page; quotes can be rendered as images (square, portrait, or story, with cover and attribution) or dragged into notes, Canvas, and Excalidraw; a "Back, XX%" action returns to your previous position after TOC, search, or link jumps.
-- **Shelves & yearly stats**: "Continue / Reading / Finished" shelves with five-star ratings; shelf, rating, progress, and quote count are written to book note properties for Bases; the About tab adds a yearly reading calendar, books finished, and an annual goal.
-- **Settings & localization**: settings are grouped into tabs and reflow automatically when panels open or close without losing your place; fixed a bug that created a folder per typed character in a path setting; filled in all remaining Russian UI strings (279 Chinese, 589 English) so neither Chinese nor English mode falls back to Russian; both READMEs, the in-plugin guide, and the settings walkthrough now match the actual 5.1.0 UI.
-- **File size note**: `main.js` is about 5.87 MB (embedded PDF worker / WASM / cmaps and conversion dictionaries), above Obsidian Sync Standard's 5 MB file limit and triggering the community directory size warning. Remotely Save, iCloud, network drive, or local sync are unaffected; reading stays fully offline.
+- **Scroll-mode quote drag fix**: quotes dragged into notes, Canvas or Excalidraw in scroll mode now carry the same page number and `&block=` backlink as in paged mode; quotes created earlier with a wrong page need to be dragged again or edited manually.
+- **Illustrated What's New dialog**: upgrades open a card-by-card story with 8 offline embedded WebP screenshots, numbered callouts and where-to-find hints, with buttons, swipes or arrow keys to turn pages. It describes only features actually present in Living Stone. **Settings → About → What's New** adds **Feature tour** alongside **Version history**.
+- **All changes shows the current version only**: the full release list no longer repeats the previous version; older releases stay available under **Version history**.
+- **File size note**: `main.js` is about 6.2 MB (embedded PDF worker / WASM / cmaps, conversion dictionaries, and offline dialog screenshots), above Obsidian Sync Standard's 5 MB file limit and triggering the community directory size warning. Remotely Save, iCloud, network drive, or local sync are unaffected; reading stays fully offline.
+- **2.1.0 — Upstream 5.1.0 Core Upgrade**: fully merged elton-reader **5.1.0** (MIT), adding DRM-free Kindle (MOBI / AZW3), comics (CBZ), Word (DOCX) and TXT formats, KOReader / Kindle highlight import, shelves and star ratings, yearly stats, footnote popovers, quote images, PDF / SVG / mobile fixes, full Chinese / English localisation and updated documentation while keeping every Living Stone customization (see [CHANGELOG.md](CHANGELOG.md) for the full itemized list).
 - **2.0.4 — Library-wide Full-Text Search & Search Box Refinements**: added the library **全文** button to search body text across all books, with Simplified / Traditional equivalence, multi-select scope, uncapped paginated results, focus-aware pause / resume, a local IndexedDB signature index, search progress lines, one-tap clear, and smaller cover caches.
 - **2.0.3 — Mobile External Panel Interaction Fixes**: fixed the soft keyboard in BSAR, Hymns, and the verse-reference popover opened while reading; corrected double-subtracted keyboard height on Android that collapsed the BSAR panel, kept the verse popover pager inside its frame after hiding the keyboard, and hid unresponsive native bars while the reader steps aside. The persistent drawer panel is preserved.
 - Moved the "📖 返回《书名》" (Return to book) button to the top title bar of the external panel — left-aligned with right-side ellipsis for long titles and a clear button appearance — so it avoids the status bar / dynamic island without covering Scripture text or the hymn player; it follows panel switches and restores the library on return.
@@ -118,7 +116,7 @@ Only one network request is enabled by default:
 | --- | --- | --- | --- |
 | Check for new versions | GitHub `api.github.com` (latest Release of `ViaCai/living-stone`) | A single version query, with no personal information | **On** — disable in Settings → About → New version reminder |
 
-- External network images inside EPUB files are not loaded; the update dialog requests no remote screenshots.
+- External network images inside EPUB files are not loaded; the update dialog's screenshots are embedded in the plugin and request no remote host.
 - The interface screenshots in this README and the donation QR code at the bottom are loaded by GitHub when rendering the page, and are unrelated to plugin runtime.
 
 ---

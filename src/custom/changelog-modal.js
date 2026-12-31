@@ -4,11 +4,18 @@ import { LS_BRAND } from "./brand.js";
 
 // Living Stone 更新说明弹窗：默认展示当前版本说明，可进入更新历史逐条查看。
 export class LsChangelogModal extends Modal {
-  // 由 lsInstallShell 注入上游 OnboardingModal，避免自定义模块与 main.js 循环依赖
+  // 由 lsInstallShell 注入自有引导弹窗与图文更新弹窗，避免自定义模块与 main.js 循环依赖
   static guideModal = null;
+  static whatsNewModal = null;
+  static whatsNewReleases = [];
 
   static setGuideModal(ModalClass) {
     LsChangelogModal.guideModal = ModalClass || null;
+  }
+
+  static setWhatsNewModal(ModalClass, releases) {
+    LsChangelogModal.whatsNewModal = ModalClass || null;
+    LsChangelogModal.whatsNewReleases = releases || [];
   }
 
   constructor(app, plugin) {
@@ -63,6 +70,14 @@ export class LsChangelogModal extends Modal {
 
   _renderFoot(c) {
     const foot = c.createDiv("ls-cl-foot");
+    const ModalClass = LsChangelogModal.whatsNewModal;
+    const releases = LsChangelogModal.whatsNewReleases || [];
+    if (ModalClass && releases.length) {
+      foot.createEl("button", { cls: "mod-cta", text: "新功能图文" }).addEventListener("click", () => {
+        this.close();
+        new ModalClass(this.app, this.plugin, releases, null).open();
+      });
+    }
     // 常驻入口：任何视图下都能一键回到插件使用指南
     foot.createEl("button", { text: "插件使用指南" }).addEventListener("click", () => {
       const Guide = LsChangelogModal.guideModal;

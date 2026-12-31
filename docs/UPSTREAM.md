@@ -14,7 +14,8 @@
 - 自定义代码集中处：
   - `src/custom/brand.js`：品牌名与外链
   - `src/custom/guide.js`：插件指南幻灯片内容（替换 `ONBOARD_QUICK` / `ONBOARD_SLIDES` 数组，沿用上游 `OnboardingModal` 翻页引擎）
-  - `src/custom/changelog.js` + `src/custom/changelog-modal.js`：更新说明与更新历史弹窗（替换「更新内容 → 显示」按钮行为）
+  - `src/custom/changelog.js` + `src/custom/changelog-modal.js`：更新说明与更新历史弹窗（「更新内容」拆为「新功能图文」与「更新历史」，并注入图文弹窗与指南入口）
+  - `src/custom/whats-new.js` + `src/custom/whats-new-shots.js`：图文故事卡片（14 张，仅含本插件真实功能，剔除上游 AI / 朗读 / 翻译等未移植项）与内嵌 WebP 截图 data URI（离线可用，不请求远程主机）
   - `src/custom/shell.js`：接管 `_tabTranslate`（BSAR 经文联动与繁简互转设置）、`_tabAbout`（关于 Living Stone）、`_tabFeatures` 尾部裁剪
   - `src/custom/convert.js` + `src/custom/convert-modal.js`：基于 opencc-js 的繁简互转（整本显示层 + 书名显示与检索 + 选区即时互转），只做等长替换以免高亮锚点错位，书名转换带缓存
   - `src/custom/epub-style.js`：把原书 CSS（`<style>` + `<link>`）解析成仅含安全视觉属性（颜色、字重、字形、下划线、相对字号、`display:none`）的 `data-ls-css`，由 `inlineHtml`/`nodeToHtml` 输出为 `style=""`；中性黑/灰字映射为 `var(--er-text)` 跟随主题，深色重点色用 `--ls-ink-mix`/`--er-ink-lift` 自适应提亮；不改多栏分页
@@ -27,7 +28,7 @@
 - 设置「功能」页的 AI、语音和翻译分组（原 `_tabTranslate` / `erSecretsAvailable` 开关 / AI 预设命令）
 - 设置「关于插件」页（原 Telegram 机器人、ceo@eltonlabs.org、上游指南、What's New、页脚）
 - 欢迎页/插件指南内容（`ONBOARD_QUICK`、`ONBOARD_SLIDES`）、What's New 与「更新内容」弹窗、更新检查文案中的 Elton 品牌信息
-- 上游 `WHATS_NEW` / `WHATS_NEW_SLIDES` 常量已替换为 `src/custom/changelog.js` 驱动的 `WHATS_NEW`（空 `WHATS_NEW_SLIDES` 直接显示中文列表，不请求远程截图）；`__erEN`/`__erZH` 末尾有 Living Stone 文案覆盖块
+- 上游 `WHATS_NEW` 常量已替换为 `src/custom/changelog.js` 驱动的 `WHATS_NEW`；`WHATS_NEW_SLIDES` 指向 `src/custom/whats-new.js` 的自有故事卡片，复用上游 `WhatsNewModal` 翻页/样式引擎但截图改为 `whats-new-shots.js` 内嵌 WebP data URI（不请求远程截图）；`__erEN`/`__erZH` 末尾有 Living Stone 文案覆盖块
 - 构建产物 banner 中的上游仓库地址
 
 ## 2026-12-31 合并 5.1.0（分支 `epub-upstream-510`，待用户实测）
@@ -38,6 +39,13 @@
 - `esbuild.config.mjs` 已把 `loadAllSearchWorker` / `__ALL_SEARCH_WORKER_CODE__` / `minify: true` / `legalComments: "eof"` 与 Living Stone banner 合并进上游新构建；`eslint.config.mjs` 合并两侧 globals。
 - **体积决定（2026-12-31 用户拍板）**：接受 `main.js` 超过 5 MB（保留全部转换方向与原词组词典，不走 Obsidian Sync Standard，社区目录会有 >5MB 警告）。5.1.0 内核自身约 4.70 MB，加 opencc-js 简→繁词组词典约 1.0 MB 与 Living Stone 定制。
 - **本地化补齐（2026-12-31）**：上游 5.1.0 与旧版遗留的 `__erZH` / `__erEN` 缺译已补齐到 `__ertr("…")` 字面量 0 缺译（中文 +279 条、英文 +589 条），中文与英文界面不再回退显示俄文；`lsBrandText()` 仍负责把残留上游产品名替换为 Living Stone。
+
+## 2027-01-01 2.1.1 本地修复与弹窗改版
+
+- 滚动模式拖拽引文：`erSelectionParts` 去掉 `blockBase` 二次偏移，`Paginator._blockIndexAtScroll` 返回全局块索引，页码与 `&block=` 回链和分页模式一致。
+- 升级弹窗复用上游 `WhatsNewModal` 引擎，替换为 `src/custom/whats-new.js` 的 14 张故事卡与 `src/custom/whats-new-shots.js` 的 8 张离线 WebP data URI；`WHATS_NEW_SLIDES` 的版本键必须随 `manifest.version` 一起改（否则新版本找不到故事卡、弹窗降级为纯列表），`LS_WHATS_NEW_EN` 必须覆盖全部中文字串与 changelog 条目（否则英文界面回退中文）。
+- `whatsNewSince()` 改为只返回当前版本条目，`LsChangelogModal` 的「新功能图文」入口本就 `.slice(0, 1)`；更早版本说明统一走「查看更新历史」。
+- 发布前检查清单新增第五项：除 README（中英）、更新说明、使用指南、设置详细介绍外，还需检查「新功能图文」（卡片版本键、文案、截图、中英映射）。
 
 ## 合并上游时需要特别留意的锚点
 
