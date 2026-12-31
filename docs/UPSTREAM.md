@@ -3,8 +3,8 @@
 ## 基线
 
 - 上游：https://github.com/swayinfo/elton-reader （MIT）
-- 当前基线 tag：`5.0.4`（`29c8f51`，2026-12-16）
-- 基线提交：`import: elton-reader 5.0.4 原样基线`，与上游 tag 树完全一致
+- 当前基线 tag：`5.1.0`（`fd3fcfe`，2026-12-31）
+- 原基线：`5.0.4`（`29c8f51`，2026-12-16），基线提交 `import: elton-reader 5.0.4 原样基线` 与上游 tag 树完全一致；`epub-upstream-510` 已通过 `-s ours` 把 `29c8f51` 接为共同祖先，再三方合并 `5.1.0`
 - 共同祖先：已将上游 `5.0.4` 接为 `epub-rewrite` 的祖先，可直接 `git merge <新 tag>` 或 `git cherry-pick <commit>`
 
 ## 分层规则
@@ -29,6 +29,15 @@
 - 欢迎页/插件指南内容（`ONBOARD_QUICK`、`ONBOARD_SLIDES`）、What's New 与「更新内容」弹窗、更新检查文案中的 Elton 品牌信息
 - 上游 `WHATS_NEW` / `WHATS_NEW_SLIDES` 常量已替换为 `src/custom/changelog.js` 驱动的 `WHATS_NEW`（空 `WHATS_NEW_SLIDES` 直接显示中文列表，不请求远程截图）；`__erEN`/`__erZH` 末尾有 Living Stone 文案覆盖块
 - 构建产物 banner 中的上游仓库地址
+
+## 2026-12-31 合并 5.1.0（分支 `epub-upstream-510`，待用户实测）
+
+- 三方合并基线 `29c8f51`，ours = Living Stone 2.0.4，theirs = 5.1.0；26 处 `src/main.js` 冲突已逐一合并，保留 `ls*` 锚点、`chapterScroll`、BSAR/繁简/全库检索与 `WHATS_NEW_SLIDES = {}`。
+- 上游新内核全部接入：`src/formats.js`（MOBI/AZW3/CBZ/DOCX/TXT）、`src/clips.js`（KOReader/Kindle 高亮导入）、`src/card.js`（引文图片）、`src/svg.js`（SVG 插图）、`extractBook` / `erWhenQuiet` / `erGoToBlock` / `erGoToPdfPage`、PDF worker/WASM/cmaps 内嵌。
+- 合并注意点：`extractEpub(file, app, opts = {})` 的 `opts.textOnly` 必须保留（全库检索占位像素）；`_anchorFor` 的图片锚点 `erLastAnchor.block` 需按 `base + own` 换算；两处打开书入口的 `lsPrepareBookHtml` / `lsBindBsarDelegation` 需在 `extractBook` 之后调用；移动端用 `this.file.path`；`filterLibBooks` 新增 `getShelf` 参数且保留 `lsBookSearchNeedle`；`jumpToBlockWhenReady(idx, markQuery)` 基于 `erGoToBlock` 并补回全库检索高亮。
+- `esbuild.config.mjs` 已把 `loadAllSearchWorker` / `__ALL_SEARCH_WORKER_CODE__` / `minify: true` / `legalComments: "eof"` 与 Living Stone banner 合并进上游新构建；`eslint.config.mjs` 合并两侧 globals。
+- **体积决定（2026-12-31 用户拍板）**：接受 `main.js` 超过 5 MB（保留全部转换方向与原词组词典，不走 Obsidian Sync Standard，社区目录会有 >5MB 警告）。5.1.0 内核自身约 4.70 MB，加 opencc-js 简→繁词组词典约 1.0 MB 与 Living Stone 定制。
+- **本地化补齐（2026-12-31）**：上游 5.1.0 与旧版遗留的 `__erZH` / `__erEN` 缺译已补齐到 `__ertr("…")` 字面量 0 缺译（中文 +279 条、英文 +589 条），中文与英文界面不再回退显示俄文；`lsBrandText()` 仍负责把残留上游产品名替换为 Living Stone。
 
 ## 合并上游时需要特别留意的锚点
 

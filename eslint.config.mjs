@@ -19,6 +19,8 @@ export default [
         __ALL_SEARCH_WORKER_CODE__: "readonly",
         Worker: "readonly",
         postMessage: "readonly",
+        __PDF_WASM__: "readonly",
+        __PDF_CMAPS__: "readonly",
         // CSS Custom Highlight API, used for the in-book search paint.
         Highlight: "readonly",
         // Provided by Obsidian at runtime rather than imported.
